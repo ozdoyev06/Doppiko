@@ -57,6 +57,7 @@ final class HeadEngine: ObservableObject {
     private var automationObservers = [NSObjectProtocol]()
     private var doppikoAutomationActive = false
     private var doppikoExitObserver: NSObjectProtocol?
+    private var permissionFeedback = KomekPermissionFeedback()
 
     init() {
         // Snapshot mode renders native views without registering shortcuts,
@@ -140,13 +141,29 @@ final class HeadEngine: ObservableObject {
     }
 
     func refreshPermissions() {
-        let cameraAllowed = AVCaptureDevice.authorizationStatus(for: .video) == .authorized
-        let accessibilityAllowed = cursor.hasAccessibility
-        if permissionCamera != cameraAllowed { permissionCamera = cameraAllowed }
-        if permissionAccessibility != accessibilityAllowed { permissionAccessibility = accessibilityAllowed }
+        let permissions = KomekPermissionState.current()
+        if permissionCamera != permissions.cameraAuthorized { permissionCamera = permissions.cameraAuthorized }
+        if permissionAccessibility != permissions.cursorAuthorized { permissionAccessibility = permissions.cursorAuthorized }
+        if permissionFeedback.consumeResolved(by: permissions), !isStarting {
+            if !isRunning { status = "Доступ настроен. Нажмите «Начать»" }
+            else if isPaused { status = "Доступ восстановлен. Нажмите «Продолжить»" }
+        }
+    }
+
+    private func permissionIssue(_ message: String) {
+        permissionFeedback.markIssue()
+        status = message
+    }
+
+    func restartApplication() {
+        stop()
+        do { try KomekLifecycle.relaunch() }
+        catch { status = "Не удалось перезапустить Komek.AI. Закройте приложение и откройте его снова" }
     }
 
     func openCameraSettings() {
+        refreshPermissions()
+        guard !permissionCamera else { return }
         if AVCaptureDevice.authorizationStatus(for: .video) == .notDetermined {
             AVCaptureDevice.requestAccess(for: .video) { [weak self] _ in
                 Task { @MainActor [weak self] in self?.refreshPermissions() }
@@ -159,7 +176,12 @@ final class HeadEngine: ObservableObject {
     }
 
     func openAccessibilitySettings() {
-        cursor.requestAccessibilityPrompt()
+        refreshPermissions()
+        guard !permissionAccessibility else { return }
+        cursor.requestControlAccess()
+        refreshPermissions()
+        guard !permissionAccessibility else { return }
+        permissionIssue("Включите «Универсальный доступ» для текущей копии Komek.AI")
         if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility") {
             NSWorkspace.shared.open(url)
         }
@@ -176,11 +198,14 @@ final class HeadEngine: ObservableObject {
             if isPaused { resume() }
             return
         }
-        permissionAccessibility = cursor.hasAccessibility
+        refreshPermissions()
         if !permissionAccessibility {
-            cursor.requestAccessibilityPrompt()
-            status = "Разрешите «Универсальный доступ» для управления курсором"
-            return
+            cursor.requestControlAccess()
+            refreshPermissions()
+            if !permissionAccessibility {
+                permissionIssue("Нет доступа к управлению курсором. Если он уже включён, перезапустите Komek.AI")
+                return
+            }
         }
         switch AVCaptureDevice.authorizationStatus(for: .video) {
         case .authorized: beginCapture()
@@ -195,11 +220,11 @@ final class HeadEngine: ObservableObject {
                     self.isStarting = false
                     self.permissionCamera = granted
                     if granted { self.beginCapture() }
-                    else { self.status = "Доступ к камере не предоставлен" }
+                    else { self.permissionIssue("Доступ к камере не предоставлен") }
                 }
             }
         case .denied, .restricted:
-            status = "Разрешите камеру в Системных настройках macOS"
+            permissionIssue("Разрешите камеру в Системных настройках macOS")
         @unknown default: status = "Неизвестное состояние камеры"
         }
     }
@@ -207,7 +232,7 @@ final class HeadEngine: ObservableObject {
     private func beginCapture() {
         refreshPermissions()
         guard permissionCamera && permissionAccessibility else {
-            status = "Проверьте разрешения macOS и нажмите «Начать»"
+            permissionIssue("Проверьте разрешения macOS и нажмите «Начать»")
             return
         }
         isStarting = false
@@ -248,7 +273,7 @@ final class HeadEngine: ObservableObject {
         guard isRunning else { start(); return }
         refreshPermissions()
         guard permissionAccessibility && permissionCamera else {
-            status = "Проверьте разрешения macOS"
+            permissionIssue("Проверьте разрешения macOS")
             return
         }
         isPaused = false
@@ -334,9 +359,9 @@ final class HeadEngine: ObservableObject {
                 }
                 return
             }
-            guard cursor.hasAccessibility else {
+            guard cursor.canControlCursor else {
                 pause()
-                status = "Разрешение «Универсальный доступ» отозвано"
+                permissionIssue("Доступ к управлению курсором отозван. Проверьте настройки macOS")
                 return
             }
             let dt = max(1.0 / 120.0, min(0.12, now - (lastFrameTime ?? now)))
@@ -355,7 +380,7 @@ final class HeadEngine: ObservableObject {
         guard isRunning else { return }
         guard permissionCamera && permissionAccessibility else {
             stop()
-            status = "Разрешение на камеру или управление компьютером отозвано"
+            permissionIssue("Разрешение на камеру или управление компьютером отозвано")
             return
         }
         guard !isPaused else { return }

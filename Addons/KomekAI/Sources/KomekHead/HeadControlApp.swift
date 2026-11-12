@@ -2,6 +2,14 @@ import AppKit
 import SwiftUI
 
 @main
+@MainActor
+enum KomekEntry {
+    static func main() {
+        if KomekLifecycle.handleCommandLine() { return }
+        KomekHeadApp.main()
+    }
+}
+
 struct KomekHeadApp: App {
     @StateObject private var engine = HeadEngine()
 
@@ -225,6 +233,18 @@ struct HeadControlView: View {
             }
             permissionRow("Камера", symbol: "camera", granted: engine.permissionCamera, action: engine.openCameraSettings)
             permissionRow("Универсальный доступ", symbol: "cursorarrow.motionlines", granted: engine.permissionAccessibility, action: engine.openAccessibilitySettings)
+            if !engine.permissionCamera || !engine.permissionAccessibility {
+                Text("Если доступ уже включён, перезапустите Komek.AI. В настройках должна быть текущая копия приложения.")
+                    .font(.system(size: 12)).foregroundStyle(secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                HStack(spacing: 16) {
+                    Button("Перезапустить") { engine.restartApplication() }
+                        .buttonStyle(KomekButtonStyle(compact: true))
+                    Button("Показать текущую копию") {
+                        NSWorkspace.shared.activateFileViewerSelecting([Bundle.main.bundleURL])
+                    }.buttonStyle(.plain).foregroundStyle(secondary)
+                }
+            }
         }
     }
 

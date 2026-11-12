@@ -3,6 +3,9 @@ set -euo pipefail
 KOMEK_ROOT="$(cd "$(dirname "$0")" && pwd)"
 cd "$KOMEK_ROOT"
 [ "$(uname -s)" = Darwin ] || { echo 'macOS 14+ is required.' >&2; exit 2; }
+VERSION="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' Info.plist)"
+[[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo 'Invalid module version.' >&2; exit 2; }
+ZIP_NAME="KomekAI-$VERSION-macOS.zip"
 SIGN_IDENTITY="${KOMEK_SIGN_IDENTITY:-}"
 if [ -z "$SIGN_IDENTITY" ]; then
   SIGN_IDENTITY="$(/usr/bin/security find-identity -v -p codesigning | /usr/bin/awk '/Developer ID Application:/ { print $2; exit }')"
@@ -42,6 +45,6 @@ cp "$ICON" "$APP/Contents/Resources/AppIcon.icns"
 OUTPUT="$KOMEK_ROOT/dist/Komek.AI Head Control.app"
 if [ -e "$OUTPUT" ]; then mv "$OUTPUT" "$STAGE/previous.app"; fi
 mv "$APP" "$OUTPUT"
-/usr/bin/ditto -c -k --keepParent --sequesterRsrc "$OUTPUT" "$KOMEK_ROOT/dist/KomekAI-0.3.0-macOS.zip"
-/usr/bin/shasum -a 256 "$KOMEK_ROOT/dist/KomekAI-0.3.0-macOS.zip" | /usr/bin/awk '{print $1 "  KomekAI-0.3.0-macOS.zip"}' > "$KOMEK_ROOT/dist/SHA256SUMS.txt"
+/usr/bin/ditto -c -k --keepParent --sequesterRsrc "$OUTPUT" "$KOMEK_ROOT/dist/$ZIP_NAME"
+/usr/bin/shasum -a 256 "$KOMEK_ROOT/dist/$ZIP_NAME" | /usr/bin/awk -v name="$ZIP_NAME" '{print $1 "  " name}' > "$KOMEK_ROOT/dist/SHA256SUMS.txt"
 echo "Built separate optional module: $OUTPUT"

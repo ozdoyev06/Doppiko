@@ -3,17 +3,18 @@ import AppKit
 import CoreGraphics
 import Foundation
 
-/// Explicit accessibility-permission gate and bounded Core Graphics cursor events.
+/// Check the exact capability used here: synthesizing Core Graphics events.
+/// AX client trust is separate; this driver never reads AXUIElements.
 final class SystemCursor {
-    var hasAccessibility: Bool { AXIsProcessTrusted() }
+    var canControlCursor: Bool { CGPreflightPostEventAccess() }
 
-    func requestAccessibilityPrompt() {
-        let options = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary
-        _ = AXIsProcessTrustedWithOptions(options)
+    func requestControlAccess() {
+        guard !canControlCursor else { return }
+        _ = CGRequestPostEventAccess()
     }
 
     func move(_ vector: CursorVector, elapsed: Double) -> CGPoint? {
-        guard hasAccessibility, vector.x.isFinite, vector.y.isFinite,
+        guard canControlCursor, vector.x.isFinite, vector.y.isFinite,
               elapsed > 0, elapsed < 0.5 else { return nil }
         guard let current = CGEvent(source: nil)?.location,
               current.x.isFinite, current.y.isFinite else { return nil }
@@ -31,7 +32,7 @@ final class SystemCursor {
     }
 
     func leftClick(at position: CGPoint) {
-        guard hasAccessibility, position.x.isFinite, position.y.isFinite else { return }
+        guard canControlCursor, position.x.isFinite, position.y.isFinite else { return }
         guard let down = CGEvent(mouseEventSource: nil, mouseType: .leftMouseDown,
                                  mouseCursorPosition: position, mouseButton: .left),
               let up = CGEvent(mouseEventSource: nil, mouseType: .leftMouseUp,

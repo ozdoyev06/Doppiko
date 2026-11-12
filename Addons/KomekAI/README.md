@@ -1,4 +1,4 @@
-# Komek.AI Head Control 0.3.0 for macOS
+# Komek.AI Head Control 0.3.1 for macOS
 
 A separate, optional Doppiko module for macOS 14+. Komek can also run on its own. It moves the system pointer using head motion and offers an optional dwell click, disabled by default.
 
@@ -6,9 +6,9 @@ The module uses AVFoundation and Apple Vision locally. It has no OpenAI integrat
 
 ## Download and install
 
-Open the [Komek.AI 0.3.0 release](https://github.com/ozdoyev06/Doppiko/releases/tag/komek-v0.3.0). The repository is private: sign in to GitHub with an account that has access. Doppiko opens this page in the browser; GitHub credentials are not embedded in the application.
+Open the [Komek.AI 0.3.1 release](https://github.com/ozdoyev06/Doppiko/releases/tag/komek-v0.3.1). The repository is private: sign in to GitHub with an account that has access. Doppiko opens this page in the browser; GitHub credentials are not embedded in the application.
 
-In Doppiko, choose **Дополнения → Установить пакет…**, then select the downloaded `KomekAI-0.3.0-macOS.zip` or a built `Komek.AI Head Control.app`. GitHub's source-code archives are not installation packages. The managed location is `~/Applications/Doppiko Add-ons/Komek.AI Head Control.app`. A standalone copy may instead be placed in `~/Applications` or `/Applications`.
+In Doppiko, choose **Дополнения → Установить пакет…**, then select the downloaded `KomekAI-0.3.1-macOS.zip` or a built `Komek.AI Head Control.app`. GitHub's source-code archives are not installation packages. The managed location is `~/Applications/Doppiko Add-ons/Komek.AI Head Control.app`. A standalone copy may instead be placed in `~/Applications` or `/Applications`.
 
 The installer checks the bundle, code-signature integrity and archive paths, preserves macOS quarantine metadata, and keeps the previous installation if an update cannot be committed. It accepts a local package explicitly selected by the user, including an ad hoc or Apple Development build. This integrity check does not make such a build notarized or replace Gatekeeper. Stop Komek before updating it.
 
@@ -30,6 +30,20 @@ The live preview is **not mirrored**. Landmarks are drawn over the same processe
 Camera analysis runs on the Mac. Komek does not send frames, face landmarks or pose measurements to Doppiko, OpenAI or another server, and does not record frames in normal use. Doppiko's screen-context feature is separate: a visible preview window can appear in a screen capture that the user submits through Doppiko. Preview delivery is bounded so old frames do not accumulate. Starting the module, receiving a URL or receiving a Doppiko coordination message never enables its camera automatically.
 
 Camera access and Accessibility belong to the separate bundle `ai.komek.headcontrol`. Doppiko's microphone, screen-recording and Accessibility grants do not authorize Komek. A changed signing identity may require permission to be granted again in System Settings → Privacy & Security.
+
+Version 0.3.1 checks the exact permission needed by the cursor driver with `CGPreflightPostEventAccess()`, rather than treating AX client trust as event-posting authorization. It requests access only on an explicit action, checks it again before moving/clicking, and clears an obsolete permission error when both required capabilities become available. Permissions becoming available never start tracking automatically.
+
+If Settings shows an enabled entry but the current copy remains blocked, use **Перезапустить** in Komek's permissions section. The same installed bundle reopens idle. **Показать текущую копию** reveals the application that needs the grant; an old ad hoc development copy with the same name may have a different code identity. No TCC database or unrelated permissions are reset.
+
+The read-only command below reports the camera, AX and event-posting checks independently, without opening a camera, posting events, displaying permission prompts or registering a hotkey:
+
+```bash
+open -n "dist/Komek.AI Head Control.app" --args --permissions-check /tmp/komek-permissions
+```
+
+It writes `permissions.json` with mode 0600. The internal relaunch helper validates its spawning parent and waits for that process to exit before reopening the same bundle, so a restart does not conflict with the emergency-pause shortcut.
+
+`--cursor-check OUTPUT_DIRECTORY` is a separate, explicit input diagnostic. On an unlocked Mac with event-posting access, it calls the production cursor driver to move four pixels, checks the actual position and restores it only if no competing movement was observed. It never clicks or starts the camera. The private `cursor-check.json` distinguishes the OS permission checks from verified event delivery; `ready` alone does not establish delivery. A locked session skips cursor events.
 
 ## Two cursor roles and local coordination
 
@@ -60,7 +74,7 @@ open "dist/Komek.AI Head Control.app"
 The build creates:
 
 - `dist/Komek.AI Head Control.app`
-- `dist/KomekAI-0.3.0-macOS.zip`
+- `dist/KomekAI-0.3.1-macOS.zip`
 - `dist/SHA256SUMS.txt`
 
 `build-mac.sh` builds for the current Mac's architecture. It chooses Developer ID first, then Apple Development, then ad hoc if neither is available. Set `KOMEK_SIGN_IDENTITY` to choose an identity explicitly. The camera entitlement is included with the hardened runtime; the script verifies the signature but does not notarize the result. A local Apple Development/ad hoc build is a pilot artifact, not a universal or publicly notarized distribution.
@@ -70,6 +84,10 @@ The main Doppiko build does not build or copy this module into its bundle. Komek
 ## Verification and remaining checks
 
 For 0.3.0, **23 math and safety-state tests passed**. They cover face coordinates, horizontal/vertical directions, inversion, filters, calibration, invalid samples, face loss, stalled frames, dwell-click state and display-boundary geometry. They do not exercise a physical camera, real head movement, Accessibility dialogs, actual pointer injection or interprocess cursor coordination.
+
+For 0.3.1, all **30 tests passed**, including seven permission-state checks for differing AX/event-posting results, partial grants, revocation/regrant and clearing a stale message only once after access is available.
+
+On the development Mac, re-adding the installed signed copy in System Settings repaired a stale enabled entry: the same installed bundle then reported camera, AX and event-posting access as authorized. The native restart button reopened that bundle idle, and its permission-request controls disappeared. No unrelated privacy grants were reset.
 
 Native windows were inspected at normal and compact sizes. Synthetic pixel checks passed for wide and square previews: aspect-fit placement, landmark alignment, horizontal orientation and vertical orientation. Reproduce with:
 
