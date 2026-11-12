@@ -162,6 +162,9 @@ final class AppModel: ObservableObject {
     }
 
     var isBusy: Bool { mode != .idle }
+    /// The tiny status mark observes this meter directly, avoiding 20 Hz
+    /// publication through the entire chat and history model.
+    var microphoneMeter: VoiceCapture { voice }
     var isAgentRunning: Bool { mode == .working }
     var visualFeedbackVisible: Bool { desktop.hasActiveDrawings }
     var completedVisualTraces: Int { desktop.completedCursorTraceCount }

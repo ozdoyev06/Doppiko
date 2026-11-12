@@ -9,57 +9,96 @@ struct MainView: View {
     @State private var confirmClear = false
 
     var body: some View {
-        VStack(spacing: 0) {
-            navigation
-            Divider().overlay(DoppikoTheme.line)
-            APICooldownBanner(model: model).padding(.horizontal, 24)
-            if model.page == .home {
-                VStack(spacing: 0) {
-                    ChatTranscript(model: model, showCooldown: false) { model.page = .settings }
-                    ChatComposer(model: model)
-                }
-            } else {
-                ScrollView {
-                    Group {
-                        if model.page == .history { history } else { settings }
+        HStack(spacing: 0) {
+            sidebar
+            VStack(spacing: 0) {
+                header
+                APICooldownBanner(model: model).padding(.horizontal, 30)
+                if model.page == .home {
+                    VStack(spacing: 0) {
+                        ChatTranscript(model: model, showCooldown: false) { model.page = .settings }
+                        ChatComposer(model: model)
                     }
-                    .padding(24).frame(maxWidth: 760).frame(maxWidth: .infinity, alignment: .leading)
-                }.scrollIndicators(.hidden)
+                } else {
+                    ScrollView {
+                        Group {
+                            if model.page == .history { history } else { settings }
+                        }
+                        .padding(.horizontal, 30).padding(.top, 20).padding(.bottom, 32)
+                        .frame(maxWidth: 680).frame(maxWidth: .infinity, alignment: .leading)
+                    }.scrollIndicators(.hidden)
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(DoppikoTheme.canvas)
+        }
+        .frame(minWidth: 620, minHeight: 440)
+        .foregroundStyle(DoppikoTheme.ink)
+        .background(DoppikoTheme.canvas)
+        .preferredColorScheme(.dark).tint(DoppikoTheme.ink)
+        .animation(model.reducedMotion ? nil : .easeInOut(duration: 0.2), value: model.page)
+    }
+
+    private var sidebar: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 9) {
+                DoppikoDropMark(size: 21, reducedMotion: model.reducedMotion)
+                Text("doppiko").font(DoppikoTheme.brand(17)).tracking(-0.5)
+            }
+            .padding(.horizontal, 14).padding(.top, 48).padding(.bottom, 27)
+
+            Button {
+                model.newConversation(); model.page = .home
+            } label: {
+                Label("Новый разговор", systemImage: "square.and.pencil")
+                    .font(DoppikoTheme.font(12, weight: .medium))
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 13).padding(.vertical, 11)
+                    .background(Color.white.opacity(0.045), in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+            }.buttonStyle(.plain).padding(.bottom, 18)
+
+            navigationItem(.home, title: "Разговор", symbol: "bubble.left")
+            navigationItem(.history, title: "История", symbol: "clock")
+            Spacer(minLength: 30)
+            navigationItem(.settings, title: "Настройки", symbol: "slider.horizontal.3")
+            HStack(spacing: 5) {
+                Text("⌃").font(.system(size: 13))
+                Text("⌥").font(.system(size: 15))
+                Text("Говорить").font(DoppikoTheme.font(11))
+            }
+            .foregroundStyle(DoppikoTheme.tertiary)
+            .padding(.horizontal, 14).padding(.top, 15).padding(.bottom, 20)
+        }
+        .padding(.horizontal, 10)
+        .frame(width: 174)
+        .frame(maxHeight: .infinity)
+        .background(Color(hex: 0x111111))
+    }
+
+    private func navigationItem(_ page: AppPage, title: String, symbol: String) -> some View {
+        SidebarNavigationButton(title: title, symbol: symbol, selected: model.page == page,
+                                reducedMotion: model.reducedMotion) { model.page = page }
+    }
+
+    private var header: some View {
+        HStack(spacing: 10) {
+            Text(model.page == .home ? "Разговор" : model.page == .history ? "История" : "Настройки")
+                .font(DoppikoTheme.font(13, weight: .medium)).foregroundStyle(DoppikoTheme.muted)
+            Spacer()
+            IconButton(symbol: "macwindow", label: "Компактное окно", size: 30) { openConversation() }
+            IconButton(symbol: "square.and.pencil", label: "Новый разговор", size: 30) {
+                model.newConversation(); model.page = .home
             }
         }
-        .frame(minWidth: 600, minHeight: 420)
-        .foregroundStyle(DoppikoTheme.ink).background(DoppikoTheme.canvas)
-        .preferredColorScheme(.dark)
-        .animation(model.reducedMotion ? nil : .easeInOut(duration: 0.14), value: model.page)
-    }
-
-    private var navigation: some View {
-        HStack(spacing: 16) {
-            Text("doppiko").font(DoppikoTheme.brand(16)).tracking(-0.3)
-            Spacer()
-            nav(.home, "Чат")
-            nav(.history, "История")
-            nav(.settings, "Настройки")
-            Divider().frame(height: 14)
-            IconButton(symbol: "rectangle.inset.filled", label: "Компактное окно", size: 26) { openConversation() }
-            IconButton(symbol: "plus", label: "Новый разговор", size: 26) { model.newConversation(); model.page = .home }
-        }.padding(.horizontal, 24).padding(.top, 36).padding(.bottom, 15)
-    }
-
-    private func nav(_ page: AppPage, _ title: String) -> some View {
-        Button { model.page = page } label: {
-            Text(title).font(DoppikoTheme.font(12, weight: model.page == page ? .medium : .regular))
-                .foregroundStyle(model.page == page ? DoppikoTheme.ink : DoppikoTheme.smoke)
-                .padding(.vertical, 5)
-        }.buttonStyle(.plain)
+        .padding(.horizontal, 25).padding(.top, 34).padding(.bottom, 12)
     }
 
     private var history: some View {
         VStack(alignment: .leading, spacing: 20) {
-            Text("История").font(DoppikoTheme.font(18, weight: .medium))
+            Text("Ваши разговоры").font(DoppikoTheme.font(25, weight: .medium)).tracking(-0.65)
             TextField("Поиск", text: $historySearch).textFieldStyle(.plain)
-                .font(DoppikoTheme.font(13)).padding(10)
-                .background(.white.opacity(0.04), in: RoundedRectangle(cornerRadius: 8))
+                .font(DoppikoTheme.font(13)).padding(.horizontal, 15).padding(.vertical, 12)
+                .background(.white.opacity(0.05), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
             let filtered = model.sessions.filter {
                 historySearch.isEmpty || $0.title.localizedCaseInsensitiveContains(historySearch)
                     || $0.messages.contains { $0.text.localizedCaseInsensitiveContains(historySearch) }
@@ -81,7 +120,7 @@ struct MainView: View {
                             Text(session.date, style: .date).font(DoppikoTheme.font(10)).foregroundStyle(DoppikoTheme.smoke)
                             IconButton(symbol: "trash", label: "Удалить разговор", size: 26) { model.deleteSession(session) }
                         }.padding(.vertical, 13)
-                        if session.id != filtered.last?.id { Divider().overlay(DoppikoTheme.line) }
+
                     }
                 }
             }
@@ -98,8 +137,8 @@ struct MainView: View {
     }
 
     private var settings: some View {
-        VStack(alignment: .leading, spacing: 28) {
-            Text("Настройки").font(DoppikoTheme.font(18, weight: .medium))
+        VStack(alignment: .leading, spacing: 32) {
+            Text("Настройки").font(DoppikoTheme.font(25, weight: .medium)).tracking(-0.65)
             PermissionSetupView(model: model)
             section("OpenAI") {
                 VStack(alignment: .leading, spacing: 12) {
@@ -110,8 +149,8 @@ struct MainView: View {
                             .font(DoppikoTheme.font(11)).foregroundStyle(DoppikoTheme.smoke)
                     }
                     SecureField(model.isKeyConfigured ? "Новый ключ API" : "Ключ API", text: $model.apiKeyDraft)
-                        .textFieldStyle(.plain).font(DoppikoTheme.font(13)).padding(10)
-                        .background(.white.opacity(0.04), in: RoundedRectangle(cornerRadius: 8))
+                        .textFieldStyle(.plain).font(DoppikoTheme.font(13)).padding(.horizontal, 15).padding(.vertical, 13)
+                        .background(.white.opacity(0.05), in: RoundedRectangle(cornerRadius: 13, style: .continuous))
                         .onSubmit { model.saveAPIKey() }
                     HStack(spacing: 12) {
                         Button("Сохранить") { model.saveAPIKey() }.buttonStyle(DoppikoButtonStyle(primary: true)).disabled(model.apiKeyDraft.isEmpty)
@@ -167,21 +206,48 @@ struct MainView: View {
 
     private func section<Content: View>(_ title: String, @ViewBuilder content: () -> Content) -> some View {
         VStack(alignment: .leading, spacing: 14) {
-            Text(title).font(DoppikoTheme.font(12, weight: .medium)).foregroundStyle(DoppikoTheme.smoke)
+            Text(title).font(DoppikoTheme.font(11, weight: .medium)).foregroundStyle(DoppikoTheme.tertiary).textCase(.uppercase).tracking(0.6)
             content()
-            Divider().overlay(DoppikoTheme.line).padding(.top, 7)
+            Color.clear.frame(height: 4)
         }
     }
 
     private func setting(_ title: String, _ subtitle: String, value: Binding<Bool>) -> some View {
         HStack(spacing: 20) {
-            VStack(alignment: .leading, spacing: 4) {
+            VStack(alignment: .leading, spacing: 5) {
                 Text(title).font(DoppikoTheme.font(13))
                 Text(subtitle).font(DoppikoTheme.font(11)).foregroundStyle(DoppikoTheme.smoke).fixedSize(horizontal: false, vertical: true)
             }
             Spacer(minLength: 8)
             Toggle(title, isOn: value).labelsHidden().toggleStyle(.switch).controlSize(.small)
         }
+    }
+}
+
+private struct SidebarNavigationButton: View {
+    let title: String
+    let symbol: String
+    let selected: Bool
+    let reducedMotion: Bool
+    var action: () -> Void
+    @State private var hovering = false
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 11) {
+                Image(systemName: symbol).font(.system(size: 14, weight: .regular)).frame(width: 18)
+                Text(title).font(DoppikoTheme.font(12, weight: selected ? .medium : .regular))
+                Spacer(minLength: 0)
+            }
+            .foregroundStyle(selected || hovering ? DoppikoTheme.ink : DoppikoTheme.muted)
+            .padding(.horizontal, 13).padding(.vertical, 11)
+            .background(Color.white.opacity(selected ? 0.065 : hovering ? 0.035 : 0),
+                        in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+            .contentShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
+        }
+        .buttonStyle(.plain).accessibilityAddTraits(selected ? .isSelected : [])
+        .onHover { hovering = $0 }
+        .animation(reducedMotion ? nil : .easeOut(duration: 0.16), value: hovering)
     }
 }
 
@@ -209,7 +275,7 @@ struct PermissionSetupView: View {
                     Button("Перезапустить") { model.restartApplication() }.buttonStyle(DoppikoButtonStyle()).disabled(requesting)
                 }
             }
-            Divider().overlay(DoppikoTheme.line).padding(.top, 7)
+            Color.clear.frame(height: 4)
         }
     }
 

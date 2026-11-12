@@ -110,6 +110,9 @@ final class CompanionPanel: NSPanel {
     var acceptsKeyboard = true
     override var canBecomeKey: Bool { acceptsKeyboard }
     override var canBecomeMain: Bool { false }
+    // These panels have their own safe-area geometry. AppKit's ordinary
+    // window constraint would push the top anchor below the menu bar.
+    override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect { frameRect }
 }
 
 @MainActor
@@ -117,9 +120,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     let model: AppModel
     private var mainWindow: NSWindow!
     private var conversationPanel: CompanionPanel!
-    private var statusPanel: CompanionPanel!
-    private var controlsPopover: NSPopover!
-    private var statusItem: NSStatusItem!
+    private var companionHost: NSHostingView<TopCompanionView>!
+    private var companionScreen: NSScreen?
+    private var hoverTimer: Timer?
+    private var hoverOpenTask: Task<Void, Never>?
+    private var hoverCloseTask: Task<Void, Never>?
+    private var companionHovered = false
+    private var companionPinned = false
     private var hotkey: HotKeyController?
     private var keyMonitor: Any?
     private var globalKeyMonitor: Any?
@@ -128,7 +135,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private var pushToTalkHeld = false
     private var pushToTalkSuppressed = false
     private var subscriptions = Set<AnyCancellable>()
-    private var hideGeneration = 0
     private var isSnapshot = false
     private let startedByHotkey: Bool
     private var screenCaptureDepth = 0
@@ -150,18 +156,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         setupApplicationMenu()
         makeMainWindow()
         makeConversationPanel()
-        makeStatusPanel()
-        makeStatusItem()
         if !isSnapshot {
             DistributedNotificationCenter.default().addObserver(self,
                 selector: #selector(showExistingMainWindow(_:)),
                 name: GUIInstanceGuard.showMainNotification, object: nil)
         }
         model.prepareForDesktopAction = { [weak self] in
+            self?.visualResultKeepsWindowsHidden = true
+            self?.hoverOpenTask?.cancel(); self?.hoverCloseTask?.cancel()
             self?.mainWindow.orderOut(nil)
-            self?.conversationPanel.orderOut(nil)
+            self?.companionPinned = false
             self?.model.isConversationVisible = false
-            self?.controlsPopover.performClose(nil)
+            self?.conversationPanel.orderOut(nil)
         }
         model.prepareForScreenCapture = { [weak self] in
             self?.prepareWindowsForScreenCapture()
@@ -176,6 +182,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             }
         }
         subscribe()
+        updateStatusPanel(model.mode)
+        if !isSnapshot {
+            hoverTimer = Timer(timeInterval: 1.0 / 30, repeats: true) { [weak self] _ in
+                MainActor.assumeIsolated { self?.updateCompanionHover() }
+            }
+            RunLoop.main.add(hoverTimer!, forMode: .common)
+        }
         keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
             guard event.keyCode == 53, !DesktopInputOrigin.isOwnEvent(event) else { return event }
             self?.handleEscape()
@@ -191,7 +204,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             // The helper never queues a recording. Only the current physical
             // modifier state may start one after the runtime is ready.
             updatePushToTalk()
-        } else {
+        } else if isSnapshot || !model.isKeyConfigured || !model.permissionsReady {
             if !model.isKeyConfigured || !model.permissionsReady { model.page = .settings }
             showMain()
         }
@@ -205,12 +218,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     private func makeMainWindow() {
-        mainWindow = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 700, height: 560), styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView], backing: .buffered, defer: false)
+        mainWindow = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 820, height: 600), styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView], backing: .buffered, defer: false)
         mainWindow.title = "Doppiko"
         mainWindow.titlebarAppearsTransparent = true
         mainWindow.titleVisibility = .hidden
         mainWindow.isReleasedWhenClosed = false
-        mainWindow.minSize = NSSize(width: 640, height: 460)
+        mainWindow.minSize = NSSize(width: 700, height: 500)
         mainWindow.backgroundColor = NSColor(white: 10.0 / 255, alpha: 1)
         mainWindow.appearance = NSAppearance(named: .darkAqua)
         mainWindow.delegate = self
@@ -219,40 +232,110 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         mainWindow.contentView = NSHostingView(rootView: MainView(model: model, openConversation: { [weak self] in self?.showConversation() }, showGuide: { [weak self] in self?.showGuide() }, previewVoice: { [weak self] in self?.previewVoice() }))
     }
 
-    private func makeConversationPanel() {
-        let frame = NSScreen.main?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
-        let height = min(500, frame.height - 60)
-        conversationPanel = CompanionPanel(contentRect: NSRect(x: frame.maxX - 424, y: frame.minY + 50, width: 400, height: height), styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
-        configureFloating(conversationPanel)
-        conversationPanel.contentView = NSHostingView(rootView: ConversationView(model: model, close: { [weak self] in self?.hideConversation() }, showMain: { [weak self] in self?.showMain() }))
-        conversationPanel.identifier = NSUserInterfaceItemIdentifier("DoppikoConversation")
+    private func interactionScreen() -> NSScreen? {
+        NSScreen.screens.first(where: { $0.frame.contains(NSEvent.mouseLocation) }) ?? NSScreen.main
     }
 
-    private func makeStatusPanel() {
-        statusPanel = CompanionPanel(contentRect: NSRect(x: 0, y: 0, width: 204, height: 44), styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
-        statusPanel.acceptsKeyboard = false
-        configureFloating(statusPanel)
-        statusPanel.contentView = NSHostingView(rootView:
-            StatusPillView(model: model, stop: { [weak self] in self?.model.stop() }, openConversation: { [weak self] in self?.showConversation() })
-                .padding(4))
+    private func companionFrame(expanded: Bool, mode: CompanionMode? = nil) -> NSRect {
+        let screen = companionScreen ?? interactionScreen()
+        let frame = screen?.frame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
+        return CompanionGeometry.frame(screenFrame: frame, visibleFrame: screen?.visibleFrame ?? frame,
+                                       safeAreaTop: screen?.safeAreaInsets.top ?? 0,
+                                       expanded: expanded, busy: (mode ?? model.mode) != .idle)
+    }
+
+    private func companionView(expanded: Bool? = nil) -> TopCompanionView {
+        TopCompanionView(model: model, expanded: expanded ?? model.isConversationVisible, focusInput: companionPinned,
+                         close: { [weak self] in self?.hideConversation() },
+                         showMain: { [weak self] in self?.model.page = .settings; self?.showMain() },
+                         open: { [weak self] in self?.showConversation() })
+    }
+
+    private func makeConversationPanel() {
+        companionScreen = interactionScreen()
+        conversationPanel = CompanionPanel(contentRect: companionFrame(expanded: false),
+                                            styleMask: [.borderless, .nonactivatingPanel],
+                                            backing: .buffered, defer: false)
+        configureFloating(conversationPanel)
+        // A centred surface inside the menu bar, not a trailing NSStatusItem.
+        conversationPanel.level = NSWindow.Level(rawValue: NSWindow.Level.statusBar.rawValue + 1)
+        conversationPanel.acceptsKeyboard = false
+        conversationPanel.isMovable = false
+        conversationPanel.delegate = self
+        companionHost = NSHostingView(rootView: companionView())
+        companionHost.sizingOptions = []
+        conversationPanel.contentView = companionHost
+        conversationPanel.identifier = NSUserInterfaceItemIdentifier("DoppikoCompanion")
     }
 
     private func updateStatusPanel(_ mode: CompanionMode) {
-        guard !isSnapshot else { return }
-        if mode == .idle {
-            visualResultKeepsWindowsHidden = false
-            statusPanel.orderOut(nil)
+        if mode == .idle { visualResultKeepsWindowsHidden = false }
+        guard screenCaptureDepth == 0, !visualResultKeepsWindowsHidden else { return }
+        renderCompanion(mode: mode)
+        if mode == .idle && !companionHovered { scheduleCompanionCollapse() }
+    }
+
+    private func renderCompanion(expanded requested: Bool? = nil, mode: CompanionMode? = nil, animated: Bool = true) {
+        guard screenCaptureDepth == 0, !visualResultKeepsWindowsHidden else { return }
+        let expanded = requested ?? model.isConversationVisible
+        conversationPanel.acceptsKeyboard = expanded
+        companionHost.rootView = companionView(expanded: expanded)
+        let target = companionFrame(expanded: expanded, mode: mode)
+        if !conversationPanel.isVisible {
+            conversationPanel.setFrame(target, display: false)
+            conversationPanel.alphaValue = 1
+            conversationPanel.orderFrontRegardless()
+        }
+        NSAnimationContext.runAnimationGroup { context in
+            context.duration = !animated || model.reducedMotion ? 0 : (expanded ? 0.38 : 0.3)
+            context.timingFunction = CAMediaTimingFunction(controlPoints: 0.22, 0.88, 0.3, 1)
+            conversationPanel.animator().setFrame(target, display: true)
+            conversationPanel.animator().alphaValue = 1
+        }
+    }
+
+    private func updateCompanionHover() {
+        guard screenCaptureDepth == 0, !visualResultKeepsWindowsHidden,
+              conversationPanel.isVisible else {
+            companionHovered = false
+            hoverOpenTask?.cancel(); hoverCloseTask?.cancel()
             return
         }
-        guard screenCaptureDepth == 0, !visualResultKeepsWindowsHidden else {
-            statusPanel.orderOut(nil)
-            return
+        let inside = conversationPanel.frame.contains(NSEvent.mouseLocation)
+        guard inside != companionHovered else { return }
+        companionHovered = inside
+        companionHoverChanged(inside)
+    }
+
+    private func companionHoverChanged(_ inside: Bool) {
+        hoverOpenTask?.cancel(); hoverCloseTask?.cancel()
+        if inside {
+            guard !model.isConversationVisible, model.mode != .listening else { return }
+            hoverOpenTask = Task { @MainActor [weak self] in
+                try? await Task.sleep(for: .milliseconds(120))
+                guard !Task.isCancelled, let self, self.companionHovered,
+                      self.screenCaptureDepth == 0, !self.visualResultKeepsWindowsHidden,
+                      self.model.mode != .listening else { return }
+                // Hover reveals the input without activating the app or
+                // becoming key. A click or keyboard shortcut opts into typing.
+                self.companionPinned = false
+                self.model.isConversationVisible = true
+            }
+        } else {
+            scheduleCompanionCollapse()
         }
-        let screen = NSScreen.screens.first(where: { $0.frame.contains(NSEvent.mouseLocation) }) ?? NSScreen.main
-        if let frame = screen?.visibleFrame {
-            statusPanel.setFrameOrigin(NSPoint(x: frame.midX - 102, y: frame.minY + 16))
+    }
+
+    private func scheduleCompanionCollapse() {
+        hoverCloseTask?.cancel()
+        hoverCloseTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(550))
+            guard !Task.isCancelled, let self, !self.companionHovered,
+                  !self.companionPinned, !self.conversationPanel.isKeyWindow,
+                  self.model.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                  !self.model.isBusy, self.model.pendingApproval == nil else { return }
+            self.hideConversation()
         }
-        statusPanel.orderFrontRegardless()
     }
 
     /// Remove only Doppiko's interactive UI and HUD. Cursor, live gesture and
@@ -262,15 +345,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         guard screenCaptureDepth == 1 else { return }
         screenCaptureRestoreAllowed = true
         screenCaptureWasActive = NSApp.isActive
-        hideGeneration += 1 // Invalidate an older compact-window fade-out.
-        let windows: [NSWindow?] = [mainWindow, conversationPanel, statusPanel]
+        hoverOpenTask?.cancel(); hoverCloseTask?.cancel()
+        let windows: [NSWindow?] = [mainWindow, conversationPanel]
         screenCaptureHiddenWindows = windows.compactMap { $0 }.filter { $0.isVisible && !$0.isMiniaturized }
-        if let controlsPopover {
-            let animated = controlsPopover.animates
-            controlsPopover.animates = false
-            controlsPopover.close()
-            controlsPopover.animates = animated
-        }
         screenCaptureHiddenWindows.forEach { $0.orderOut(nil) }
         CATransaction.flush()
     }
@@ -289,13 +366,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             model.isConversationVisible = false
             mainWindow.orderOut(nil)
             conversationPanel.orderOut(nil)
-            statusPanel.orderOut(nil)
             return
         }
         visualResultKeepsWindowsHidden = false
         for window in windows where !window.isMiniaturized {
-            if window === conversationPanel && !model.isConversationVisible { continue }
-            if window === statusPanel && (isSnapshot || !model.isBusy) { continue }
+            if window === conversationPanel { window.setFrame(companionFrame(expanded: model.isConversationVisible), display: false) }
             window.alphaValue = 1
             if window === mainWindow && (!screenCaptureWasActive || !NSApp.isActive) {
                 window.orderBack(nil)
@@ -319,10 +394,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     private func subscribe() {
-        model.$alwaysOnTop.removeDuplicates().sink { [weak self] onTop in
-            self?.conversationPanel.level = onTop ? .floating : .normal
-            self?.statusPanel.level = onTop ? .floating : .normal
-        }.store(in: &subscriptions)
         model.$shortcutEnabled.removeDuplicates().sink { [weak self] enabled in
             guard let self else { return }
             self.hotkey?.setEnabled(enabled)
@@ -335,7 +406,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         model.$isConversationVisible.removeDuplicates().sink { [weak self] visible in
             guard let self else { return }
             if visible { self.presentConversation() }
-            else if !visible && self.conversationPanel.isVisible { self.dismissConversation() }
+            else { self.dismissConversation() }
         }.store(in: &subscriptions)
         model.$mode.removeDuplicates().sink { [weak self] mode in
             self?.updateStatusPanel(mode)
@@ -345,49 +416,52 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     func showMain() {
         guard screenCaptureDepth == 0 else { return }
         visualResultKeepsWindowsHidden = false
-        controlsPopover?.performClose(nil)
+        hideConversation()
         constrain(mainWindow)
         mainWindow.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
     }
 
     func showConversation() {
-        controlsPopover?.performClose(nil)
-        if model.isConversationVisible { presentConversation() }
-        else { model.isConversationVisible = true }
+        guard screenCaptureDepth == 0 else { return }
+        companionPinned = true
+        if !model.isConversationVisible {
+            // Explicit requests can move the companion to the user's screen;
+            // merely crossing displays while hovering never moves the anchor.
+            companionScreen = interactionScreen()
+            model.isConversationVisible = true
+        } else { presentConversation() }
+        conversationPanel.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
     }
 
     private func presentConversation() {
         guard screenCaptureDepth == 0 else { return }
         visualResultKeepsWindowsHidden = false
-        hideGeneration += 1
-        constrain(conversationPanel)
-        conversationPanel.alphaValue = model.reducedMotion ? 1 : 0
-        conversationPanel.makeKeyAndOrderFront(nil)
-        NSApp.activate(ignoringOtherApps: true)
-        NSAnimationContext.runAnimationGroup { context in
-            context.duration = model.reducedMotion ? 0 : 0.22
-            conversationPanel.animator().alphaValue = 1
+        renderCompanion(expanded: true)
+        if companionPinned {
+            conversationPanel.makeKeyAndOrderFront(nil)
+            NSApp.activate(ignoringOtherApps: true)
         }
     }
 
     func hideConversation() {
+        companionPinned = false
+        hoverOpenTask?.cancel(); hoverCloseTask?.cancel()
         if model.isConversationVisible { model.isConversationVisible = false }
-        else if conversationPanel.isVisible { dismissConversation() }
+        else { dismissConversation() }
     }
 
     private func dismissConversation() {
-        hideGeneration += 1
-        let generation = hideGeneration
-        NSAnimationContext.runAnimationGroup({ context in
-            context.duration = model.reducedMotion ? 0 : 0.16
-            conversationPanel.animator().alphaValue = 0
-        }, completionHandler: { [weak self] in
-            MainActor.assumeIsolated {
-                guard let self, self.hideGeneration == generation, !self.model.isConversationVisible else { return }
-                self.conversationPanel.orderOut(nil)
-            }
-        })
+        companionPinned = false
+        if conversationPanel.isKeyWindow { conversationPanel.resignKey() }
+        renderCompanion(expanded: false)
+    }
+
+    func windowDidResignKey(_ notification: Notification) {
+        guard screenCaptureDepth == 0, notification.object as? NSWindow === conversationPanel else { return }
+        companionPinned = false
+        scheduleCompanionCollapse()
     }
 
     func toggleConversation() {
@@ -404,7 +478,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private func handleEscape() {
         pushToTalkSuppressed = true
         model.stop()
-        controlsPopover?.performClose(nil)
         hideConversation()
     }
 
@@ -422,10 +495,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     @objc private func screenConfigurationChanged() {
-        constrain(mainWindow); constrain(conversationPanel)
+        constrain(mainWindow)
+        if let current = companionScreen {
+            let displayID = current.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber
+            companionScreen = NSScreen.screens.first {
+                $0.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber == displayID
+            } ?? interactionScreen()
+        }
+        renderCompanion(animated: false)
     }
 
     func windowShouldClose(_ sender: NSWindow) -> Bool {
+        if sender === conversationPanel { hideConversation(); return false }
         sender.orderOut(nil)
         return false
     }
@@ -442,37 +523,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         model.stop()
         hotkey?.setEnabled(false)
         modifierTimer?.invalidate()
+        hoverTimer?.invalidate()
+        hoverOpenTask?.cancel(); hoverCloseTask?.cancel()
         if let keyMonitor { NSEvent.removeMonitor(keyMonitor) }
         if let globalKeyMonitor { NSEvent.removeMonitor(globalKeyMonitor) }
         NotificationCenter.default.removeObserver(self)
         DistributedNotificationCenter.default().removeObserver(self)
-    }
-
-    private func makeStatusItem() {
-        statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
-        if let image = NSImage(systemSymbolName: "cursorarrow", accessibilityDescription: "Doppiko") {
-            image.isTemplate = true; statusItem.button?.image = image
-        }
-        statusItem.button?.toolTip = "Doppiko · Option + Space"
-        statusItem.button?.target = self
-        statusItem.button?.action = #selector(menuQuickControls)
-        controlsPopover = NSPopover()
-        controlsPopover.behavior = .transient
-        controlsPopover.animates = !model.reducedMotion
-        controlsPopover.appearance = NSAppearance(named: .darkAqua)
-        controlsPopover.contentViewController = NSHostingController(rootView: QuickControlsView(model: model,
-            close: { [weak self] in self?.controlsPopover.performClose(nil) },
-            openConversation: { [weak self] in self?.showConversation() },
-            showSettings: { [weak self] in self?.controlsPopover.performClose(nil); self?.menuSettings() },
-            replayOnboarding: { [weak self] in
-                self?.controlsPopover.performClose(nil); self?.model.page = .settings; self?.showMain()
-            }, quit: { NSApp.terminate(nil) }))
-    }
-
-    @objc private func menuQuickControls() {
-        guard let button = statusItem.button else { return }
-        if controlsPopover.isShown { controlsPopover.performClose(nil) }
-        else { controlsPopover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY) }
     }
 
     private func updatePushToTalk() {
@@ -548,7 +604,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
             model.reducedMotion = true
             model.soundEnabled = false
-            mainWindow.setContentSize(NSSize(width: 700, height: 560))
+            model.isKeyConfigured = KeychainStore.containsKey()
+            model.connectionStatus = model.isKeyConfigured ? "Ключ сохранён" : "Добавьте ключ OpenAI"
+            model.refreshPermissions()
+            mainWindow.setContentSize(NSSize(width: 820, height: 600))
             for (page, name) in [(AppPage.home, "01-home"), (.settings, "02-settings"), (.history, "03-history")] {
                 model.page = page
                 try await Task.sleep(for: .milliseconds(400))
@@ -563,6 +622,61 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             model.page = .home
             try await Task.sleep(for: .milliseconds(250))
             try capture(mainWindow, name: "06-home-cooldown", to: directory)
+            model.apiCooldownUntil = nil
+            hideConversation()
+            try await Task.sleep(for: .milliseconds(180))
+            try capture(conversationPanel, name: "07-top-handle", to: directory)
+            // Exercise the actual hover reveal, without moving the hardware
+            // pointer, recording audio, or sending a model request.
+            conversationPanel.resignKey()
+            companionHovered = true
+            companionHoverChanged(true)
+            try await Task.sleep(for: .milliseconds(280))
+            guard model.isConversationVisible, !conversationPanel.isKeyWindow else { throw CocoaError(.coderValueNotFound) }
+            try capture(conversationPanel, name: "08-hover-expanded", to: directory)
+            companionHovered = false
+            companionHoverChanged(false)
+            try await Task.sleep(for: .milliseconds(650))
+            guard !model.isConversationVisible else { throw CocoaError(.coderValueNotFound) }
+            try capture(conversationPanel, name: "09-hover-collapsed", to: directory)
+            let collapsed = conversationPanel.frame
+            prepareWindowsForScreenCapture()
+            prepareWindowsForScreenCapture()
+            guard !conversationPanel.isVisible else { throw CocoaError(.coderValueNotFound) }
+            finishWindowsAfterScreenCapture(restore: true)
+            guard !conversationPanel.isVisible else { throw CocoaError(.coderValueNotFound) }
+            finishWindowsAfterScreenCapture(restore: true)
+            guard conversationPanel.isVisible, conversationPanel.frame == collapsed,
+                  !model.isConversationVisible else { throw CocoaError(.coderValueNotFound) }
+            model.reducedMotion = false
+            hideConversation()
+            try await Task.sleep(for: .milliseconds(60))
+            showConversation()
+            try await Task.sleep(for: .milliseconds(450))
+            guard conversationPanel.isVisible, model.isConversationVisible, conversationPanel.alphaValue > 0.99,
+                  abs(conversationPanel.frame.width - companionFrame(expanded: true).width) < 1,
+                  abs(conversationPanel.frame.maxY - companionFrame(expanded: true).maxY) < 1 else {
+                throw CocoaError(.coderValueNotFound)
+            }
+            try capture(conversationPanel, name: "10-chat-reopened", to: directory)
+            hideConversation()
+            try await Task.sleep(for: .milliseconds(350))
+            companionHovered = true
+            companionHoverChanged(true)
+            try await Task.sleep(for: .milliseconds(210))
+            try capture(conversationPanel, name: "12-reveal-early", to: directory)
+            try await Task.sleep(for: .milliseconds(100))
+            try capture(conversationPanel, name: "13-reveal-middle", to: directory)
+            try await Task.sleep(for: .milliseconds(240))
+            try capture(conversationPanel, name: "14-reveal-open", to: directory)
+            model.reducedMotion = true
+            let checks: [String: Any] = ["passed": true, "singleCompanionWindow": true,
+                "hoverExpanded": true, "hoverDidNotBecomeKey": true, "hoverCollapsed": true,
+                "collapsedRestoredAfterNestedCapture": true, "rapidReopen": true,
+                "topAnchor": conversationPanel.frame.maxY, "screenTop": companionScreen?.frame.maxY ?? 0,
+                "hardwareMouseEvents": false, "apiUsed": false]
+            try JSONSerialization.data(withJSONObject: checks, options: [.prettyPrinted, .sortedKeys])
+                .write(to: directory.appendingPathComponent("companion-checks.json"))
             try "Native UI snapshots only. No recording, API calls, screen reading or computer actions were triggered.\n".write(to: directory.appendingPathComponent("render-result.txt"), atomically: true, encoding: .utf8)
             print("DOPPIKO_SNAPSHOTS_OK \(directory.path)")
             NSApp.terminate(nil)

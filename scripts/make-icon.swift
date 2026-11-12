@@ -2,9 +2,9 @@
 import AppKit
 import Foundation
 
-// Dimension's monochrome, code-native icon. The cursor triangle geometry is
-// adapted from farzaa/clicky (copyright 2026 Farza, MIT). The complete license
-// is included in the app's Resources/ThirdPartyNotices.txt.
+// Original Doppiko droplet, drawn as native vector geometry at every icon size.
+// The silhouette matches DoppikoDropShape in Theme.swift. No raster artwork,
+// external fonts, stock symbols, or third-party logo geometry is required.
 let fileManager = FileManager.default
 guard CommandLine.arguments.count == 2 else {
     fputs("Usage: swift scripts/make-icon.swift /path/to/AppIcon.icns\n", stderr)
@@ -35,35 +35,63 @@ func iconPNG(pixels: Int) throws -> Data {
     NSGraphicsContext.saveGraphicsState()
     NSGraphicsContext.current = context
     context.imageInterpolation = .high
+    context.cgContext.clear(CGRect(x: 0, y: 0, width: CGFloat(pixels), height: CGFloat(pixels)))
     let transform = NSAffineTransform()
     transform.scale(by: CGFloat(pixels) / 1024)
     transform.concat()
 
-    let tile = NSBezierPath(roundedRect: NSRect(x: 74, y: 74, width: 876, height: 876), xRadius: 196, yRadius: 196)
-    NSColor(calibratedWhite: 10 / 255.0, alpha: 1).setFill()
+    // The macOS icon keeps its own quiet black silhouette against either a
+    // light or dark Dock. Depth comes from broad tonal changes, not an outline.
+    let tileRect = NSRect(x: 74, y: 74, width: 876, height: 876)
+    let tile = NSBezierPath(roundedRect: tileRect, xRadius: 196, yRadius: 196)
+    NSGraphicsContext.saveGraphicsState()
+    let ambient = NSShadow()
+    ambient.shadowColor = NSColor.black.withAlphaComponent(0.28)
+    ambient.shadowBlurRadius = 24
+    ambient.shadowOffset = NSSize(width: 0, height: -12)
+    ambient.set()
+    NSColor(calibratedWhite: 0.055, alpha: 1).setFill()
     tile.fill()
-    NSColor(calibratedWhite: 229 / 255.0, alpha: 0.23).setStroke()
-    tile.lineWidth = 2.0
-    tile.stroke()
+    NSGraphicsContext.restoreGraphicsState()
+    NSGradient(colors: [
+        NSColor(calibratedWhite: 0.12, alpha: 1),
+        NSColor(calibratedWhite: 0.075, alpha: 1),
+        NSColor(calibratedWhite: 0.035, alpha: 1)
+    ])?.draw(in: tile, angle: -70)
 
-    let inset = NSBezierPath(roundedRect: NSRect(x: 98, y: 98, width: 828, height: 828), xRadius: 177, yRadius: 177)
-    NSColor(calibratedWhite: 22 / 255.0, alpha: 1).setFill()
-    inset.fill()
+    // Convert the UI mark's top-left unit coordinates to AppKit's bottom-left
+    // drawing space. The slightly asymmetric apex is Doppiko's own signature.
+    let dropRect = NSRect(x: 320, y: 276, width: 384, height: 500)
+    func point(_ x: CGFloat, _ y: CGFloat) -> NSPoint {
+        NSPoint(x: dropRect.minX + x * dropRect.width,
+                y: dropRect.maxY - y * dropRect.height)
+    }
+    let drop = NSBezierPath()
+    drop.move(to: point(0.55, 0.02))
+    drop.curve(to: point(0.96, 0.64), controlPoint1: point(0.56, 0.27), controlPoint2: point(0.94, 0.39))
+    drop.curve(to: point(0.5, 0.99), controlPoint1: point(1.0, 0.85), controlPoint2: point(0.78, 0.99))
+    drop.curve(to: point(0.04, 0.65), controlPoint1: point(0.22, 0.99), controlPoint2: point(0.01, 0.85))
+    drop.curve(to: point(0.55, 0.02), controlPoint1: point(0.05, 0.42), controlPoint2: point(0.4, 0.27))
+    drop.close()
 
     NSGraphicsContext.saveGraphicsState()
-    let cursorTransform = NSAffineTransform()
-    cursorTransform.translateX(by: 496, yBy: 510)
-    cursorTransform.rotate(byDegrees: 35)
-    cursorTransform.concat()
-    let size: CGFloat = 390
-    let height = size * sqrt(3.0) / 2.0
-    let cursor = NSBezierPath()
-    cursor.move(to: NSPoint(x: 0, y: height / 1.5))
-    cursor.line(to: NSPoint(x: -size / 2, y: -height / 3))
-    cursor.line(to: NSPoint(x: size / 2, y: -height / 3))
-    cursor.close()
-    NSColor(calibratedWhite: 237 / 255.0, alpha: 1).setFill()
-    cursor.fill()
+    let lift = NSShadow()
+    lift.shadowColor = NSColor.black.withAlphaComponent(0.24)
+    lift.shadowBlurRadius = 18
+    lift.shadowOffset = NSSize(width: 0, height: -10)
+    lift.set()
+    NSColor(calibratedWhite: 0.91, alpha: 1).setFill()
+    drop.fill()
+    NSGraphicsContext.restoreGraphicsState()
+
+    NSGraphicsContext.saveGraphicsState()
+    drop.addClip()
+    NSGradient(colors: [
+        NSColor(calibratedWhite: 0.995, alpha: 1),
+        NSColor(calibratedWhite: 0.94, alpha: 1),
+        NSColor(calibratedWhite: 0.77, alpha: 1)
+    ])?.draw(from: NSPoint(x: dropRect.minX, y: dropRect.maxY),
+             to: NSPoint(x: dropRect.maxX, y: dropRect.minY), options: [.drawsBeforeStartingLocation, .drawsAfterEndingLocation])
     NSGraphicsContext.restoreGraphicsState()
     NSGraphicsContext.restoreGraphicsState()
 

@@ -5,36 +5,32 @@ import SwiftUI
 /// Quiet monochrome native controls. Legacy tokens stay available to older
 /// internal views; the working interface uses matte surfaces and simple text.
 enum DoppikoTheme {
-    static let canvas = Color(hex: 0x0a0a0a)
-    static let paper = Color(hex: 0x161616)
-    static let ink = Color(hex: 0xededed)
+    static let canvas = Color(hex: 0x0b0b0b)
+    static let paper = Color(hex: 0x171717)
+    static let ink = Color(hex: 0xf2f2f2)
     static let white = Color.white
-    static let muted = Color(hex: 0xc2c2c2)
+    static let muted = Color(hex: 0xa5a5a5)
     static let secondary = muted
-    static let tertiary = Color(hex: 0x686868)
-    static let smoke = Color(hex: 0xb2b2b2)
-    static let line = Color(hex: 0xe5e5e5).opacity(0.14)
-    static let frost = Color(hex: 0xd4d4d4).opacity(0.10)
+    static let tertiary = Color(hex: 0x858585)
+    static let smoke = Color(hex: 0xa5a5a5)
+    static let line = Color.white.opacity(0.065)
+    static let frost = Color.white.opacity(0.065)
     static let violet = Color(hex: 0x6b62f2)
     // Compatibility aliases for native state views; never introduce a hue.
     static let green = ink
     static let lime = frost
-    static let spring = Animation.spring(response: 0.38, dampingFraction: 0.88)
+    static let spring = Animation.spring(response: 0.42, dampingFraction: 0.86)
 
     static func font(_ size: CGFloat, weight: Font.Weight = .regular) -> Font {
-        let name: String
-        if weight == .medium { name = "Inter-Medium" }
-        else if weight == .semibold || weight == .bold { name = "Inter-SemiBold" }
-        else { name = "Inter-Regular" }
-        return Font.custom(name, size: size)
+        .system(size: size, weight: weight, design: .default)
     }
 
     static func display(_ size: CGFloat) -> Font {
-        Font.custom("Geist-Medium", size: size)
+        .system(size: size, weight: .medium, design: .default)
     }
 
     static func brand(_ size: CGFloat) -> Font {
-        Font.custom("DMSans-Medium", size: size)
+        .system(size: size, weight: .semibold, design: .rounded)
     }
 }
 
@@ -91,8 +87,6 @@ struct DimensionGlass: View {
             DoppikoTheme.frost.opacity(0.35 * opacity)
         }
         .clipShape(RoundedRectangle(cornerRadius: radius, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: radius, style: .continuous)
-            .strokeBorder(DoppikoTheme.line, lineWidth: 1))
         .allowsHitTesting(false)
     }
 }
@@ -136,10 +130,10 @@ struct DoppikoButtonStyle: ButtonStyle {
     var primary = false
     func makeBody(configuration: Configuration) -> some View {
         configuration.label.font(DoppikoTheme.font(13, weight: .medium))
-            .padding(.horizontal, 12).padding(.vertical, 8)
+            .padding(.horizontal, 14).padding(.vertical, 9)
             .foregroundStyle(primary ? DoppikoTheme.paper : DoppikoTheme.ink)
-            .background(primary ? Color.white : Color.white.opacity(0.045), in: RoundedRectangle(cornerRadius: 8))
-            .scaleEffect(configuration.isPressed ? 0.98 : 1)
+            .background(primary ? Color.white : Color.white.opacity(configuration.isPressed ? 0.095 : 0.055), in: Capsule())
+            .scaleEffect(configuration.isPressed ? 0.96 : 1)
             .opacity(configuration.isPressed ? 0.78 : 1)
             .animation(.easeOut(duration: 0.15), value: configuration.isPressed)
     }
@@ -155,7 +149,7 @@ struct IconButton: View {
         Button(action: action) {
             Image(systemName: symbol).font(.system(size: 13, weight: .regular))
                 .frame(width: size, height: size)
-                .background(hovering ? Color.white.opacity(0.07) : .clear, in: Capsule())
+                .background(hovering ? Color.white.opacity(0.065) : .clear, in: Circle())
                 .contentShape(Rectangle())
         }.buttonStyle(.plain).foregroundStyle(hovering ? DoppikoTheme.ink : DoppikoTheme.muted)
             .help(label).accessibilityLabel(label).onHover { hovering = $0 }
@@ -168,8 +162,56 @@ struct ShortcutBadge: View {
     var body: some View {
         Text(label).font(.system(size: 11, weight: .regular, design: .monospaced))
             .foregroundStyle(DoppikoTheme.secondary).padding(.horizontal, 10).padding(.vertical, 6)
-            .background(Color.white.opacity(0.035), in: Capsule())
-            .overlay(Capsule().strokeBorder(DoppikoTheme.line, lineWidth: 1))
+            .background(Color.white.opacity(0.045), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+    }
+}
+
+/// A single, quiet Doppiko mark. Its small changes follow real interaction
+/// states rather than a simulated sound meter or decorative particle loop.
+struct DoppikoDropMark: View {
+    var size: CGFloat = 22
+    var active = false
+    var reducedMotion = false
+    /// A measured microphone level, supplied only by the listening capsule.
+    /// Ordinary brand marks and offline previews keep the default zero.
+    var level: Double = 0
+    @State private var hovered = false
+
+    private var signal: CGFloat {
+        guard active, !reducedMotion, level.isFinite else { return 0 }
+        return CGFloat(min(1, max(0, level)))
+    }
+
+    var body: some View {
+        DoppikoDropShape(phase: active ? 0.8 + Double(signal) * 0.45 : hovered && !reducedMotion ? -0.3 : 0)
+            .fill(LinearGradient(colors: [Color.white, Color(white: 0.79)], startPoint: .topLeading, endPoint: .bottomTrailing))
+            .frame(width: size * 0.8, height: size)
+            .rotationEffect(.degrees(active ? -8 + Double(signal) * 2 : hovered && !reducedMotion ? 5 : 0))
+            .scaleEffect(x: max(hovered && !reducedMotion ? 1.045 : 1, 1 + signal * 0.022),
+                         y: max(hovered && !reducedMotion ? 1.045 : 1, 1 + signal * 0.05))
+            .animation(reducedMotion ? nil : DoppikoTheme.spring, value: active)
+            .animation(reducedMotion ? nil : DoppikoTheme.spring, value: hovered)
+            .animation(reducedMotion ? nil : .easeOut(duration: 0.12), value: signal)
+            .onHover { hovered = $0 }
+            .accessibilityHidden(true)
+    }
+}
+
+private struct DoppikoDropShape: Shape {
+    var phase: Double
+    var animatableData: Double { get { phase } set { phase = newValue } }
+
+    func path(in rect: CGRect) -> Path {
+        let shift = CGFloat(phase) * 0.055
+        func point(_ x: CGFloat, _ y: CGFloat) -> CGPoint { CGPoint(x: rect.minX + x * rect.width, y: rect.minY + y * rect.height) }
+        var path = Path()
+        path.move(to: point(0.55 + shift, 0.02))
+        path.addCurve(to: point(0.96, 0.64), control1: point(0.56 + shift, 0.27), control2: point(0.94, 0.39))
+        path.addCurve(to: point(0.5, 0.99), control1: point(1.0, 0.85), control2: point(0.78, 0.99))
+        path.addCurve(to: point(0.04, 0.65), control1: point(0.22, 0.99), control2: point(0.01, 0.85))
+        path.addCurve(to: point(0.55 + shift, 0.02), control1: point(0.05, 0.42), control2: point(0.4 + shift, 0.27))
+        path.closeSubpath()
+        return path
     }
 }
 
