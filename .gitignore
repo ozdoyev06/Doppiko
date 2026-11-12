@@ -27,3 +27,8 @@ xcuserdata/
 *.xcuserstate
 .idea/
 .vscode/
+
+# Optional standalone add-on build products.
+/Addons/KomekAI/.build/
+/Addons/KomekAI/dist/
+/Addons/KomekAI/qa/
