@@ -18,6 +18,10 @@ struct DoppikoMain {
             exit(64)
         }
         let app = NSApplication.shared
+        if arguments.contains("--microphone-check") {
+            Task { @MainActor in let code = await MicrophoneSmoke.run(); exit(code) }
+            app.run(); return
+        }
         if arguments.contains("--edit-memory-smoke") {
             Task { @MainActor in let code = await EditMemorySmoke.run(); exit(code) }
             app.run(); return
