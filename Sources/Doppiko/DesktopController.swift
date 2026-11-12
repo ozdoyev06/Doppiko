@@ -67,6 +67,8 @@ final class DesktopController: ObservableObject {
     private(set) var cursorPreferences = AICursorPreferences()
     private var cursorLanguage: AppLanguage = .english
     private var speechCaptionVisible = false
+    private var pointResultTimer: Timer?
+    private var pointResultLease = AICursorPointResultLease()
     private var stopped = false
     private var pointingStart: TimeInterval = 0
     private var globalTrail: [(point: CGPoint, time: TimeInterval)] = []
@@ -100,6 +102,7 @@ final class DesktopController: ObservableObject {
 
     func showSpeechCaption(_ text: String) {
         guard !isPointing, !AICursorCaptionPolicy.text(text).isEmpty else { return }
+        cancelPointResult()
         if !aiPointer.isVisible {
             aiPointer.begin(at: aiPointer.position ?? frozenPointer ?? currentPointer(), reducedMotion: reducedMotion)
         }
@@ -108,9 +111,14 @@ final class DesktopController: ObservableObject {
     }
 
     func clearSpeechCaption() {
+        let wasSpeaking = speechCaptionVisible
         speechCaptionVisible = false
+        // Routine cancelVoice/finish calls must not erase a just-pointed result.
+        guard wasSpeaking else { return }
         aiPointer.clearCaption()
-        if pointerPresentationDepth == 0, !speechCaptionVisible { aiPointer.end(immediate: reducedMotion) }
+        if pointerPresentationDepth == 0, !pointResultLease.isActive(at: ProcessInfo.processInfo.systemUptime) {
+            aiPointer.end(immediate: reducedMotion)
+        }
     }
 
     private func t(_ en: String, _ ru: String) -> String { cursorLanguage.text(en, ru) }
@@ -176,6 +184,8 @@ final class DesktopController: ObservableObject {
     var hasActiveDrawings: Bool { overlay?.isVisible == true || fadingOverlay?.isVisible == true }
 
     func beginTask() {
+        cancelPointResult()
+        if pointerPresentationDepth == 0, !speechCaptionVisible { aiPointer.end() }
         clearDrawings()
         stopped = false
         completedCursorTraceCount = 0
@@ -222,6 +232,7 @@ final class DesktopController: ObservableObject {
     }
 
     func stop(restoreDesktop: Bool = true) {
+        cancelPointResult()
         stopped = true
         keyboardBatchID = nil
         batchKeyboardTargetPID = nil
@@ -345,7 +356,7 @@ final class DesktopController: ObservableObject {
             }
         }
         let kind = ((action["type"] ?? action["action"]) as? String ?? "").lowercased()
-        let presentationKinds: Set<String> = ["click", "double_click", "doubleclick", "move", "scroll", "key", "keypress", "type", "typing", "type_text", "drag", "draw"]
+        let presentationKinds: Set<String> = ["click", "double_click", "doubleclick", "move", "scroll", "key", "keypress", "type", "typing", "type_text", "drag", "draw", "point"]
         let batchNeedsPointer = kind == "batch" && (action["actions"] as? [[String:Any]] ?? []).contains {
             presentationKinds.contains((($0["type"] ?? $0["action"]) as? String ?? "").lowercased())
         }
@@ -393,6 +404,19 @@ final class DesktopController: ObservableObject {
             try await draw(action, snapshot: snapshot)
             lastAction = "Подсказка на экране"
             return "A temporary screen annotation is visible."
+        }
+        if kind == "point" {
+            let point = try actionPoint(action, snapshot: snapshot)
+            if let value = action["text"], !(value is String) { throw DesktopError.invalidAction("point text must be a short string") }
+            let supplied = AICursorCaptionPolicy.text(action["text"] as? String ?? "")
+            aiPointer.clearCaption()
+            try await movePointer(to: point, systemInput: false)
+            aiPointer.showCaption(text: supplied.isEmpty ? t("Here", "Вот здесь") : supplied, kind: .result)
+            aiPointer.indicate()
+            try await pause(AICursorPointPolicy.dwellDuration)
+            retainPointResult()
+            lastAction = t("Indicated", "Показываю")
+            return "Visually indicated the target with Doppiko's independent pointer and briefly paused. No click, hover input, or system-pointer movement was performed."
         }
         if kind == "open_app" {
             batchKeyboardTargetPID = nil
@@ -633,7 +657,7 @@ final class DesktopController: ObservableObject {
         guard let actions = action["actions"] as? [[String: Any]], (1...8).contains(actions.count) else {
             throw DesktopError.invalidAction("группа должна содержать от 1 до 8 действий")
         }
-        let allowed = Set(["clear", "draw", "open_app", "click", "double_click", "doubleclick", "move", "scroll", "key", "keypress", "type", "typing", "type_text", "drag"])
+        let allowed = Set(["clear", "draw", "open_app", "click", "double_click", "doubleclick", "move", "scroll", "key", "keypress", "type", "typing", "type_text", "drag", "point"])
         for item in actions {
             let kind = ((item["type"] ?? item["action"]) as? String ?? "").lowercased()
             guard allowed.contains(kind) else { throw DesktopError.invalidAction("вложенные группы и неизвестные действия запрещены") }
@@ -808,14 +832,36 @@ final class DesktopController: ObservableObject {
         }
         return try await operation()
     }
+    private func cancelPointResult() {
+        pointResultTimer?.invalidate()
+        pointResultTimer = nil
+        pointResultLease.cancel()
+    }
+    private func retainPointResult() {
+        pointResultTimer?.invalidate()
+        let token = pointResultLease.retain(at: ProcessInfo.processInfo.systemUptime)
+        let timer = Timer(timeInterval: AICursorPointPolicy.resultDuration, repeats: false) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self, self.pointResultLease.expire(token, at: ProcessInfo.processInfo.systemUptime) else { return }
+                self.pointResultTimer = nil
+                if self.pointerPresentationDepth == 0, !self.speechCaptionVisible {
+                    self.aiPointer.end(immediate: self.reducedMotion)
+                }
+            }
+        }
+        pointResultTimer = timer
+        RunLoop.main.add(timer, forMode: .common)
+    }
     private func beginPointerPresentation() {
+        cancelPointResult()
         if pointerPresentationDepth == 0, !aiPointer.isVisible { aiPointer.begin(at: aiPointer.position ?? frozenPointer ?? currentPointer(), reducedMotion: reducedMotion) }
         pointerPresentationDepth += 1
     }
     private func endPointerPresentation() {
         guard pointerPresentationDepth > 0 else { return }
         pointerPresentationDepth -= 1
-        if pointerPresentationDepth == 0, !speechCaptionVisible { aiPointer.end(immediate: reducedMotion) }
+        if pointerPresentationDepth == 0, !speechCaptionVisible,
+           !pointResultLease.isActive(at: ProcessInfo.processInfo.systemUptime) { aiPointer.end(immediate: reducedMotion) }
     }
     private func movePointer(to point: CGPoint, systemInput: Bool? = nil) async throws {
         let systemInput = systemInput ?? (cursorPreferences.controlMode == .system)

@@ -314,8 +314,8 @@ final class VoiceCaptureStartupTests: XCTestCase {
         }
         let normal = VoiceRecorderSettings.settings(for: URL(fileURLWithPath: "/unused/voice.m4a"), inputSampleRate: 48_000)
         XCTAssertEqual(normal[AVFormatIDKey] as? UInt32, kAudioFormatMPEG4AAC)
-        XCTAssertEqual(normal[AVSampleRateKey] as? Double, 16_000)
-        XCTAssertEqual(normal[AVEncoderBitRateKey] as? Int, 32_000)
+        XCTAssertEqual(normal[AVSampleRateKey] as? Double, 24_000)
+        XCTAssertEqual(normal[AVEncoderBitRateKey] as? Int, 64_000)
     }
 
     @MainActor

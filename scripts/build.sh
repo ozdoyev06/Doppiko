@@ -67,6 +67,7 @@ mkdir -p "$(dirname "$HELPER_BIN")"
     -parse-as-library -emit-executable -whole-module-optimization -O \
     "$PROJECT_ROOT/Sources/DoppikoHotkeyHelper/main.swift" \
     "$PROJECT_ROOT/Sources/Doppiko/HotkeyLaunchPolicy.swift" \
+    "$PROJECT_ROOT/Sources/Doppiko/ActivationChord.swift" \
     -o "$HELPER_BIN"
 
 mkdir -p "$PROJECT_ROOT/dist"

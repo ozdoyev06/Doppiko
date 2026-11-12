@@ -11,6 +11,7 @@ final class AppModelTests: XCTestCase {
     }
     @MainActor func testVisualMarksNeverActivateAnUnrelatedApplication() {
         XCTAssertFalse(AppModel.actionNeedsApplicationFocus(["action":"draw","shape":"circle"]))
+        XCTAssertFalse(AppModel.actionNeedsApplicationFocus(["action":"point","x":100,"y":100,"text":"First object"]))
         XCTAssertFalse(AppModel.actionNeedsApplicationFocus(["action":"batch","actions":[["action":"draw"],["action":"move"]]]))
         XCTAssertTrue(AppModel.actionNeedsApplicationFocus(["action":"key","keys":["CMD","L"]]))
         XCTAssertTrue(AppModel.actionNeedsApplicationFocus(["action":"batch","actions":[["action":"type","text":"hello"]]]))
@@ -33,6 +34,14 @@ final class AppModelTests: XCTestCase {
         XCTAssertTrue(AppModel.requestNeedsScreen("Что я обвёл курсором?"))
         XCTAssertTrue(AppModel.requestNeedsScreen("Look at the icon I circled"))
         XCTAssertFalse(AppModel.requestNeedsScreen("Сколько будет два плюс два?"))
+    }
+    @MainActor func testWebSearchDoesNotRequireDesktopCaptureButVisualSearchStillDoes() {
+        XCTAssertFalse(AppModel.requestNeedsScreen("Find current information online."))
+        XCTAssertFalse(AppModel.requestNeedsScreen("Search for the latest transport prices."))
+        XCTAssertFalse(AppModel.requestNeedsScreen("Найди актуальные новости в интернете."))
+        XCTAssertTrue(AppModel.requestNeedsScreen("Find the icon I circled on my screen."))
+        XCTAssertTrue(AppModel.requestNeedsScreen("Search in Safari and click the first result."))
+        XCTAssertTrue(AppModel.requestNeedsScreen("Найди иконку, которую я обвёл."))
     }
     @MainActor func testTestModeCannotMakeNetworkCallsOrReturnCannedAnswers() async throws {
         let model = AppModel(persistenceEnabled:false)

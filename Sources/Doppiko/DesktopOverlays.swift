@@ -93,6 +93,14 @@ final class DesktopAIPointer {
         startAnimationIfNeeded()
     }
 
+    /// One restrained body gesture at the exact virtual target; never input.
+    func indicate() {
+        guard active else { return }
+        setPhase(.idle)
+        pointerView?.indicate()
+        startAnimationIfNeeded()
+    }
+
     /// Captions describe real actions or already available speech text. They
     /// do not schedule fake word timings or make a network request.
     func showCaption(text: String, kind: AICursorCaptionKind = .action) {
@@ -228,6 +236,7 @@ private final class AIPointerView: NSView {
     private var visibility: CGFloat = 1
     private var lastMovement: TimeInterval = 0
     private var releaseUntil: TimeInterval = 0
+    private var indicationStartedAt: TimeInterval?
     override var isFlipped: Bool { true }
 
     func configure(preferences: AICursorPreferences) {
@@ -265,19 +274,33 @@ private final class AIPointerView: NSView {
         if reducedMotion { scale = 1; lean = 0 }
         needsDisplay = true
     }
+    func indicate() {
+        targetLean = 0
+        lastMovement = 0
+        indicationStartedAt = reducedMotion ? nil : ProcessInfo.processInfo.systemUptime
+        needsDisplay = true
+    }
     func noteMotion(delta: CGPoint) {
         targetLean = reducedMotion ? 0 : DesktopMotion.cursorLean(delta: delta)
         lastMovement = ProcessInfo.processInfo.systemUptime
     }
     @discardableResult func advance(now: TimeInterval) -> Bool {
         guard !reducedMotion else { return false }
-        let targetScale: CGFloat
+        var targetScale: CGFloat
         switch phase {
         case .pressed: targetScale = 0.86
         case .dragging: targetScale = 0.94
         case .idle, .moving: targetScale = now < releaseUntil ? 1.035 : 1
         }
-        let desiredLean: CGFloat = now - lastMovement < 0.08 ? targetLean : 0
+        var desiredLean: CGFloat = now - lastMovement < 0.08 ? targetLean : 0
+        var indicating = false
+        if let startedAt = indicationStartedAt {
+            let pose = AICursorPointPolicy.pose(elapsed: now - startedAt, reducedMotion: reducedMotion)
+            targetScale *= pose.scale
+            desiredLean += pose.lean
+            indicating = pose.animating
+            if !indicating { indicationStartedAt = nil }
+        }
         scale += (targetScale - scale) * 0.45
         lean += (desiredLean - lean) * 0.30
         visibility += (1 - visibility) * 0.34
@@ -286,7 +309,7 @@ private final class AIPointerView: NSView {
             || visibility < 0.9995 || abs(captionTargetOpacity - captionOpacity) > 0.005
         if !settling { scale = targetScale; lean = desiredLean; visibility = 1; captionOpacity = captionTargetOpacity }
         needsDisplay = true
-        return settling || now < releaseUntil || (now - lastMovement < 0.08 && abs(targetLean) > 0.0005)
+        return indicating || settling || now < releaseUntil || (now - lastMovement < 0.08 && abs(targetLean) > 0.0005)
     }
     func showPreview(phase: DesktopCursorPhase, language: AppLanguage = .english) {
         self.phase = phase

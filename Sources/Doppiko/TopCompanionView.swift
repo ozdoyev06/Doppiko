@@ -39,6 +39,7 @@ struct TopCompanionView: View {
     }
     private var showsActivity: Bool { presentedMode != .idle }
     private var status: String {
+        if model.pendingApproval != nil { return model.ui("Confirm", "Подтвердить") }
         switch presentedMode {
         case .idle: return "Doppiko"
         case .listening: return model.microphoneReady ? model.ui("Listening", "Слушаю") : model.ui("Microphone…", "Микрофон…")
@@ -159,7 +160,7 @@ struct TopCompanionView: View {
                     Text(status).font(DoppikoTheme.font(13)).foregroundStyle(DoppikoTheme.muted)
                 }
             } else {
-                Text("⌃ ⌥").font(.system(size: 16, weight: .light, design: .monospaced))
+                Text(model.ui("Talk or type", "Скажите или напишите")).font(DoppikoTheme.font(12))
                     .foregroundStyle(DoppikoTheme.muted)
                 if !model.isKeyConfigured {
                     Button(model.ui("Connect OpenAI", "Подключить OpenAI")) { openSettings() }
@@ -190,7 +191,7 @@ private struct TopMicrophoneMark: View {
     @ObservedObject var meter: VoiceCapture
     var durationScale: Double
     var body: some View {
-        DoppikoCursorMark(size: 17, active: true, level: meter.isRecording ? meter.level : 0)
+        DoppikoCursorMark(size: 17, active: true, level: meter.level)
             .animation(.easeOut(duration: 0.1 * durationScale), value: meter.level)
     }
 }
@@ -242,7 +243,7 @@ private struct CompanionLiquidLayer: View {
 
     var body: some View {
         let p = Double(motion.sample.reveal), a = Double(motion.sample.activity)
-        let idleTop = hovering ? 0.78 : 0.70, idleBottom = hovering ? 0.54 : 0.47
+        let idleTop = hovering ? 0.66 : 0.60, idleBottom = hovering ? 0.60 : 0.54
         let compactTop = idleTop + (0.25 - idleTop) * a
         let compactBottom = idleBottom + (0.18 - idleBottom) * a
         CompanionLiquidSurface(expansion: motion.sample.reveal, activity: motion.sample.activity,

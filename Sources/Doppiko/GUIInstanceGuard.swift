@@ -69,7 +69,7 @@ enum DoppikoCommandLine {
     /// and installs the same physical-modifier observer as a normal launch.
     static let guiLaunchOptions: Set<String> = ["--hotkey-launch"]
     static let diagnosticModes: Set<String> = [
-        "--calculator-preview", "--audio-smoke", "--microphone-check", "--gesture-capture-smoke",
+        "--calculator-preview", "--audio-smoke", "--microphone-check", "--response-check", "--independent-input-check", "--multi-gesture-check", "--wake-check", "--gesture-capture-smoke",
         "--driver-smoke", "--gesture-smoke", "--desktop-smoke", "--model-smoke",
         "--api-smoke", "--snapshot", "--screen-preview", "--wallpaper-preview", "--wallpaper-smoke", "--canvas-smoke", "--speech-transport-smoke", "--vision-smoke", "--trail-smoke", "--trail-capture-smoke", "--edit-memory-smoke", "--edit-memory-fixture"
     ]
@@ -79,6 +79,10 @@ enum DoppikoCommandLine {
     Background GUI launch: --hotkey-launch (the shortcut helper).
     Diagnostic modes: --calculator-preview, --audio-smoke,
     --microphone-check (three short local recordings, deleted immediately; no API or playback),
+    --response-check (offline streamed-client, citations and search-fee fixture; no network, keychain, microphone or screen),
+    --independent-input-check (AX and virtual-cursor checks in an isolated fixture; no API or hardware mouse input),
+    --multi-gesture-check (two synthetic objects and crop pixel checks; no API or hardware input),
+    --wake-check (local wake-phrase and silent-cancel check; no OpenAI or audio retention),
     --gesture-capture-smoke, --driver-smoke, --gesture-smoke,
     --desktop-smoke, --model-smoke, --api-smoke, --snapshot DIRECTORY,
     --screen-preview, --wallpaper-preview, --wallpaper-smoke, --canvas-smoke,

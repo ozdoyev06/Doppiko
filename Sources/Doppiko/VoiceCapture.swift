@@ -26,9 +26,9 @@ enum VoiceRecorderSettings {
         }
         return [
             AVFormatIDKey: kAudioFormatMPEG4AAC,
-            AVSampleRateKey: 16_000.0,
+            AVSampleRateKey: 24_000.0,
             AVNumberOfChannelsKey: 1,
-            AVEncoderBitRateKey: 32_000,
+            AVEncoderBitRateKey: 64_000,
             AVEncoderAudioQualityKey: AVAudioQuality.medium.rawValue
         ]
     }
@@ -50,7 +50,7 @@ enum VoiceRecorderSettings {
     }
 }
 
-enum VoiceCaptureError: LocalizedError {
+enum VoiceCaptureError: LocalizedError, Equatable {
     case denied, unavailable, storageUnavailable, tooShort, cancelled, interrupted
     var errorDescription: String? {
         switch self {
@@ -89,7 +89,7 @@ private final class SystemVoiceRecorder: NSObject, VoiceRecorderBackend, AVAudio
     var isRecording: Bool { audio.isRecording }
 
     init(url: URL) throws {
-        let rate = url.pathExtension.lowercased() == "wav" ? VoiceRecorderSettings.defaultInputSampleRate() : 16_000
+        let rate = url.pathExtension.lowercased() == "wav" ? VoiceRecorderSettings.defaultInputSampleRate() : 24_000
         audio = try AVAudioRecorder(url: url, settings: VoiceRecorderSettings.settings(for: url, inputSampleRate: rate))
         super.init()
         audio.delegate = self
@@ -336,6 +336,14 @@ final class VoiceCapture: NSObject, ObservableObject {
         limitNotified = true
         if let callback = onLimitReached { callback() }
         else { cancel() }
+    }
+
+    /// The optional wake listener owns its own PCM stream. It can reuse the
+    /// isolated UI meter without impersonating an AVAudioRecorder session.
+    func updateExternalLevel(_ value: Double) {
+        guard recorder == nil, !isRecording else { return }
+        let next = value.isFinite ? min(1, max(0, value)) : 0
+        if abs(level - next) > 0.001 { level = next }
     }
 
     private func recorderFinished(successfully flag: Bool) {

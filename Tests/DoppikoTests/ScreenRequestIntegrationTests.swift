@@ -6,6 +6,170 @@ import XCTest
 
 final class ScreenRequestIntegrationTests: XCTestCase {
     @MainActor
+    func testOriginalComparisonEvidenceSurvivesFreshReadScreenWithoutReplacingCurrentActionImage() async throws {
+        var original = try makeSnapshot()
+        original.gestureRegions = [
+            .init(bounds: CGRect(x: 4, y: 5, width: 14, height: 12), samples: [], startedAt: 1.25, endedAt: 2.75),
+            .init(bounds: CGRect(x: 38, y: 20, width: 18, height: 14), samples: [], startedAt: 4.25, endedAt: 5.75)
+        ]
+        original.focusImages = [
+            .init(data: original.jpegData, region: CGRect(x: 2, y: 3, width: 20, height: 18), objectIndices: [1]),
+            .init(data: original.jpegData, region: CGRect(x: 34, y: 18, width: 26, height: 20), objectIndices: [2])
+        ]
+        let fresh = try makeSnapshot(red: 0.8)
+        XCTAssertTrue(fresh.gestureRegions.isEmpty)
+        XCTAssertTrue(fresh.allFocusImages.isEmpty)
+        XCTAssertNotEqual(original.dataURL, fresh.dataURL)
+        var captures = 0
+        try await withModel(replies: [readScreenCall(), answer("Both original objects remain available")], capture: { _ in
+            captures += 1
+            return captures == 1 ? original : fresh
+        }) { model in
+            model.send("Compare both objects I circled.", showConversation: false, inputOrigin: .voice)
+            await finish(model)
+            XCTAssertEqual(captures, 2)
+            XCTAssertEqual(ScreenFixtureProtocol.requests.count, 2)
+            let request = try XCTUnwrap(ScreenFixtureProtocol.requests.last)
+            XCTAssertEqual(imageURLs(request), [fresh.dataURL] + original.allFocusImages.map(\.dataURL),
+                           "Current action coordinates belong to the fresh first image; original ROIs remain reference evidence")
+            let inputs = request["input"] as? [[String: Any]] ?? []
+            let text = inputs.flatMap { $0["content"] as? [[String: Any]] ?? [] }
+                .compactMap { $0["text"] as? String }.joined(separator: "\n")
+            XCTAssertTrue(text.contains("historical reference images"))
+            XCTAssertTrue(text.contains("only the current full screenshot is authoritative for actions"))
+            XCTAssertTrue(text.contains("Object 1: CLOSED LOOP"))
+            XCTAssertTrue(text.contains("Object 2: CLOSED LOOP"))
+            XCTAssertTrue(text.contains("1.25–2.75s"))
+            XCTAssertTrue(text.contains("4.25–5.75s"))
+            XCTAssertNil(model.lastError)
+        }
+    }
+
+    @MainActor
+    func testFinalAnswerCitationURLsRemainInProviderHistoryOnTheNextTurn() async throws {
+        var cited = answer("A place reference.")
+        cited["output"] = [["type": "message", "status": "completed", "content": [["type": "output_text",
+            "text": "A place reference.", "annotations": [["type": "url_citation", "start_index": 0, "end_index": 17,
+                "url": "https://example.com/source", "title": "Place source"]]]]]]
+        try await withModel(replies: [cited, answer("The saved source supports it")], capture: { _ in throw DesktopError.captureFailed }) { model in
+            model.send("Tell me a fact.", showConversation: false)
+            await finish(model)
+            XCTAssertEqual(model.messages.last?.citations.first?.url, "https://example.com/source")
+            model.send("Which source supported that answer?", showConversation: false)
+            await finish(model)
+            XCTAssertEqual(ScreenFixtureProtocol.requests.count, 2)
+            let request = try XCTUnwrap(ScreenFixtureProtocol.requests.last)
+            let inputs = request["input"] as? [[String: Any]] ?? []
+            let assistantHistory = inputs.filter { $0["role"] as? String == "assistant" }
+                .compactMap { $0["content"] as? String }.joined(separator: "\n")
+            XCTAssertTrue(assistantHistory.contains("https://example.com/source"))
+            XCTAssertTrue(assistantHistory.contains("Historical cited sources"))
+            XCTAssertTrue(assistantHistory.contains("Place source"))
+            XCTAssertNil(model.lastError)
+        }
+    }
+
+    @MainActor
+    func testSpokenComparisonSendsBothIndicatedObjectsAndEveryMappedFocusImage() async throws {
+        var snapshot = try makeSnapshot()
+        let first = CGRect(x: 4, y: 5, width: 14, height: 12)
+        let second = CGRect(x: 38, y: 20, width: 18, height: 14)
+        snapshot.gestureRegions = [
+            .init(bounds: first, samples: [], startedAt: 1.25, endedAt: 2.75),
+            .init(bounds: second, samples: [], startedAt: 4.25, endedAt: 5.75)
+        ]
+        snapshot.focusImages = [
+            .init(data: snapshot.jpegData, region: CGRect(x: 2, y: 3, width: 20, height: 18), objectIndices: [1]),
+            .init(data: snapshot.jpegData, region: CGRect(x: 34, y: 18, width: 26, height: 20), objectIndices: [2])
+        ]
+        try await withModel(replies: [answer("Compared both objects")], capture: { _ in snapshot }) { model in
+            model.send("Compare the two objects I circled.", showConversation: false, inputOrigin: .voice)
+            await finish(model)
+            let request = try XCTUnwrap(ScreenFixtureProtocol.requests.first)
+            XCTAssertEqual(ScreenFixtureProtocol.requests.count, 1)
+            XCTAssertEqual(imageURLs(request), [snapshot.dataURL] + snapshot.allFocusImages.map(\.dataURL))
+            XCTAssertEqual(imageURLs(request).count, 3)
+            let input = request["input"] as? [[String: Any]] ?? []
+            let text = input.flatMap { $0["content"] as? [[String: Any]] ?? [] }
+                .compactMap { $0["text"] as? String }.joined(separator: "\n")
+            XCTAssertTrue(text.contains("Object 1: CLOSED LOOP [x=4, y=5, width=14, height=12]"))
+            XCTAssertTrue(text.contains("Object 2: CLOSED LOOP [x=38, y=20, width=18, height=14]"))
+            XCTAssertTrue(text.contains("1.25–2.75s"))
+            XCTAssertTrue(text.contains("4.25–5.75s"))
+            XCTAssertTrue(text.contains("fullX=2.00+normalizedZoomX*20.00"))
+            XCTAssertTrue(text.contains("fullY=3.00+normalizedZoomY*18.00"))
+            XCTAssertTrue(text.contains("fullX=34.00+normalizedZoomX*26.00"))
+            XCTAssertTrue(text.contains("fullY=18.00+normalizedZoomY*20.00"))
+            XCTAssertNil(model.lastError)
+        }
+    }
+
+    @MainActor
+    func testBackgroundVoiceKeepsWindowsHiddenAcrossEveryReadScreenRound() async throws {
+        let snapshot = try makeSnapshot()
+        var prepared = 0, restores: [Bool] = []
+        try await withModel(replies: [readScreenCall(), readScreenCall(), answer("Finished quietly")], capture: { _ in snapshot }) { model in
+            model.prepareForScreenCapture = { prepared += 1 }
+            model.finishScreenCapture = { restores.append($0) }
+            model.send("Compare what I am pointing at.", showConversation: false, inputOrigin: .voice)
+            await finish(model)
+            XCTAssertEqual(prepared, 3, "Release capture plus both tool captures must use the same UI lease policy")
+            XCTAssertEqual(restores, [false, false, false])
+            XCTAssertFalse(model.isConversationVisible)
+            XCTAssertEqual(model.messages.last?.text, "Finished quietly")
+            XCTAssertNil(model.lastError)
+        }
+    }
+
+    @MainActor
+    func testExplicitlyOpeningInterfacePermitsOnlySubsequentCaptureRestoration() async throws {
+        let snapshot = try makeSnapshot()
+        var restores: [Bool] = []
+        try await withModel(replies: [readScreenCall(), answer("Visible by request")], capture: { _ in snapshot }) { model in
+            model.finishScreenCapture = { restores.append($0) }
+            let responseHeld = expectation(description: "First background response held")
+            ScreenFixtureProtocol.holdNextResponse { responseHeld.fulfill() }
+            model.send("Explain this screen.", showConversation: false, inputOrigin: .voice)
+            await fulfillment(of: [responseHeld], timeout: 2)
+            XCTAssertTrue(model.backgroundVoiceOperation)
+            XCTAssertEqual(restores, [false])
+            model.noteUserInterfaceOpened()
+            model.isConversationVisible = true // Visibility intent only; no native window is created.
+            XCTAssertFalse(model.backgroundVoiceOperation)
+            ScreenFixtureProtocol.releaseHeldResponse()
+            await finish(model)
+            XCTAssertEqual(restores, [false, true])
+            XCTAssertTrue(model.isConversationVisible)
+            XCTAssertEqual(model.messages.last?.text, "Visible by request")
+            XCTAssertNil(model.lastError)
+        }
+    }
+
+    @MainActor
+    func testWebSearchPreferenceAddsBoundedNativeToolAndSourceInclusion() async throws {
+        try await withModel(replies: [answer("Source-backed answer")], capture: { _ in throw DesktopError.captureFailed }) { model in
+            model.webSearchEnabled = true
+            model.send("Find current information online.", showConversation: false)
+            await finish(model)
+            let request = try XCTUnwrap(ScreenFixtureProtocol.requests.first)
+            let tools = request["tools"] as? [[String: Any]] ?? []
+            let search = try XCTUnwrap(tools.first { $0["type"] as? String == "web_search" })
+            XCTAssertEqual(search["search_context_size"] as? String, "low")
+            XCTAssertEqual(request["max_tool_calls"] as? Int, 1)
+            XCTAssertTrue((request["include"] as? [String] ?? []).contains("web_search_call.action.sources"))
+            XCTAssertNil(model.lastError)
+
+            ScreenFixtureProtocol.configure([answer("Search is off")])
+            model.webSearchEnabled = false
+            model.send("Reply briefly.", showConversation: false)
+            await finish(model)
+            let disabled = try XCTUnwrap(ScreenFixtureProtocol.requests.first)
+            XCTAssertFalse((disabled["tools"] as? [[String: Any]] ?? []).contains { $0["type"] as? String == "web_search" })
+            XCTAssertFalse((disabled["include"] as? [String] ?? []).contains("web_search_call.action.sources"))
+        }
+    }
+
+    @MainActor
     func testSpokenTerminalQuestionKeepsReleaseImageWithoutMagicWordsOrClosedLoop() async throws {
         let phrase = "Расскажи, какой код написан в терминале, который у меня сейчас открыт."
         XCTAssertFalse(AppModel.requestNeedsScreen(phrase), "This regression must bypass the old keyword filter")
@@ -411,10 +575,10 @@ final class ScreenRequestIntegrationTests: XCTestCase {
         XCTAssertFalse(model.isBusy, "Mocked request should complete without waiting for a network service")
     }
 
-    private func makeSnapshot() throws -> DesktopSnapshot {
+    private func makeSnapshot(red: CGFloat = 0.1) throws -> DesktopSnapshot {
         let context = try XCTUnwrap(CGContext(data: nil, width: 64, height: 40, bitsPerComponent: 8,
             bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue))
-        context.setFillColor(CGColor(red: 0.1, green: 0.3, blue: 0.8, alpha: 1))
+        context.setFillColor(CGColor(red: red, green: 0.3, blue: 0.8, alpha: 1))
         context.fill(CGRect(x: 0, y: 0, width: 64, height: 40))
         let image = try XCTUnwrap(context.makeImage())
         let bytes = NSMutableData()

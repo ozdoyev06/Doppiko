@@ -6,16 +6,20 @@ import Foundation
 /// This process only watches the two hardware modifier flags. It never records
 /// audio, reads ordinary keys, captures the screen, or posts an input event.
 @MainActor
-private final class HotkeyLauncher {
+private final class HotkeyLauncher: NSObject {
     private let appURL: URL
     private let probe: Bool
     private var policy = HotkeyLaunchPolicy()
     private var timer: Timer?
     private var lastChordHeld = false
+    private var chord = ActivationChord.readApplicationPreference()
+    private var lastPreferenceRead: TimeInterval = -.infinity
+    private var waitsForModifierRelease = false
 
     init(appURL: URL, probe: Bool) {
         self.appURL = appURL
         self.probe = probe
+        super.init()
     }
 
     func start() {
@@ -25,6 +29,8 @@ private final class HotkeyLauncher {
             openApplication(attemptID: nil)
             return
         }
+        DistributedNotificationCenter.default().addObserver(self, selector: #selector(chordPreferenceChanged(_:)),
+            name: ActivationChord.changedNotification, object: ActivationChord.applicationDomain)
         let timer = Timer(timeInterval: 0.05, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.poll() }
         }
@@ -36,10 +42,18 @@ private final class HotkeyLauncher {
 
     private func poll() {
         let flags = CGEventSource.flagsState(.hidSystemState)
-        let held = flags.contains(.maskControl) && flags.contains(.maskAlternate)
+        let now = ProcessInfo.processInfo.systemUptime
+        if now - lastPreferenceRead >= 1 { refreshChord(flags: flags, now: now) }
+        if waitsForModifierRelease {
+            guard !ActivationChord.anyModifierHeld(in: flags) else { return }
+            waitsForModifierRelease = false
+            lastChordHeld = false
+            policy.resetAfterChordChange(chordHeld: false)
+            return
+        }
+        let held = chord.isHeld(in: flags)
         guard held != lastChordHeld else { return }
         lastChordHeld = held
-        let now = ProcessInfo.processInfo.systemUptime
         if !held {
             _ = policy.shouldLaunch(chordHeld: false, mainRunning: false, sessionLocked: true, now: now)
             return
@@ -60,6 +74,22 @@ private final class HotkeyLauncher {
                                   sessionLocked: sessionLocked, now: now) else { return }
         openApplication(attemptID: policy.activeAttemptID)
     }
+
+    @objc private func chordPreferenceChanged(_ notification: Notification) {
+        refreshChord(flags: CGEventSource.flagsState(.hidSystemState), now: ProcessInfo.processInfo.systemUptime)
+    }
+
+    private func refreshChord(flags: CGEventFlags, now: TimeInterval) {
+        lastPreferenceRead = now
+        let selected = ActivationChord.readApplicationPreference()
+        guard selected != chord else { return }
+        chord = selected
+        waitsForModifierRelease = ActivationChord.anyModifierHeld(in: flags)
+        lastChordHeld = selected.isHeld(in: flags)
+        policy.resetAfterChordChange(chordHeld: lastChordHeld)
+    }
+
+    deinit { DistributedNotificationCenter.default().removeObserver(self) }
 
     private func openApplication(attemptID: UInt64?) {
         let configuration = NSWorkspace.OpenConfiguration()

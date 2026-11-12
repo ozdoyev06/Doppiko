@@ -14,6 +14,7 @@ struct MainView: View {
             if model.showingOnboarding {
                 OnboardingView(profile: $model.profile, apiKey: $model.apiKeyDraft,
                     isKeyConfigured: model.isKeyConfigured,
+                    activationChord: model.activationChord,
                     permissions: SetupPermissions(microphone: model.microphoneGranted, screen: model.screenGranted,
                         accessibility: model.accessibilityGranted, requesting: model.requestingPermission,
                         restartNeeded: model.permissionRestartNeeded),
@@ -75,9 +76,7 @@ struct MainView: View {
             Spacer(minLength: 18)
             railButton(.settings, model.ui("Settings", "Настройки"), selected: model.page == .settings) { model.page = .settings }
             railButton(.person, model.ui("Set up Doppiko", "Настроить Doppiko")) { showGuide() }.disabled(model.isBusy)
-            Text("⌃⌥").font(.system(size: 12, weight: .medium, design: .rounded))
-                .foregroundStyle(DoppikoTheme.tertiary).padding(.top, 8).padding(.bottom, 21)
-                .help(model.ui("Hold to speak", "Удерживайте, чтобы говорить"))
+                .padding(.bottom, 21)
         }
         .frame(width: 76).frame(maxHeight: .infinity)
         .background(Color(white: 0.062))
@@ -163,13 +162,34 @@ struct MainView: View {
                 VStack(spacing: 18) {
                     setting(model.ui("Screen context", "Контекст экрана"), icon: .screen, value: $model.screenEnabled)
                     setting(model.ui("Computer actions", "Управление Mac"), icon: .computer, value: $model.computerEnabled)
+                    setting(model.ui("Web search", "Поиск в интернете"), icon: .search, value: $model.webSearchEnabled)
                     setting(model.ui("Spoken replies", "Озвучка ответов"), icon: .sound, value: $model.soundEnabled)
-                    setting(model.ui("Keyboard shortcuts", "Горячие клавиши"), icon: .shortcut, value: $model.shortcutEnabled)
-                    setting(model.ui("Launch on ⌃⌥", "Запуск по ⌃⌥"), icon: .expand, value: $model.launchWhenClosedEnabled)
-                        .disabled(!model.shortcutEnabled)
                     setting(model.ui("Keep on top", "Поверх окон"), icon: .computer, value: $model.alwaysOnTop)
                 }
             }
+            section(model.ui("Voice activation", "Голосовой вызов")) {
+                VStack(alignment: .leading, spacing: 16) {
+                    setting(model.ui("Keyboard shortcuts", "Горячие клавиши"), icon: .shortcut, value: $model.shortcutEnabled)
+                    HStack(spacing: 12) {
+                        DoppikoSymbol(.microphone, size: 14).foregroundStyle(DoppikoTheme.muted).frame(width: 19)
+                        Text(model.ui("Hold to talk", "Удерживать для записи")).font(DoppikoTheme.font(12))
+                        Spacer()
+                        Picker(model.ui("Voice shortcut", "Сочетание для записи"), selection: $model.activationChord) {
+                            ForEach(ActivationChord.allCases) { chord in Text(chord.displayName).tag(chord) }
+                        }.labelsHidden().pickerStyle(.menu).fixedSize().disabled(model.isBusy)
+                            .accessibilityIdentifier("settings.activation-chord")
+                    }
+                    setting(model.ui("Launch when closed", "Запускать закрытое приложение"), icon: .expand, value: $model.launchWhenClosedEnabled)
+                        .disabled(!model.shortcutEnabled)
+                    setting(model.ui("Say Doppiko", "Обращение «Доппико»"), icon: .microphone, value: $model.wakeWordEnabled)
+                    Text(model.wakeWordStatus).font(DoppikoTheme.font(11)).foregroundStyle(DoppikoTheme.muted)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Text(model.ui("The microphone listens locally for Doppiko while this is on. Your request after the name is sent to OpenAI. Turn it off to stop listening.", "Пока включено, микрофон локально слушает слово «Доппико». Запрос после обращения отправляется в OpenAI. Выключите функцию, чтобы остановить прослушивание."))
+                        .font(DoppikoTheme.font(10)).foregroundStyle(DoppikoTheme.tertiary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            AICursorSettingsView(preferences: $model.cursorPreferences, language: model.profile.language)
             section(model.ui("Usage", "Расходы")) {
                 HStack {
                     Text(String(format: "≈ $%.3f", model.spentUSD)).font(DoppikoTheme.font(17, weight: .medium))
@@ -185,7 +205,7 @@ struct MainView: View {
                     setting(model.ui("Decisions routing", "Маршрутизация Decisions"), icon: .computer, value: $model.decisionsEnabled)
                     Text(model.ui("Adds an API request. Off for speed.", "Добавляет запрос API. Для скорости выключено."))
                         .font(DoppikoTheme.font(10)).foregroundStyle(DoppikoTheme.tertiary)
-                    Text("⌃⌥ · " + model.ui("Speak", "Голос") + "    ⌥Space · " + model.ui("Open", "Окно") + "    Esc · " + model.ui("Stop", "Стоп"))
+                    Text("Option + Space · " + model.ui("Open Doppiko", "Открыть Doppiko") + "    Escape · " + model.ui("Stop", "Остановить"))
                         .font(DoppikoTheme.font(11)).foregroundStyle(DoppikoTheme.muted)
                 }.padding(.top, 16)
             }.font(DoppikoTheme.font(12)).foregroundStyle(DoppikoTheme.muted)

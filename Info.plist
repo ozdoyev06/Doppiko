@@ -19,9 +19,9 @@
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>
-    <string>0.7.2</string>
+    <string>0.8.1</string>
 	<key>CFBundleVersion</key>
-    <string>32</string>
+    <string>34</string>
 	<key>LSMinimumSystemVersion</key>
 	<string>14.0</string>
 	<key>LSApplicationCategoryType</key>
@@ -29,7 +29,9 @@
 	<key>NSHighResolutionCapable</key>
 	<true/>
 	<key>NSMicrophoneUsageDescription</key>
-	<string>Doppiko записывает голос только во время вашего запроса и отправляет запись в OpenAI для распознавания.</string>
+	<string>Doppiko records your voice during a command. Optional voice activation listens locally for Doppiko; only a requested command is sent to OpenAI for transcription.</string>
+	<key>NSSpeechRecognitionUsageDescription</key>
+	<string>Optional on-device recognition of the Doppiko wake phrase. Wake recognition stays on this Mac.</string>
 	<key>NSPrincipalClass</key>
 	<string>NSApplication</string>
 	<key>NSSupportsAutomaticGraphicsSwitching</key>

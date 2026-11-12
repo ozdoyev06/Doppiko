@@ -19,7 +19,7 @@ final class APIRateLimitTests: XCTestCase {
         XCTAssertEqual(model.mode, .idle)
         XCTAssertNil(model.apiCooldownUntil)
         XCTAssertNotNil(model.lastError)
-        XCTAssertTrue(model.isConversationVisible)
+        XCTAssertFalse(model.isConversationVisible, "A background voice cooldown must not reopen the popup")
         var keyAccessed = false
         let client = OpenAIClient(rateLimitGate: gate, keyProvider: { keyAccessed = true; return nil })
         do {

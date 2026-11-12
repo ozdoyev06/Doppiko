@@ -16,6 +16,14 @@ struct HotkeyLaunchPolicy {
         self.startupGrace = startupGrace.isFinite ? max(0, startupGrace) : 5
     }
 
+    /// Changing preferences consumes any currently held gesture. A new choice
+    /// must never turn keys already down into a fresh launch or a recording.
+    mutating func resetAfterChordChange(chordHeld: Bool) {
+        wasHeld = chordHeld
+        activeAttemptID = nil
+        blockedUntil = -.infinity
+    }
+
     /// `now` is monotonic uptime. Suppressed samples still consume their edge:
     /// unlocking, a main-process exit, or a cooldown expiry while held must
     /// never turn an old chord into a new launch request.

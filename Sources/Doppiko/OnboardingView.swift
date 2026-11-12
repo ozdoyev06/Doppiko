@@ -21,6 +21,7 @@ struct OnboardingView: View {
     @Binding var profile: DoppikoUserProfile
     @Binding var apiKey: String
     var isKeyConfigured: Bool
+    var activationChord: ActivationChord
     var permissions: SetupPermissions
     var isPreviewingVoice: Bool
     var error: String?
@@ -38,6 +39,7 @@ struct OnboardingView: View {
     @FocusState private var nameFocused: Bool
 
     init(profile: Binding<DoppikoUserProfile>, apiKey: Binding<String>, isKeyConfigured: Bool,
+         activationChord: ActivationChord = .controlOption,
          permissions: SetupPermissions = .init(), isPreviewingVoice: Bool = false, error: String? = nil,
          initialStep: OnboardingStep = .welcome,
          onSaveKey: @escaping () -> Void, onPermission: @escaping (String) -> Void,
@@ -45,6 +47,7 @@ struct OnboardingView: View {
          onComplete: @escaping () -> Void) {
         _profile = profile; _apiKey = apiKey
         self.isKeyConfigured = isKeyConfigured; self.permissions = permissions
+        self.activationChord = activationChord
         self.isPreviewingVoice = isPreviewingVoice; self.error = error
         self.onSaveKey = onSaveKey; self.onPermission = onPermission
         self.onPreviewVoice = onPreviewVoice; self.onRestart = onRestart; self.onComplete = onComplete
@@ -277,8 +280,8 @@ struct OnboardingView: View {
             title(profile.displayName.isEmpty ? t("All yours.", "Всё готово.") : t("Ready, \(profile.displayName)?", "Готовы, \(profile.displayName)?"),
                   t("A quiet place at the top of your screen.", "Рядом, у верхнего края экрана."))
             VStack(spacing: 14) {
-                shortcut("⌃ ⌥", t("Hold to talk", "Удерживайте, чтобы говорить"))
-                shortcut("⌥ Space", t("Open Doppiko", "Открыть Doppiko"))
+                shortcut(activationChord.displayName, t("Hold to talk", "Удерживайте, чтобы говорить"))
+                shortcut("Option + Space", t("Open Doppiko", "Открыть Doppiko"))
                 shortcut("Esc", t("Stop a task", "Остановить задачу"))
             }
             Text(t("Move to the top edge to open. Move away to tuck it back.", "Наведите курсор на верхний край, чтобы открыть. Уведите — окно свернётся."))
@@ -384,8 +387,8 @@ struct OnboardingView: View {
     }
     private func shortcut(_ keys: String, _ label: String) -> some View {
         HStack {
-            Text(keys).font(.system(size: 12, weight: .medium, design: .monospaced))
-                .frame(width: 88, alignment: .leading)
+            Text(keys).font(DoppikoTheme.font(12, weight: .medium)).lineLimit(1)
+                .frame(width: 180, alignment: .leading)
             Text(label).font(DoppikoTheme.font(13)).foregroundStyle(DoppikoTheme.muted)
             Spacer()
         }

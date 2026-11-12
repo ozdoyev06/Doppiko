@@ -72,6 +72,11 @@ enum IndependentInputSmoke {
                 displayBounds: bounds, displayID: display, cursor: .zero, trail: [], capturedAt: Date())
             desktop.beginTask()
             _ = try await desktop.perform(["action": "move", "x": target.x - bounds.minX, "y": target.y - bounds.minY], snapshot: snapshot)
+            desktop.configureCursor(preferences: .init(controlMode: .system))
+            desktop.beginTask()
+            _ = try await desktop.perform(["action": "point", "x": target.x - bounds.minX,
+                "y": target.y - bounds.minY, "text": "Here"], snapshot: snapshot)
+            fields["pointLingersAfterDwell"] = desktop.hasAICursor
             _ = try await desktop.perform(["action": "draw", "shape": "circle", "x": target.x - bounds.minX,
                 "y": target.y - bounds.minY, "width": 34, "height": 28], snapshot: snapshot)
             let after = CGEvent(source: nil)?.location
@@ -82,6 +87,7 @@ enum IndependentInputSmoke {
             fields["passed"] = fields["buttonActivated"] as? Bool == true && focused
                 && fields["textUnchanged"] as? Bool == true && fields["doubleClickRejected"] as? Bool == true
                 && fields["returnedTargetPIDMatchesFixture"] as? Bool == true
+                && fields["pointLingersAfterDwell"] as? Bool == true
                 && unchanged && desktop.completedCursorTraceCount == 1 && fixture.count == 1
         } catch {
             fields["stage"] = stage
