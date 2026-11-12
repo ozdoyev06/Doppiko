@@ -1,0 +1,84 @@
+{
+  "registration": "Application process only via CoreText. No system font installation.",
+  "fonts": [
+    {
+      "file": "DMSans-Variable.ttf",
+      "source": "https://raw.githubusercontent.com/google/fonts/main/ofl/dmsans/DMSans%5Bopsz%2Cwght%5D.ttf",
+      "license": "DMSans-OFL.txt",
+      "family": "DM Sans",
+      "postscript": "DMSans-9ptRegular",
+      "verifiedNativeAliases": [
+        "DMSans-Medium"
+      ],
+      "russianCyrillic": false,
+      "axes": {
+        "opsz": [
+          9,
+          40
+        ],
+        "wght": [
+          100,
+          1000
+        ]
+      },
+      "bytes": 240164,
+      "sha256": "8cd08d97e89c24d0aa92edd2f0f4c8ee6195eee9b7c9f154865a58b02f0c1c0d"
+    },
+    {
+      "file": "Geist-Regular.ttf",
+      "source": "https://raw.githubusercontent.com/vercel/geist-font/main/fonts/Geist/ttf/Geist-Regular.ttf",
+      "license": "Geist-OFL.txt",
+      "family": "Geist",
+      "postscript": "Geist-Regular",
+      "weight": 400,
+      "russianCyrillic": true,
+      "bytes": 126048,
+      "sha256": "85a1c6b18a6b0a06dfe9fd4f6d6a5d4979f74ec861eaef4bc7868b5492b8a117"
+    },
+    {
+      "file": "Geist-Medium.ttf",
+      "source": "https://raw.githubusercontent.com/vercel/geist-font/main/fonts/Geist/ttf/Geist-Medium.ttf",
+      "license": "Geist-OFL.txt",
+      "family": "Geist",
+      "postscript": "Geist-Medium",
+      "weight": 500,
+      "russianCyrillic": true,
+      "bytes": 127660,
+      "sha256": "3a3b36f0d0b981f4857f7f00eeef4a5ee123605575d362ab31ee7c19e3d11f2f"
+    },
+    {
+      "file": "Geist-SemiBold.ttf",
+      "source": "https://raw.githubusercontent.com/vercel/geist-font/main/fonts/Geist/ttf/Geist-SemiBold.ttf",
+      "license": "Geist-OFL.txt",
+      "family": "Geist",
+      "postscript": "Geist-SemiBold",
+      "weight": 600,
+      "russianCyrillic": true,
+      "bytes": 127872,
+      "sha256": "b9f52322d6d20a7ff1e7fe1310ff12ec851aebb83d24f8b4f1d4149298f489b2"
+    },
+    {
+      "file": "Inter-Variable.ttf",
+      "source": "https://raw.githubusercontent.com/google/fonts/main/ofl/inter/Inter%5Bopsz%2Cwght%5D.ttf",
+      "license": "Inter-OFL.txt",
+      "family": "Inter",
+      "postscript": "Inter-Regular",
+      "verifiedNativeAliases": [
+        "Inter-Medium"
+      ],
+      "russianCyrillic": true,
+      "axes": {
+        "opsz": [
+          14,
+          32
+        ],
+        "wght": [
+          100,
+          900
+        ]
+      },
+      "bytes": 876576,
+      "sha256": "29160a80ff49ddcab2c97711247e08b1fab27a484a329ce8b813d820dc559031"
+    }
+  ]
+}
