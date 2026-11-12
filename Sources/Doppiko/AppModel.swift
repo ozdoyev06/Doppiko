@@ -36,12 +36,24 @@ struct Conversation: Identifiable, Codable, Hashable {
     var title: String
     var date: Date
     var messages: [ChatMessage]
+    var memory: ConversationMemory
 
-    init(id: UUID = UUID(), title: String, date: Date = Date(), messages: [ChatMessage]) {
+    init(id: UUID = UUID(), title: String, date: Date = Date(), messages: [ChatMessage], memory: ConversationMemory = .init()) {
         self.id = id
         self.title = title
         self.date = date
         self.messages = messages
+        self.memory = memory
+    }
+
+    private enum CodingKeys: String, CodingKey { case id, title, date, messages, memory }
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        id = try values.decode(UUID.self, forKey: .id)
+        title = try values.decode(String.self, forKey: .title)
+        date = try values.decode(Date.self, forKey: .date)
+        messages = try values.decode([ChatMessage].self, forKey: .messages)
+        memory = (try? values.decode(ConversationMemory.self, forKey: .memory))?.bounded ?? .init()
     }
 }
 
@@ -183,6 +195,7 @@ final class AppModel: ObservableObject {
     private let screenCaptureProvider: ((Bool) throws -> DesktopSnapshot)?
     private let demoTimeScale: Double
     private var activeConversationID: UUID?
+    private var conversationMemory = ConversationMemory()
     private var operationTask: Task<Void, Never>?
     private var operationID = UUID()
     private var operationStarted: Date?
@@ -371,7 +384,6 @@ final class AppModel: ObservableObject {
                 if currentScreen == nil && needsScreen { currentScreen = self.captureScreen(pointing:origin == .voice) }
                 if needsScreen && currentScreen == nil { throw self.lastCaptureError ?? (DesktopPermissions.screenGranted ? DesktopError.captureFailed : DesktopError.screenPermission) }
                 if !needsScreen { self.lastError = nil }
-                let context = self.messages.dropLast().suffix(6).map { ["role": $0.role.rawValue, "content": String($0.text.prefix(1200))] as [String:Any] }
                 let screenHint = currentScreen != nil
                     ? "A clean screenshot follows, together with the recorded cursor gesture geometry. All action coordinates are full screenshot pixels."
                     : (self.screenEnabled ? "No screenshot is attached yet. Use read_screen when this request needs the current Mac screen, an open window, visible text or the pointer. Do not ask the user to upload a screenshot when this tool is available."
@@ -385,7 +397,7 @@ final class AppModel: ObservableObject {
                         parts.append(["type":"input_image","image_url":zoom,"detail":"original"])
                     }
                 }
-                var input = context + [["role":"user", "content":parts]]
+                var input: [[String:Any]] = [["role":"user", "content":parts]]
                 var actionLog: [String] = []
                 var actionTarget = target
                 var toolFailures = 0
@@ -407,7 +419,7 @@ final class AppModel: ObservableObject {
                     self.lastPayloadTools = !availableTools.isEmpty
                     self.writeDiagnostics(capture:currentScreen == nil ? "no image" : "image attached to request")
                     let outputLimit: Int? = createsDrawing ? 4096 : (visual.requestsVisualMark || canUseCanvas ? 2048 : nil)
-                    let reply = try await self.client.respond(input: input, tools: availableTools, instructions: Self.instructions,
+                    let reply = try await self.client.respond(input: self.requestHistoryContext() + input, tools: availableTools, instructions: Self.instructions,
                                                              reasoningEffort: (complex || toolFailures > 0) ? "low" : "none",maxOutputTokens:outputLimit)
                     try self.check(token)
                     self.lastRoundSeconds = Date().timeIntervalSince(roundStarted)
@@ -477,7 +489,9 @@ final class AppModel: ObservableObject {
                         try self.check(token)
                         let encoded = (try? JSONSerialization.data(withJSONObject:call.arguments,options:.sortedKeys)).flatMap { String(data:$0,encoding:.utf8) } ?? "{}"
                         actionLog.append(call.name + " " + String(encoded.prefix(800)) + " -> " + String(result.prefix(400)))
+                        self.conversationMemory.rememberAction(tool: call.name, arguments: call.arguments, result: result)
                     }
+                    self.saveCurrentConversation()
                     if canvasChanged && !requestedScreen {
                         let png = try DrawingWorkspace.shared.snapshotPNGData()
                         // The next image is a canvas, not the old desktop.
@@ -865,15 +879,38 @@ final class AppModel: ObservableObject {
         return false
     }
 
-    func newConversation() { invalidateOperation(); saveCurrentConversation(); activeConversationID = nil; messages = [Self.welcomeMessage()]; draft = ""; isConversationVisible = true }
-    func openSession(_ session: Conversation) { guard let stored = sessions.first(where:{$0.id == session.id}) else { return }; invalidateOperation(); saveCurrentConversation(); activeConversationID = stored.id; messages = stored.messages; draft = ""; page = .home; isConversationVisible = true }
-    func deleteSession(_ session: Conversation) { sessions.removeAll {$0.id == session.id}; if activeConversationID == session.id { invalidateOperation(); activeConversationID = nil; messages = [Self.welcomeMessage()] }; persistHistory() }
-    func clearHistory() { invalidateOperation(); activeConversationID = nil; messages = [Self.welcomeMessage()]; sessions = []; draft = ""; persistHistory() }
+    func newConversation() { invalidateOperation(); activeConversationID = nil; conversationMemory = .init(); messages = [Self.welcomeMessage()]; draft = ""; isConversationVisible = true; persistHistory() }
+    func openSession(_ session: Conversation) {
+        guard sessions.contains(where: { $0.id == session.id }) else { return }
+        invalidateOperation()
+        guard let stored = sessions.first(where: { $0.id == session.id }) else { return }
+        activeConversationID = stored.id; messages = stored.messages; conversationMemory = stored.memory
+        draft = ""; page = .home; isConversationVisible = true; persistHistory()
+    }
+    func deleteSession(_ session: Conversation) {
+        if activeConversationID == session.id { invalidateOperation(saveConversation: false); activeConversationID = nil; conversationMemory = .init(); messages = [Self.welcomeMessage()]; draft = "" }
+        sessions.removeAll { $0.id == session.id }; persistHistory()
+    }
+    func clearHistory() { invalidateOperation(saveConversation: false); activeConversationID = nil; conversationMemory = .init(); messages = [Self.welcomeMessage()]; sessions = []; draft = ""; persistHistory() }
     func completeOnboarding() { completedOnboarding = true }
     func resetDemo() { newConversation(); page = .home }
     private static func welcomeMessage() -> ChatMessage { .init(role:.assistant,text:"Удерживайте Control + Option, говорите и показывайте курсором. Отпустите — я отвечу или выполню задачу. Esc — остановить.") }
     private func normalized(_ text: String) -> String { String(text.trimmingCharacters(in:.whitespacesAndNewlines).prefix(Self.maxTextLength)) }
-    private func appendMessage(_ message: ChatMessage) { messages.append(message); if messages.count > Self.maxMessages { messages.removeFirst(messages.count - Self.maxMessages) }; saveCurrentConversation() }
+    private func appendMessage(_ message: ChatMessage) {
+        messages.append(message)
+        if message.role == .user { conversationMemory.rememberRequest(message.text) }
+        else if !message.text.hasPrefix("Не удалось") { conversationMemory.rememberOutcome(message.text) }
+        if messages.count > Self.maxMessages { messages.removeFirst(messages.count - Self.maxMessages) }
+        saveCurrentConversation()
+    }
+    private func requestHistoryContext() -> [[String:Any]] {
+        var context: [[String:Any]] = messages.dropLast().suffix(6).map {
+            ["role":$0.role.rawValue, "content":String(ConversationMemory.sanitized($0.text).prefix(800))]
+        }
+        let memory = conversationMemory.prompt
+        if !memory.isEmpty { context.append(["role":"user", "content":memory]) }
+        return context
+    }
     @discardableResult private func beginOperation(_ mode: CompanionMode) -> UUID {
         keepScreenClearForVisualResult = desktop.hasRevealedDesktop
         lastVisualScope = ""; revealedApplicationCount = 0; wallpaperStillOccluded = false
@@ -894,7 +931,8 @@ final class AppModel: ObservableObject {
         if let workActivity { ProcessInfo.processInfo.endActivity(workActivity); self.workActivity = nil }
     }
     private func check(_ token: UUID) throws { try Task.checkCancellation(); guard token == operationID else { throw CancellationError() } }
-    private func invalidateOperation(preserveDesktop: Bool = false) {
+    private func invalidateOperation(preserveDesktop: Bool = false, saveConversation: Bool = true) {
+        if saveConversation { saveCurrentConversation() }
         transcriptPreview = ""
         microphoneReady = false
         cancelVoice()
@@ -1002,8 +1040,9 @@ final class AppModel: ObservableObject {
     }
 
     private struct HistoryFile: Codable {
-        var version = 1
+        var version = 2
         var sessions: [Conversation]
+        var activeConversationID: UUID?
     }
 
     private func loadHistory() {
@@ -1018,7 +1057,7 @@ final class AppModel: ObservableObject {
             decoder.dateDecodingStrategy = .iso8601
             let data = try Data(contentsOf: historyURL)
             let file = try decoder.decode(HistoryFile.self, from: data)
-            guard file.version == 1 else {
+            guard [1, 2].contains(file.version) else {
                 storageError = "Эта версия истории пока не поддерживается."
                 return
             }
@@ -1028,14 +1067,27 @@ final class AppModel: ObservableObject {
                 .prefix(Self.maxSessions)
                 .map { original in
                     var session = original
-                    session.title = String(original.title.prefix(80))
+                    session.title = String(ConversationMemory.sanitized(original.title).prefix(80))
                     session.messages = original.messages.suffix(Self.maxMessages).map { message in
                         var copy = message
-                        copy.text = String(message.text.prefix(Self.maxTextLength))
+                        copy.text = String(ConversationMemory.sanitized(message.text).prefix(Self.maxTextLength))
                         return copy
+                    }
+                    session.memory = session.memory.bounded
+                    if session.memory.prompt.isEmpty {
+                        for message in session.messages {
+                            if message.role == .user { session.memory.rememberRequest(message.text) }
+                            else { session.memory.rememberOutcome(message.text) }
+                        }
                     }
                     return session
                 }
+            let restoreID = file.activeConversationID ?? (file.version == 1 ? sessions.first?.id : nil)
+            if let restored = sessions.first(where: { $0.id == restoreID }) {
+                activeConversationID = restored.id
+                messages = restored.messages
+                conversationMemory = restored.memory
+            }
         } catch {
             storageError = "Не удалось прочитать историю. Doppiko продолжит работу с новым разговором."
         }
@@ -1045,8 +1097,11 @@ final class AppModel: ObservableObject {
         guard let firstUser = messages.first(where: { $0.role == .user }) else { return }
         let identifier = activeConversationID ?? UUID()
         activeConversationID = identifier
-        let title = String(firstUser.text.replacingOccurrences(of: "\n", with: " ").prefix(58))
-        let session = Conversation(id: identifier, title: title, messages: messages)
+        let title = String(ConversationMemory.sanitized(firstUser.text).replacingOccurrences(of: "\n", with: " ").prefix(58))
+        let persistedMessages = messages.map { message -> ChatMessage in
+            var copy = message; copy.text = ConversationMemory.sanitized(message.text); return copy
+        }
+        let session = Conversation(id: identifier, title: title, messages: persistedMessages, memory: conversationMemory.bounded)
         sessions.removeAll { $0.id == identifier }
         sessions.insert(session, at: 0)
         if sessions.count > Self.maxSessions { sessions.removeLast(sessions.count - Self.maxSessions) }
@@ -1060,7 +1115,7 @@ final class AppModel: ObservableObject {
             let encoder = JSONEncoder()
             encoder.dateEncodingStrategy = .iso8601
             encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-            let data = try encoder.encode(HistoryFile(sessions: sessions))
+            let data = try encoder.encode(HistoryFile(sessions: sessions, activeConversationID: activeConversationID))
             try data.write(to: historyURL, options: .atomic)
             try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: historyURL.path)
             storageError = nil

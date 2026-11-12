@@ -219,6 +219,39 @@ final class ScreenRequestIntegrationTests: XCTestCase {
         }
     }
 
+    @MainActor
+    func testConversationContextSurvivesToolRoundsAndNewChatClearsIt() async throws {
+        let snapshot = try makeSnapshot()
+        try await withModel(replies: [answer("Saved"), readScreenCall(), answer("Ready"), answer("New chat")],
+                            capture: { _ in snapshot }) { model in
+            model.send("The project is CedarMap. Keep this name for later steps.", showConversation: false)
+            await finish(model)
+            model.send("Продолжим задачу", showConversation: false)
+            await finish(model)
+
+            let requests = ScreenFixtureProtocol.requests
+            XCTAssertEqual(requests.count, 3)
+            guard requests.count == 3 else { return }
+            for request in requests.suffix(2) {
+                let json = String(decoding: try JSONSerialization.data(withJSONObject: request), as: UTF8.self)
+                XCTAssertTrue(json.contains("CedarMap"), "The previous task must survive the tool round")
+                XCTAssertTrue(json.contains("Local conversation memory"))
+            }
+            let toolRound = String(decoding: try JSONSerialization.data(withJSONObject: requests[2]), as: UTF8.self)
+            XCTAssertTrue(toolRound.contains("fresh image requested"))
+            XCTAssertEqual(imageURLs(requests[2]), [snapshot.dataURL])
+
+            model.newConversation()
+            model.send("Привет", showConversation: false)
+            await finish(model)
+            let newRequest = try XCTUnwrap(ScreenFixtureProtocol.requests.last)
+            let newJSON = String(decoding: try JSONSerialization.data(withJSONObject: newRequest), as: UTF8.self)
+            XCTAssertFalse(newJSON.contains("CedarMap"), "A new chat must not inherit another conversation's memory")
+            XCTAssertFalse(newJSON.contains("fresh image requested"))
+            XCTAssertNil(model.lastError)
+        }
+    }
+
     /// Opt in explicitly: this exercises real elapsed time, without a real
     /// network, microphone, screen capture, or artificial production clock.
     @MainActor
