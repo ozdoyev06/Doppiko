@@ -1,0 +1,52 @@
+{
+  "width": 1920,
+  "height": 1080,
+  "fps": 60,
+  "durationSeconds": 42,
+  "language": "en",
+  "narration": false,
+  "scenes": [
+    {
+      "start": 0,
+      "end": 5,
+      "headline": "A little clarity.",
+      "action": "Brand reveal"
+    },
+    {
+      "start": 5,
+      "end": 11,
+      "headline": "Your flow. One shortcut away.",
+      "action": "Control+Option press and panel opening"
+    },
+    {
+      "start": 11,
+      "end": 17,
+      "headline": "Just ask.",
+      "action": "Voice waveform, user question and reply"
+    },
+    {
+      "start": 17,
+      "end": 24,
+      "headline": "See the next step.",
+      "action": "Cursor flight, drawn annotation and contextual guidance"
+    },
+    {
+      "start": 24,
+      "end": 31,
+      "headline": "From intent to done.",
+      "action": "Four task steps and result review"
+    },
+    {
+      "start": 31,
+      "end": 37.5,
+      "headline": "Make room for what matters.",
+      "action": "Full workspace reveal"
+    },
+    {
+      "start": 37.5,
+      "end": 42,
+      "headline": "doppiko",
+      "action": "Brand endcard"
+    }
+  ]
+}

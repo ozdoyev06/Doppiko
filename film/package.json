@@ -1,0 +1,35 @@
+{
+  "name": "doppiko-launch-film",
+  "private": true,
+  "version": "1.0.0",
+  "description": "Doppiko product launch film — 1920×1080, 60fps master, 42 seconds",
+  "scripts": {
+    "studio": "remotion studio src/index.ts --port 3000",
+    "typecheck": "tsc --noEmit",
+    "stills": "node scripts/render-stills.mjs",
+    "keyframes": "node scripts/render-keyframes.mjs",
+    "render": "node scripts/render-video.mjs",
+    "render:fast": "node scripts/render-video.mjs --profile=fast",
+    "render:review": "node scripts/render-video.mjs --profile=review",
+    "render:master": "node scripts/render-video.mjs --profile=master",
+    "render:60": "node scripts/render-video.mjs --60",
+    "render:preview": "node scripts/render-video.mjs --preview",
+    "verify": "node scripts/verify-media.mjs",
+    "verify:60": "node scripts/verify-media.mjs --60"
+  },
+  "dependencies": {
+    "@remotion/bundler": "4.0.412",
+    "@remotion/cli": "4.0.412",
+    "@remotion/media-utils": "4.0.412",
+    "@remotion/renderer": "4.0.412",
+    "react": "19.2.0",
+    "react-dom": "19.2.0",
+    "remotion": "4.0.412"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "@types/react": "^19.2.0",
+    "@types/react-dom": "^19.2.0",
+    "typescript": "^5.9.0"
+  }
+}

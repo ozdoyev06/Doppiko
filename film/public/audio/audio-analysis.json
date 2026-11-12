@@ -1,0 +1,48 @@
+{
+  "title": "Doppiko / Quiet momentum",
+  "original": true,
+  "third_party_samples": false,
+  "generator": "dependency-free Node synthesis",
+  "duration_seconds": 42,
+  "sample_rate": 48000,
+  "channels": 2,
+  "bit_depth": 16,
+  "peak_linear": 0.41043,
+  "peak_dbfs": -7.74,
+  "rms_linear": 0.091531,
+  "rms_dbfs": -20.77,
+  "stereo_correlation": 0.7925,
+  "non_finite_samples": 0,
+  "first_sample": [
+    0,
+    0
+  ],
+  "last_sample": [
+    1.7420401130552804e-14,
+    7.694454510434356e-15
+  ],
+  "scene_accents": [
+    0.8,
+    5,
+    11,
+    17,
+    24,
+    31,
+    37.5,
+    40
+  ],
+  "files": {
+    "score.wav": {
+      "bytes": 8064044,
+      "sha256": "37133baa302b04bf793762d5a08f0da13b128ee1e50f61588f57d80b48d8f715"
+    },
+    "music-bed.wav": {
+      "bytes": 8064044,
+      "sha256": "37bd51f25a4585fb5fa34b7dd49af6ea654021d7c362693e4da97756c0342963"
+    },
+    "interface-sounds.wav": {
+      "bytes": 8064044,
+      "sha256": "f9915dfd316d3244ae5085fcc1e9545e886aaa2c2d40fc2faf0e70a99caf99fb"
+    }
+  }
+}
