@@ -84,6 +84,146 @@ final class ResponseStreamingTests: XCTestCase {
         XCTAssertThrowsError(try stream.finish(), "Preview remains uncommitted without a completed envelope")
     }
 
+    func testPublicSpeechRequiresMessageClassificationAndNeverReadsReasoningOrToolArguments() throws {
+        let (result, _) = try accumulate([
+            delta("Unclassified text must stay silent."),
+            ["type": "response.output_item.added", "output_index": 0, "item": ["type": "reasoning"]],
+            delta("Hidden reasoning must stay silent."),
+            ["type": "response.reasoning_summary_text.delta", "output_index": 0, "delta": "Reasoning summary"],
+            ["type": "response.output_item.added", "output_index": 1, "item": ["type": "function_call"]],
+            ["type": "response.function_call_arguments.delta", "output_index": 1, "delta": "private arguments"],
+            ["type": "response.output_item.added", "output_index": 2, "item": ["id": "public", "type": "message"]],
+            delta("I will inspect the selected window.", index: 2),
+            ["type": "response.output_item.done", "output_index": 2,
+             "item": ["id": "public", "type": "message", "phase": "commentary"]],
+            ["type": "response.output_item.added", "output_index": 3, "item": ["type": "message", "phase": "unsupported"]],
+            delta("An unsupported phase must stay silent.", index: 3)])
+        var stream = result
+        let updates = stream.takePublicSpeechUpdates()
+        XCTAssertEqual(updates.map(\.text), ["I will inspect the selected window.", "I will inspect the selected window."])
+        XCTAssertEqual(updates.map(\.phase), [.unphased, .commentary])
+        XCTAssertEqual(updates.map(\.isItemComplete), [false, true])
+        XCTAssertEqual(Set(updates.map(\.requestID)).count, 1)
+        XCTAssertEqual(Set(updates.map(\.itemID)), ["public"])
+        XCTAssertTrue(stream.takePublicSpeechUpdates().isEmpty)
+    }
+
+    func testCompletedPublicItemCarriesRewrittenTextForSpeechCancellation() throws {
+        let (result, _) = try accumulate([
+            added(), delta("The selected label is December."),
+            ["type": "response.output_item.done", "output_index": 0,
+             "item": ["type": "message", "phase": "final_answer", "content": [
+                ["type": "output_text", "text": "The selected label is November."]]]]])
+        var stream = result
+        let updates = stream.takePublicSpeechUpdates()
+        XCTAssertEqual(updates.last?.text, "The selected label is November.")
+        XCTAssertEqual(updates.last?.isItemComplete, true)
+    }
+
+    @MainActor
+    func testPublicSentenceStartsSpeechBeforeResponseCompletesWithoutAnotherModelRequest() async throws {
+        let first = "The answer is forty-two."
+        let final = first + " More detail is available here."
+        let prefix = try wire([
+            ["type": "response.output_item.added", "output_index": 0, "item": ["id": "public", "type": "message"]],
+            delta(first)])
+        let suffix = try wire([delta(" More detail is available here."), ["type": "response.completed", "response": answer(final)]])
+        try await withClient([.holdStream(prefix)]) { client, _ in
+            var spoken: [String] = []
+            let coordinator = SpeechStreamCoordinator(operationID: UUID(), voice: "cedar", synthesize: { text, voice, callback in
+                XCTAssertEqual(voice, "cedar")
+                spoken.append(text)
+                callback(Data([0, 0]))
+                return Data([0, 0])
+            }, onPCM: { _, _ in })
+            var completed = false
+            let operation = Task { @MainActor in
+                let reply = try await client.respond(input: Self.input, onPublicSpeech: { coordinator.receive($0) })
+                completed = true
+                return reply
+            }
+            defer { operation.cancel(); coordinator.cancel(); ResponseStreamProtocol.finishHeld(with: Data()) }
+            let deadline = Date().addingTimeInterval(1)
+            while spoken.isEmpty, Date() < deadline { try await Task.sleep(for: .milliseconds(5)) }
+            XCTAssertEqual(spoken, [first])
+            XCTAssertFalse(completed, "The real Responses stream is deliberately still open")
+            XCTAssertEqual(ResponseStreamProtocol.requests.count, 1)
+            XCTAssertEqual(ResponseStreamProtocol.requests.first?["stream"] as? Bool, true)
+            ResponseStreamProtocol.finishHeld(with: suffix)
+            let reply = try await operation.value
+            await coordinator.finalize(reply.text)
+            XCTAssertEqual(spoken, [first, "More detail is available here."])
+            XCTAssertEqual(ResponseStreamProtocol.requests.count, 1, "Early speech must not create a second Terra request")
+        }
+    }
+
+    @MainActor
+    func testAppModelActuallyPlaysTheFirstSentenceWhileItsResponseIsStillStreaming() async throws {
+        let first = "The answer is forty-two."
+        let final = first + " More detail is available here."
+        let prefix = try wire([
+            ["type": "response.output_item.added", "output_index": 0,
+             "item": ["id": "public", "type": "message", "phase": "final_answer"]], delta(first)])
+        let suffix = try wire([delta(" More detail is available here."), ["type": "response.completed", "response": answer(final)]])
+        let suite = "AppModelStreamedSpeech.\(UUID())"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        var unexpectedSockets = 0
+        try await withClient([.holdStream(prefix)], speechSocketFactory: { _ in
+            // Even a regression in preparation cannot open an external socket.
+            unexpectedSockets += 1
+            return ForbiddenStreamingSpeechSocket()
+        }) { client, _ in
+            let output = StreamingSpeechOutputFixture()
+            var utterances: [String] = []
+            var voices: [String] = []
+            let model = AppModel(persistenceEnabled: false, userDefaults: defaults, networkEnabled: true,
+                                 client: client, speechOutput: output, speechSynthesizer: { text, voice, callback in
+                utterances.append(text)
+                voices.append(voice)
+                callback(Data([0, 0]))
+                return Data([0, 0])
+            })
+            model.soundEnabled = true
+            model.screenEnabled = false
+            model.computerEnabled = false
+            model.decisionsEnabled = false
+            model.isKeyConfigured = true // Fake provider; never inspect the real keychain.
+            model.selectedVoice = "cedar"
+            defer { model.stop(); ResponseStreamProtocol.finishHeld(with: Data()) }
+            model.send("Tell me the answer.", showConversation: false)
+            let speechDeadline = Date().addingTimeInterval(3)
+            while output.chunks.isEmpty, model.isBusy, Date() < speechDeadline {
+                try await Task.sleep(for: .milliseconds(5))
+            }
+            XCTAssertEqual(utterances, [first])
+            XCTAssertEqual(output.captions, [first])
+            XCTAssertEqual(output.chunks.count, 1)
+            XCTAssertTrue(model.isBusy)
+            XCTAssertFalse(model.messages.contains { $0.role == .assistant && $0.text == final })
+            XCTAssertEqual(output.beginCount, 1)
+            XCTAssertEqual(output.finishCount, 0)
+            XCTAssertEqual(unexpectedSockets, 0)
+            XCTAssertEqual(ResponseStreamProtocol.requests.count, 1)
+            // A setting change must not change the voice halfway through an answer.
+            model.selectedVoice = "ash"
+            ResponseStreamProtocol.finishHeld(with: suffix)
+            let finishDeadline = Date().addingTimeInterval(3)
+            while model.isBusy, Date() < finishDeadline { try await Task.sleep(for: .milliseconds(5)) }
+            XCTAssertFalse(model.isBusy)
+            XCTAssertNil(model.lastError)
+            XCTAssertEqual(model.messages.last?.text, final)
+            XCTAssertEqual(utterances, [first, "More detail is available here."])
+            XCTAssertEqual(voices, ["cedar", "cedar"])
+            XCTAssertLessThanOrEqual(utterances.reduce(0) { $0 + $1.count }, 320)
+            XCTAssertEqual(output.beginCount, 1)
+            XCTAssertEqual(output.finishCount, 1)
+            XCTAssertEqual(output.captions, utterances)
+            XCTAssertEqual(ResponseStreamProtocol.requests.count, 1)
+            XCTAssertEqual(unexpectedSockets, 0)
+        }
+    }
+
     func testIncompleteEnvelopeWithEarlierValidToolCallDoesNotReturnAnyExecutableCalls() throws {
         let response: [String: Any] = ["status": "incomplete", "incomplete_details": ["reason": "max_output_tokens"],
             "output": [["type": "function_call", "name": "desktop_action", "call_id": "valid", "arguments": "{\"action\":\"click\"}"],
@@ -248,6 +388,7 @@ final class ResponseStreamingTests: XCTestCase {
 
     @MainActor
     private func withClient(_ steps: [ResponseStreamProtocol.Step],
+                            speechSocketFactory: ((URLRequest) -> any SpeechSocket)? = nil,
                             body: @MainActor (OpenAIClient, BudgetLedger) async throws -> Void) async throws {
         ResponseTransportTrace.note("fixture.helper.enter")
         let suite = "ResponseStreamingTests.\(UUID())"
@@ -269,22 +410,66 @@ final class ResponseStreamingTests: XCTestCase {
             }
         }
         let client = OpenAIClient(ledger: ledger, rateLimitGate: APIRateLimitGate(defaults: defaults),
-                                  keyProvider: { "test-key" }, session: session)
+                                  keyProvider: { "test-key" }, speechSocketFactory: speechSocketFactory, session: session)
         ResponseTransportTrace.note("fixture.helper.before.body")
         try await body(client, ledger)
     }
 }
 
+@MainActor
+private final class StreamingSpeechOutputFixture: StreamedSpeechOutput {
+    private(set) var isReadyToPlay = false
+    private(set) var receivedAudio = false
+    var onPlaybackStarted: (() -> Void)?
+    var onUtterancePlaybackStarted: ((String) -> Void)?
+    private(set) var beginCount = 0
+    private(set) var finishCount = 0
+    private(set) var chunks: [Data] = []
+    private(set) var captions: [String] = []
+    private var started = false
+    func begin() throws { beginCount += 1; isReadyToPlay = true; receivedAudio = false; started = false }
+    func appendPCM(_ data: Data, utterance: String?) {
+        guard isReadyToPlay, !data.isEmpty else { return }
+        receivedAudio = true
+        chunks.append(data)
+        if !started { started = true; onPlaybackStarted?() }
+        if let utterance, captions.last != utterance {
+            captions.append(utterance)
+            onUtterancePlaybackStarted?(utterance)
+        }
+    }
+    func finish() async throws { finishCount += 1; isReadyToPlay = false }
+    func stop() { isReadyToPlay = false; receivedAudio = false; onPlaybackStarted = nil; onUtterancePlaybackStarted = nil }
+}
+
+private final class ForbiddenStreamingSpeechSocket: SpeechSocket, @unchecked Sendable {
+    var isRunning: Bool { false }
+    func resume() {}
+    func close() {}
+    func receive() async throws -> URLSessionWebSocketTask.Message { throw URLError(.cancelled) }
+    func send(_ message: URLSessionWebSocketTask.Message) async throws { throw URLError(.cancelled) }
+    func ping() async throws { throw URLError(.cancelled) }
+}
+
 private final class ResponseStreamProtocol: URLProtocol {
-    enum Step { case json([String: Any]), stream(Data, URLError.Code?), failure(URLError.Code), holdBeforeHeaders }
+    enum Step { case json([String: Any]), stream(Data, URLError.Code?), failure(URLError.Code), holdBeforeHeaders, holdStream(Data) }
     private static let lock = NSLock()
     private static var steps: [Step] = []
     private static var payloads: [[String: Any]] = []
     private static var headers: [String] = []
+    private static var held: ResponseStreamProtocol?
     private var stopped = false
     static var requests: [[String: Any]] { lock.withLock { payloads } }
     static var accepts: [String] { lock.withLock { headers } }
-    static func configure(_ values: [Step]) { lock.withLock { steps = values; payloads = []; headers = [] } }
+    static func configure(_ values: [Step]) { lock.withLock { steps = values; payloads = []; headers = []; held = nil } }
+    static func finishHeld(with data: Data) {
+        let instance = lock.withLock { () -> ResponseStreamProtocol? in
+            let result = held; held = nil; return result
+        }
+        guard let instance, !lock.withLock({ instance.stopped }) else { return }
+        instance.client?.urlProtocol(instance, didLoad: data)
+        instance.client?.urlProtocolDidFinishLoading(instance)
+    }
     override class func canInit(with request: URLRequest) -> Bool { ResponseTransportTrace.note("fixture.canInit"); return true }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
     override func stopLoading() { Self.lock.withLock { stopped = true } }
@@ -302,9 +487,12 @@ private final class ResponseStreamProtocol: URLProtocol {
         case .failure(let code): client?.urlProtocol(self, didFailWithError: URLError(code))
         case .json(let json): deliver((try? JSONSerialization.data(withJSONObject: json)) ?? Data(), mime: "application/json", failure: nil)
         case .stream(let data, let failure): deliver(data, mime: "text/event-stream", failure: failure)
+        case .holdStream(let data):
+            Self.lock.withLock { Self.held = self }
+            deliver(data, mime: "text/event-stream", failure: nil, finish: false)
         }
     }
-    private func deliver(_ data: Data, mime: String, failure: URLError.Code?) {
+    private func deliver(_ data: Data, mime: String, failure: URLError.Code?, finish: Bool = true) {
         guard let url = request.url, let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil,
             headerFields: ["Content-Type": mime]) else { return }
         client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
@@ -317,7 +505,7 @@ private final class ResponseStreamProtocol: URLProtocol {
                 guard !Self.lock.withLock({ stopped }) else { return }
                 client?.urlProtocol(self, didFailWithError: URLError(failure))
             }
-        } else { client?.urlProtocolDidFinishLoading(self) }
+        } else if finish { client?.urlProtocolDidFinishLoading(self) }
     }
     private func readBody() -> Data {
         guard let stream = request.httpBodyStream else { return Data() }

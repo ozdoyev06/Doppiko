@@ -159,10 +159,16 @@ struct ConversationMemory: Codable, Hashable {
             if kind == "batch", let batch = arguments["actions"] as? [[String: Any]] {
                 description = "desktop_action batch: " + batch.prefix(8).map { Self.actionName($0) }.joined(separator: ", ")
             } else { description = "desktop_action: " + Self.actionName(arguments) }
+        } else if tool == "file_action" {
+            let transaction = (arguments["transactionID"] as? String).map { ", transaction " + $0 } ?? ""
+            description = "file_action: " + kind + transaction
+        } else if tool == "game_input" {
+            description = "game_input: " + kind + ", \((arguments["roles"] as? [Any])?.count ?? 0) coordinated roles"
         } else { return }
         let lower = result.lowercased()
         let failed = ["failed", "rejected", "unavailable", "отклон", "ошиб"].contains(where: lower.contains)
-        Self.append(Self.compact(description + (failed ? " — execution reported failure" : " — execution reported; verify screen"), maximum: 120),
+        let success = tool == "file_action" ? " — native filesystem report" : " — execution reported; verify screen"
+        Self.append(Self.compact(description + (failed ? " — execution reported failure" : success), maximum: 120),
                     to: &actions, maximum: 6)
     }
 
