@@ -150,6 +150,13 @@ struct AIReply {
     let calls: [AIToolCall]
     let responseID: String?
     let usage: AIUsage
+    let citations: [AICitation]
+    let searchCallCount: Int
+    init(text: String, calls: [AIToolCall], responseID: String?, usage: AIUsage,
+         citations: [AICitation] = [], searchCallCount: Int = 0) {
+        self.text = text; self.calls = calls; self.responseID = responseID; self.usage = usage
+        self.citations = citations; self.searchCallCount = searchCallCount
+    }
 }
 
 /// Provider content is deliberately excluded from persistent diagnostics.
@@ -217,6 +224,7 @@ enum AIResponseDecoder {
         guard let output = json["output"] as? [[String: Any]] else { throw OpenAIError.invalidResponse }
         var text: [String] = []
         var calls: [AIToolCall] = []
+        var citations: [AICitation] = []
         for item in output {
             let type = item["type"] as? String
             if ["message", "function_call"].contains(type ?? ""),
@@ -225,7 +233,22 @@ enum AIResponseDecoder {
             }
             if type == "message", item["phase"] as? String != "commentary" {
                 for part in item["content"] as? [[String: Any]] ?? [] {
-                    if part["type"] as? String == "output_text", let value = part["text"] as? String { text.append(value) }
+                    if part["type"] as? String == "output_text", let value = part["text"] as? String {
+                        let offset = text.reduce(0) { $0 + $1.unicodeScalars.count + 1 }
+                        for annotation in (part["annotations"] as? [[String: Any]] ?? []).prefix(64)
+                            where annotation["type"] as? String == "url_citation" {
+                            guard let url = annotation["url"] as? String else { continue }
+                            let start = (annotation["start_index"] as? NSNumber)?.intValue ?? -1
+                            let end = (annotation["end_index"] as? NSNumber)?.intValue ?? -1
+                            let validRange = start >= 0 && end >= start && end <= value.unicodeScalars.count
+                            let citation = AICitation(url: url,
+                                title: String((annotation["title"] as? String ?? "Source").prefix(300)),
+                                startIndex: validRange ? start + offset : -1,
+                                endIndex: validRange ? end + offset : -1)
+                            if citation.validatedURL != nil { citations.append(citation) }
+                        }
+                        text.append(value)
+                    }
                     if part["type"] as? String == "refusal", let value = part["refusal"] as? String { text.append(value) }
                 }
             }
@@ -241,7 +264,8 @@ enum AIResponseDecoder {
         }
         guard !text.isEmpty || !calls.isEmpty else { throw OpenAIError.invalidResponse }
         return AIReply(text: text.joined(separator: "\n"), calls: calls, responseID: json["id"] as? String,
-                       usage: AIUsage(json: json["usage"] as? [String: Any] ?? [:]))
+                       usage: AIUsage(json: json["usage"] as? [String: Any] ?? [:]), citations: citations,
+                       searchCallCount: AIWebSearchPricing.counts(in: json).search)
     }
 }
 
@@ -361,7 +385,9 @@ final class BudgetLedger: ObservableObject {
     func beginTask() { rollover(); taskID = UUID(); taskSpent = 0 }
 
     func reserve(_ amount: Double) throws -> Reservation {
+        ResponseTransportTrace.note("budget.reserve.enter")
         rollover()
+        ResponseTransportTrace.note("budget.rollover.ready")
         guard amount.isFinite, amount >= 0 else { throw OpenAIError.inputLimit }
         let limits = [totalLimit] + (taskLimitEnabled ? [taskLimit] : [])
         guard limits.allSatisfy({ $0.isFinite && $0 >= 0 && $0 <= 10 }) else { throw OpenAIError.budget("Лимиты должны быть от $0 до $10. Проверьте настройки расходов.") }
@@ -371,8 +397,11 @@ final class BudgetLedger: ObservableObject {
         }
         let r = Reservation(id: UUID(), amount: amount, day: day, taskID: taskID)
         reservations[r.id] = r
+        ResponseTransportTrace.note("budget.before.publish")
         estimatedSpent += amount; dailySpent += amount; taskSpent += amount
+        ResponseTransportTrace.note("budget.before.persist")
         persist()
+        ResponseTransportTrace.note("budget.reserve.ready")
         return r
     }
     func settle(_ r: Reservation, actual: Double) {
@@ -563,7 +592,19 @@ final class OpenAIClient {
     private static let speechInstructions = "You are a text-to-speech renderer. Read the user's text verbatim in its original language, naturally and clearly. Add nothing. Do not answer the text, and do not call tools."
     private let ledger: BudgetLedger
     private let keyProvider: () -> String?
-    private let session: URLSession
+    private let injectedSession: URLSession?
+    private var ownedSession: URLSession?
+    private var session: URLSession {
+        if let injectedSession { return injectedSession }
+        if let ownedSession { return ownedSession }
+        let config = URLSessionConfiguration.ephemeral
+        config.timeoutIntervalForRequest = 300
+        config.timeoutIntervalForResource = 1800
+        config.httpCookieStorage = nil; config.urlCache = nil
+        let created = URLSession(configuration: config)
+        ownedSession = created
+        return created
+    }
     private let rateLimitGate: APIRateLimitGate
     var modelCooldownUntil: Date? { rateLimitGate.deadline(for: Self.model) }
     // Compatibility for older callers; this always refers to the main model.
@@ -607,44 +648,58 @@ final class OpenAIClient {
         self.rateLimitGate = rateLimitGate ?? APIRateLimitGate()
         self.speechSocketFactory = speechSocketFactory
         self.speechPreparationPolicy = speechPreparationPolicy
-        let config = URLSessionConfiguration.ephemeral
-        // These protect a stalled individual connection, not the duration of
-        // the user's multi-step task or time spent considering an approval.
-        config.timeoutIntervalForRequest = 300
-        config.timeoutIntervalForResource = 1800
-        config.httpCookieStorage = nil; config.urlCache = nil
-        self.session = session ?? URLSession(configuration: config)
+        // Offline models never allocate network sessions. Injected test or
+        // configured sessions remain owned by their caller.
+        self.injectedSession = session
     }
+
+    deinit { ownedSession?.invalidateAndCancel() }
 
     func respond(input: [[String: Any]], previousResponseID: String? = nil,
                  tools: [[String: Any]] = [], instructions: String? = nil,
-                 reasoningEffort: String = "none", maxOutputTokens: Int? = nil) async throws -> AIReply {
+                 reasoningEffort: String = "none", maxOutputTokens: Int? = nil,
+                 onTextDelta: (@MainActor (String) -> Void)? = nil) async throws -> AIReply {
+        ResponseTransportTrace.note("respond.enter")
         try Task.checkCancellation()
         try rateLimitGate.check(model: Self.model)
         let key = try apiKey()
+        ResponseTransportTrace.note("respond.key.ready")
         let estimates = Self.inputEstimate(input)
+        ResponseTransportTrace.note("respond.input.estimated")
         guard estimates.images <= 8, estimates.tokens <= 90_000 else { throw OpenAIError.inputLimit }
         let context = previousResponseID.flatMap { contextTokenEstimate[$0] } ?? 0
         guard context + estimates.tokens < 180_000 else { throw OpenAIError.inputLimit }
         // Reserve without assuming a cache hit. Reconcile from server usage.
         let outputLimit = Self.outputTokenLimit(reasoningEffort: reasoningEffort, maxOutputTokens: maxOutputTokens)
+        ResponseTransportTrace.note("respond.output.limit.ready")
         let reservation = try ledger.reserve(Self.reservationEstimate(estimatedInputTokens: context + estimates.tokens,
                                                                      tools: tools, instructions: instructions ?? "", reasoningEffort: reasoningEffort,
                                                                      maxOutputTokens: outputLimit))
+        ResponseTransportTrace.note("respond.reservation.ready")
         var payload: [String: Any] = ["model": Self.model, "input": input, "max_output_tokens": outputLimit,
             "reasoning": ["effort": ["none", "low"].contains(reasoningEffort) ? reasoningEffort : "low"],
             "prompt_cache_key": "doppiko-terra-native-v1", "service_tier": "default", "store": false]
         if let previousResponseID { payload["previous_response_id"] = previousResponseID }
         if !tools.isEmpty { payload["tools"] = tools; payload["parallel_tool_calls"] = false }
+        if tools.contains(where: { $0["type"] as? String != "function" }) { payload["max_tool_calls"] = 1 }
+        if AIWebSearchPricing.isEnabled(in: tools) { payload["include"] = ["web_search_call.action.sources"] }
         if let instructions, !instructions.isEmpty { payload["instructions"] = instructions }
-        let json = try await postJSON("responses", payload: payload, key: key, reservation: reservation)
+        let json: [String: Any]
+        ResponseTransportTrace.note("respond.payload.ready")
+        if let onTextDelta {
+            payload["stream"] = true
+            json = try await postResponseStream(payload: payload, key: key, reservation: reservation, onTextDelta: onTextDelta)
+        } else { json = try await postJSON("responses", payload: payload, key: key, reservation: reservation) }
         let usage = AIUsage(json: json["usage"] as? [String: Any] ?? [:], model: Self.model)
-        ledger.settle(reservation, actual: usage.inputTokens > 0 || usage.outputTokens > 0 ? usage.estimatedCost : reservation.amount)
+        let searches = AIWebSearchPricing.counts(in: json)
+        let searchCost = Double(searches.search + searches.uncertain) * AIWebSearchPricing.searchCallUSD
+        ledger.settle(reservation, actual: usage.inputTokens > 0 || usage.outputTokens > 0 ? usage.estimatedCost + searchCost : reservation.amount)
         var metadata = AIResponseMetadata(json: json).diagnosticValues
         metadata["maxOutputTokens"] = outputLimit
         metadata["time"] = Date().timeIntervalSince1970
         UserDefaults.standard.set(metadata, forKey: "doppiko.lastResponseMetadata")
         let reply = try AIResponseDecoder.decode(json)
+        onTextDelta?(reply.text)
         let id = json["id"] as? String
         if let id {
             contextTokenEstimate[id] = usage.inputTokens > 0 ? usage.inputTokens + usage.outputTokens : context + estimates.tokens + outputLimit
@@ -1118,6 +1173,102 @@ final class OpenAIClient {
         if KeychainStore.containsKey() { throw OpenAIError.keychain(errSecAuthFailed) }
         throw OpenAIError.missingKey
     }
+    private func postResponseStream(payload: [String: Any], key: String, reservation: BudgetLedger.Reservation,
+                                    onTextDelta: @escaping @MainActor (String) -> Void) async throws -> [String: Any] {
+        ResponseTransportTrace.note("stream.enter")
+        var request = URLRequest(url: URL(string: "https://api.openai.com/v1/responses")!)
+        request.timeoutInterval = 300
+        request.httpMethod = "POST"
+        request.httpBody = try JSONSerialization.data(withJSONObject: payload)
+        request.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.setValue("text/event-stream", forHTTPHeaderField: "Accept")
+        let customToolsOnly = (payload["tools"] as? [[String: Any]] ?? []).allSatisfy { $0["type"] as? String == "function" }
+        var riskReservation: BudgetLedger.Reservation?
+        var retrySendAttempted = false
+        defer { if let riskReservation, !retrySendAttempted { ledger.settle(riskReservation, actual: 0) } }
+        for attempt in 0...1 {
+            try Task.checkCancellation()
+            let transport = ResponseHTTPStream(configuration: session.configuration)
+            defer { transport.cancel() }
+            if riskReservation != nil { retrySendAttempted = true }
+            do {
+                return try await withTaskCancellationHandler(operation: {
+                    ResponseTransportTrace.note("stream.operation.enter")
+                    transport.start(request)
+                    ResponseTransportTrace.note("stream.transport.started")
+                    var http: HTTPURLResponse?
+                    var errorBody = Data()
+                    var framer = ResponseByteLineFramer()
+                    var stream = ResponseStreamAccumulator()
+                    var jsonFallback = ""
+                    var isSSE = false
+                    var lastPublishedAt: TimeInterval = 0
+                    @MainActor func consume(_ line: String) throws {
+                        if !isSSE, line.hasPrefix("data:") || line.hasPrefix("event:") { isSSE = true }
+                        if !isSSE {
+                            guard jsonFallback.utf8.count + line.utf8.count <= 2_000_000 else { throw OpenAIError.inputLimit }
+                            jsonFallback += line + "\n"
+                        } else if let preview = try stream.consume(line: line) {
+                            let now = ProcessInfo.processInfo.systemUptime
+                            if now - lastPublishedAt >= 0.06 {
+                                lastPublishedAt = now
+                                onTextDelta(preview)
+                            }
+                        }
+                    }
+                    for await _ in transport.events {
+                        try Task.checkCancellation()
+                        let batch = transport.take()
+                        if let response = batch.response {
+                            http = response
+                            isSSE = response.value(forHTTPHeaderField: "Content-Type")?.lowercased().contains("text/event-stream") == true
+                        }
+                        guard let response = http else {
+                            if let completion = batch.completion { try completion.get() }
+                            throw OpenAIError.invalidResponse
+                        }
+                        if (200..<300).contains(response.statusCode) {
+                            for byte in batch.data {
+                                if let line = try framer.consume(byte: byte) { try consume(line) }
+                                if stream.terminalResponse != nil { return try stream.finish() }
+                            }
+                        } else if errorBody.count < 64_000 {
+                            errorBody.append(batch.data.prefix(64_000 - errorBody.count))
+                        }
+                        guard let completion = batch.completion else { continue }
+                        try completion.get()
+                        if !(200..<300).contains(response.statusCode) {
+                            let failure = recordFailure(http: response, data: errorBody, model: Self.model)
+                            if (400..<500).contains(response.statusCode) { ledger.settle(riskReservation ?? reservation, actual: 0) }
+                            throw failure.error
+                        }
+                        if let line = try framer.flush() { try consume(line) }
+                        if !isSSE {
+                            guard let data = jsonFallback.data(using: .utf8),
+                                  let json = try JSONSerialization.jsonObject(with: data) as? [String: Any] else { throw OpenAIError.invalidResponse }
+                            return json
+                        }
+                        _ = try stream.flush()
+                        return try stream.finish()
+                    }
+                    throw OpenAIError.responseIncomplete
+                }, onCancel: { transport.cancel() })
+            } catch {
+                recordTransportFailure(error, endpoint: "responses", attempt: attempt + 1)
+                let failure = error as NSError
+                // Count bytes at the URLSession delegate, not only after the
+                // consumer runs: buffered data also makes a replay ambiguous.
+                guard attempt == 0, transport.receivedBytes == 0, customToolsOnly,
+                      failure.domain == NSURLErrorDomain, failure.code == URLError.networkConnectionLost.rawValue else { throw error }
+                try Task.checkCancellation()
+                riskReservation = try ledger.reserve(reservation.amount)
+                onStatus?("Соединение прервалось · подключаюсь снова")
+                try await Task.sleep(nanoseconds: 250_000_000)
+            }
+        }
+        throw OpenAIError.responseIncomplete
+    }
     private func postJSON(_ endpoint: String, payload: [String: Any], key: String, reservation: BudgetLedger.Reservation) async throws -> [String: Any] {
         let data = try JSONSerialization.data(withJSONObject: payload)
         let customToolsOnly: Bool
@@ -1143,6 +1294,7 @@ final class OpenAIClient {
                           model: String, retryConnectionLoss: Bool = false,
                           retryRateLimit: Bool = true,
                           onHTTPResponse: (@MainActor (HTTPURLResponse) -> Void)? = nil) async throws -> Data {
+        ResponseTransportTrace.note("data.enter")
         try Task.checkCancellation()
         var request = URLRequest(url: URL(string: "https://api.openai.com/v1/\(endpoint)")!)
         request.timeoutInterval = 300
@@ -1160,7 +1312,7 @@ final class OpenAIClient {
             try Task.checkCancellation()
             let received: (Data, URLResponse)
             if riskReservation != nil { retrySendAttempted = true }
-            do { received = try await session.data(for: request) }
+            do { ResponseTransportTrace.note("data.before.await"); received = try await session.data(for: request); ResponseTransportTrace.note("data.after.await") }
             catch {
                 let code = (error as NSError).domain == NSURLErrorDomain ? (error as NSError).code : nil
                 recordTransportFailure(error, endpoint: endpoint, attempt: attempt + 1)
@@ -1239,6 +1391,7 @@ final class OpenAIClient {
         return HTTPFailure(code: code, retryAfter: retryAfter, error: .service(http.statusCode, detail))
     }
     static func inputEstimate(_ input: [[String: Any]]) -> (tokens: Int, images: Int) {
+        ResponseTransportTrace.note("estimate.input.enter")
         var textBytes = 0; var imageTokens = 0; var images = 0
         func walk(_ value: Any) {
             if let dictionary = value as? [String: Any] {
@@ -1252,6 +1405,7 @@ final class OpenAIClient {
             else if let text = value as? String { textBytes += text.utf8.count }
         }
         input.forEach(walk)
+        ResponseTransportTrace.note("estimate.input.ready")
         return (textBytes + imageTokens, images)
     }
     static func imageTokenEstimate(dataURL: String?) -> Int {
@@ -1283,11 +1437,15 @@ final class OpenAIClient {
     }
     private static func reservationEstimate(estimatedInputTokens: Int, tools: [[String:Any]], instructions: String,
                                              reasoningEffort: String, maxOutputTokens: Int? = nil) -> Double {
+        ResponseTransportTrace.note("estimate.reserve.enter")
         let schemaBytes = (try? JSONSerialization.data(withJSONObject: tools).count) ?? 0
         let rates = AIModelRates.standard(for: model)
         let outputLimit = outputTokenLimit(reasoningEffort: reasoningEffort, maxOutputTokens: maxOutputTokens)
+        let web = AIWebSearchPricing.isEnabled(in: tools)
+        let webReserve = web ? AIWebSearchPricing.searchCallUSD + Double(AIWebSearchPricing.contentReservationTokens) * rates.cacheWrite / 1_000_000 : 0
+        ResponseTransportTrace.note("estimate.reserve.ready")
         return max(0.0005, Double(estimatedInputTokens + schemaBytes + instructions.utf8.count + 1600) * rates.cacheWrite / 1_000_000
-                   + Double(outputLimit) * rates.output / 1_000_000)
+                   + Double(outputLimit) * rates.output / 1_000_000) + webReserve
     }
     private static func wav(_ pcm: Data) -> Data {
         var result = Data()

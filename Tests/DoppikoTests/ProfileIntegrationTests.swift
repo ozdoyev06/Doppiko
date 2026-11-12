@@ -212,7 +212,9 @@ private final class ProfileRequestProtocol: URLProtocol {
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
     override func stopLoading() {}
     override func startLoading() {
+        ResponseTransportTrace.note("profile.startLoading.before.body")
         let data = request.httpBody ?? bodyStream()
+        ResponseTransportTrace.note("profile.startLoading.after.body")
         let payload = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] ?? [:]
         Self.lock.withLock { Self.received.append(payload) }
         let reply: [String: Any] = ["id": "profile_fixture", "status": "completed",
