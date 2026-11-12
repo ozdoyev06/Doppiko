@@ -1,11 +1,53 @@
 import AppKit
 import AVFoundation
 import Combine
+import CoreAudio
 
 struct VoiceRecording {
     let data: Data
     let duration: TimeInterval
     let fileName: String
+}
+
+/// AAC stays the normal, compact upload format. PCM avoids its encoder and
+/// sample-rate conversion path when two fresh AAC recorders cannot start.
+enum VoiceRecorderSettings {
+    static func settings(for url: URL, inputSampleRate: Double) -> [String: Any] {
+        if url.pathExtension.lowercased() == "wav" {
+            return [
+                AVFormatIDKey: kAudioFormatLinearPCM,
+                AVSampleRateKey: inputSampleRate.isFinite && inputSampleRate > 0 ? inputSampleRate : 48_000.0,
+                AVNumberOfChannelsKey: 1,
+                AVLinearPCMBitDepthKey: 16,
+                AVLinearPCMIsBigEndianKey: false,
+                AVLinearPCMIsFloatKey: false,
+                AVLinearPCMIsNonInterleaved: false
+            ]
+        }
+        return [
+            AVFormatIDKey: kAudioFormatMPEG4AAC,
+            AVSampleRateKey: 16_000.0,
+            AVNumberOfChannelsKey: 1,
+            AVEncoderBitRateKey: 32_000,
+            AVEncoderAudioQualityKey: AVAudioQuality.medium.rawValue
+        ]
+    }
+
+    /// Inspect the current input only; never select or change an audio device.
+    static func defaultInputSampleRate() -> Double {
+        var address = AudioObjectPropertyAddress(mSelector: kAudioHardwarePropertyDefaultInputDevice,
+            mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
+        var device = AudioDeviceID(kAudioObjectUnknown)
+        var size = UInt32(MemoryLayout<AudioDeviceID>.size)
+        guard AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &address, 0, nil,
+                                         &size, &device) == noErr, device != kAudioObjectUnknown else { return 48_000 }
+        address.mSelector = kAudioDevicePropertyNominalSampleRate
+        var rate: Double = 0
+        size = UInt32(MemoryLayout<Double>.size)
+        guard AudioObjectGetPropertyData(device, &address, 0, nil, &size, &rate) == noErr,
+              rate.isFinite, rate > 0 else { return 48_000 }
+        return rate
+    }
 }
 
 enum VoiceCaptureError: LocalizedError {
@@ -47,13 +89,8 @@ private final class SystemVoiceRecorder: NSObject, VoiceRecorderBackend, AVAudio
     var isRecording: Bool { audio.isRecording }
 
     init(url: URL) throws {
-        audio = try AVAudioRecorder(url: url, settings: [
-            AVFormatIDKey: kAudioFormatMPEG4AAC,
-            AVSampleRateKey: 16_000.0,
-            AVNumberOfChannelsKey: 1,
-            AVEncoderBitRateKey: 32_000,
-            AVEncoderAudioQualityKey: AVAudioQuality.medium.rawValue
-        ])
+        let rate = url.pathExtension.lowercased() == "wav" ? VoiceRecorderSettings.defaultInputSampleRate() : 16_000
+        audio = try AVAudioRecorder(url: url, settings: VoiceRecorderSettings.settings(for: url, inputSampleRate: rate))
         super.init()
         audio.delegate = self
         audio.isMeteringEnabled = true
@@ -127,22 +164,23 @@ final class VoiceCapture: NSObject, ObservableObject {
             error = VoiceCaptureError.denied.localizedDescription
             throw VoiceCaptureError.denied
         }
-        for attempt in 1...2 {
+        for attempt in 1...3 {
             try checkStartup(token)
-            let url = FileManager.default.temporaryDirectory.appendingPathComponent("doppiko-voice-\(UUID().uuidString).m4a")
+            let fileExtension = attempt == 3 ? "wav" : "m4a"
+            let url = FileManager.default.temporaryDirectory.appendingPathComponent("doppiko-voice-\(UUID().uuidString).\(fileExtension)")
             var candidate: (any VoiceRecorderBackend)?
             var stage = "create"
-            startupDiagnostic = ["stage": stage, "attempt": attempt]
+            startupDiagnostic = ["stage": stage, "attempt": attempt, "format": fileExtension]
             do {
                 let audio = try makeRecorder(url)
                 candidate = audio
                 try checkStartup(token)
                 stage = "prepare"
-                startupDiagnostic = ["stage": stage, "attempt": attempt]
+                startupDiagnostic = ["stage": stage, "attempt": attempt, "format": fileExtension]
                 guard audio.prepareToRecord() else { throw StartupFailure.prepare }
                 try checkStartup(token)
                 stage = "record"
-                startupDiagnostic = ["stage": stage, "attempt": attempt]
+                startupDiagnostic = ["stage": stage, "attempt": attempt, "format": fileExtension]
                 let started = autoFinish ? audio.record(forDuration: Self.timedMaximumDuration) : audio.record()
                 guard started, audio.isRecording else { throw StartupFailure.record }
                 try checkStartup(token)
@@ -168,7 +206,7 @@ final class VoiceCapture: NSObject, ObservableObject {
                 meterTimer = timer
                 RunLoop.main.add(timer, forMode: .common)
                 // A recovered attempt must not retain an obsolete failure.
-                startupDiagnostic = ["stage": "completed", "attempt": attempt]
+                startupDiagnostic = ["stage": "completed", "attempt": attempt, "format": fileExtension]
                 return
             } catch {
                 candidate?.onFinish = nil
@@ -185,17 +223,17 @@ final class VoiceCapture: NSObject, ObservableObject {
                 }
                 let storage = Self.storageError(in: error)
                 let underlying = storage ?? (error as? StartupFailure)?.diagnosticError ?? (error as NSError)
-                startupDiagnostic = ["stage": stage, "attempt": attempt,
+                startupDiagnostic = ["stage": stage, "attempt": attempt, "format": fileExtension,
                                      "errorDomain": Self.diagnosticDomain(underlying.domain),
                                      "errorCode": underlying.code]
                 if storage != nil {
                     self.error = VoiceCaptureError.storageUnavailable.localizedDescription
                     throw VoiceCaptureError.storageUnavailable
                 }
-                // Only a recorder's false prepare/start result can be a
-                // transient device transition. Construction errors keep their
-                // original code and are not blindly retried.
-                if error is StartupFailure, attempt == 1 {
+                // A false AAC prepare/start gets one fresh AAC retry, then a
+                // PCM fallback. Construction and storage failures are never
+                // hidden by trying another encoder or device.
+                if error is StartupFailure, attempt < 3 {
                     do { try await Task.sleep(nanoseconds: 150_000_000) }
                     catch {
                         if generation == token { startupDiagnostic = ["stage": "cancelled", "attempt": attempt] }
@@ -263,7 +301,7 @@ final class VoiceCapture: NSObject, ObservableObject {
         guard duration >= 0.25 else { throw VoiceCaptureError.tooShort }
         let data = try Data(contentsOf: url)
         guard data.count >= 128 else { throw VoiceCaptureError.unavailable }
-        return VoiceRecording(data: data, duration: duration, fileName: "voice.m4a")
+        return VoiceRecording(data: data, duration: duration, fileName: "voice.\(url.pathExtension.lowercased())")
     }
 
     func cancel() {

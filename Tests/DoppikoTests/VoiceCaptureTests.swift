@@ -1,4 +1,5 @@
 import Foundation
+import AVFoundation
 import XCTest
 @testable import Doppiko
 
@@ -170,6 +171,7 @@ private final class FixtureVoiceRecorder: VoiceRecorderBackend {
     var timedStarts: [TimeInterval] = []
     var preparations = 0
     var prepareResult = true
+    var onPrepare: (() -> Void)?
     var recordResult = true
     var stops = 0
     var url: URL?
@@ -180,7 +182,7 @@ private final class FixtureVoiceRecorder: VoiceRecorderBackend {
         currentTime = 0
         try audioData.write(to: url)
     }
-    func prepareToRecord() -> Bool { preparations += 1; return prepareResult }
+    func prepareToRecord() -> Bool { preparations += 1; onPrepare?(); return prepareResult }
     func record() -> Bool { manualStarts += 1; isRecording = recordResult; return recordResult }
     func record(forDuration duration: TimeInterval) -> Bool {
         timedStarts.append(duration); isRecording = recordResult; return recordResult
@@ -233,22 +235,87 @@ final class VoiceCaptureStartupTests: XCTestCase {
     }
 
     @MainActor
-    func testPersistentRecordFailureStopsAfterOneRetryAndDeletesBothFiles() async throws {
-        let first = FixtureVoiceRecorder(), second = FixtureVoiceRecorder()
+    func testTwoAACFailuresFallBackToPCMAndReturnTheMatchingUploadFileName() async throws {
+        let first = FixtureVoiceRecorder(), second = FixtureVoiceRecorder(), fallback = FixtureVoiceRecorder()
+        first.prepareResult = false
+        second.recordResult = false
+        let factory = StartupRecorderFactory([first, second, fallback])
+        let capture = factory.capture()
+        defer { capture.cancel() }
+        try await capture.start()
+        XCTAssertEqual(factory.urls.map(\.pathExtension), ["m4a", "m4a", "wav"])
+        XCTAssertEqual(first.stops, 1)
+        XCTAssertEqual(second.stops, 1)
+        XCTAssertEqual(fallback.manualStarts, 1)
+        XCTAssertTrue(fallback.timedStarts.isEmpty)
+        XCTAssertEqual(capture.startupDiagnostic["stage"] as? String, "completed")
+        XCTAssertEqual(capture.startupDiagnostic["attempt"] as? Int, 3)
+        XCTAssertEqual(capture.startupDiagnostic["format"] as? String, "wav")
+        fallback.currentTime = 1
+        let recording = try capture.stop()
+        XCTAssertEqual(recording.fileName, "voice.wav")
+        XCTAssertEqual(recording.data, fallback.audioData)
+        XCTAssertTrue(factory.urls.allSatisfy { !FileManager.default.fileExists(atPath: $0.path) })
+    }
+
+    @MainActor
+    func testPersistentRecordFailureStopsAfterPCMFallbackAndDeletesAllThreeFiles() async throws {
+        let first = FixtureVoiceRecorder(), second = FixtureVoiceRecorder(), fallback = FixtureVoiceRecorder()
         first.recordResult = false
         second.recordResult = false
-        let factory = StartupRecorderFactory([first, second])
+        fallback.recordResult = false
+        let factory = StartupRecorderFactory([first, second, fallback])
         let capture = factory.capture()
         do { try await capture.start(); XCTFail("Expected recorder startup failure") }
         catch { XCTAssertEqual(error.localizedDescription, VoiceCaptureError.unavailable.localizedDescription) }
-        XCTAssertEqual(factory.urls.count, 2)
+        XCTAssertEqual(factory.urls.map(\.pathExtension), ["m4a", "m4a", "wav"])
         XCTAssertEqual(first.stops, 1)
         XCTAssertEqual(second.stops, 1)
+        XCTAssertEqual(fallback.stops, 1)
         XCTAssertTrue(factory.urls.allSatisfy { !FileManager.default.fileExists(atPath: $0.path) })
         XCTAssertFalse(capture.isRecording)
         XCTAssertEqual(capture.startupDiagnostic["stage"] as? String, "record")
-        XCTAssertEqual(capture.startupDiagnostic["attempt"] as? Int, 2)
+        XCTAssertEqual(capture.startupDiagnostic["attempt"] as? Int, 3)
         XCTAssertEqual(capture.startupDiagnostic["errorCode"] as? Int, 2)
+    }
+
+    @MainActor
+    func testCancellationAfterSecondAACFailureNeverConstructsPCMFallback() async throws {
+        let first = FixtureVoiceRecorder(), second = FixtureVoiceRecorder(), fallback = FixtureVoiceRecorder()
+        first.recordResult = false
+        second.prepareResult = false
+        let factory = StartupRecorderFactory([first, second, fallback])
+        let capture = factory.capture()
+        second.onPrepare = { [weak capture] in capture?.cancel() }
+        do { try await capture.start(); XCTFail("Expected cancelled generation before PCM fallback") }
+        catch { XCTAssertEqual(error.localizedDescription, VoiceCaptureError.cancelled.localizedDescription) }
+        XCTAssertEqual(factory.urls.map(\.pathExtension), ["m4a", "m4a"])
+        XCTAssertEqual(first.stops, 1)
+        XCTAssertEqual(second.stops, 1)
+        XCTAssertEqual(fallback.preparations, 0)
+        XCTAssertEqual(fallback.manualStarts, 0)
+        XCTAssertFalse(capture.isRecording)
+        XCTAssertTrue(factory.urls.allSatisfy { !FileManager.default.fileExists(atPath: $0.path) })
+    }
+
+    func testPCMSettingsUseTheCurrentInputRateAndAStandardUncompressedWAVEncoding() throws {
+        let url = URL(fileURLWithPath: "/unused/voice.wav")
+        let settings = VoiceRecorderSettings.settings(for: url, inputSampleRate: 44_100)
+        XCTAssertEqual(settings[AVFormatIDKey] as? UInt32, kAudioFormatLinearPCM)
+        XCTAssertEqual(settings[AVSampleRateKey] as? Double, 44_100)
+        XCTAssertEqual(settings[AVNumberOfChannelsKey] as? Int, 1)
+        XCTAssertEqual(settings[AVLinearPCMBitDepthKey] as? Int, 16)
+        XCTAssertEqual(settings[AVLinearPCMIsFloatKey] as? Bool, false)
+        XCTAssertEqual(settings[AVLinearPCMIsBigEndianKey] as? Bool, false)
+        XCTAssertEqual(settings[AVLinearPCMIsNonInterleaved] as? Bool, false)
+        XCTAssertNil(settings[AVEncoderBitRateKey], "The recovery format must not reuse the AAC encoder")
+        for rate in [0.0, -1, Double.nan, Double.infinity] {
+            XCTAssertEqual(VoiceRecorderSettings.settings(for: url, inputSampleRate: rate)[AVSampleRateKey] as? Double, 48_000)
+        }
+        let normal = VoiceRecorderSettings.settings(for: URL(fileURLWithPath: "/unused/voice.m4a"), inputSampleRate: 48_000)
+        XCTAssertEqual(normal[AVFormatIDKey] as? UInt32, kAudioFormatMPEG4AAC)
+        XCTAssertEqual(normal[AVSampleRateKey] as? Double, 16_000)
+        XCTAssertEqual(normal[AVEncoderBitRateKey] as? Int, 32_000)
     }
 
     @MainActor
@@ -287,6 +354,26 @@ final class VoiceCaptureStartupTests: XCTestCase {
             XCTAssertTrue([28, 640].contains(capture.startupDiagnostic["errorCode"] as? Int ?? 0))
             XCTAssertFalse(capture.isRecording)
         }
+    }
+
+    @MainActor
+    func testStorageFailureOnSecondAACAttemptDoesNotProceedToWAV() async throws {
+        let first = FixtureVoiceRecorder()
+        first.prepareResult = false
+        var urls: [URL] = []
+        let capture = VoiceCapture(recorderFactory: { url in
+            urls.append(url)
+            if urls.count == 1 { try first.open(url); return first }
+            try Data(repeating: 0, count: 32).write(to: url)
+            throw NSError(domain: NSPOSIXErrorDomain, code: 28)
+        }, permissionProvider: { true })
+        do { try await capture.start(); XCTFail("Expected storage failure before PCM fallback") }
+        catch { XCTAssertEqual(error.localizedDescription, VoiceCaptureError.storageUnavailable.localizedDescription) }
+        XCTAssertEqual(urls.map(\.pathExtension), ["m4a", "m4a"])
+        XCTAssertTrue(urls.allSatisfy { !FileManager.default.fileExists(atPath: $0.path) })
+        XCTAssertEqual(capture.startupDiagnostic["attempt"] as? Int, 2)
+        XCTAssertEqual(capture.startupDiagnostic["errorCode"] as? Int, 28)
+        XCTAssertFalse(capture.isRecording)
     }
 
     @MainActor
