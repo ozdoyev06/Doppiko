@@ -18,6 +18,10 @@ struct DoppikoMain {
             exit(64)
         }
         let app = NSApplication.shared
+        if arguments.contains("--vision-smoke") {
+            Task { @MainActor in let code = await LiveAPISmoke.runVision(); exit(code) }
+            app.run(); return
+        }
         if arguments.contains("--speech-transport-smoke") {
             Task { @MainActor in let code = await LiveAPISmoke.runSpeechTransport(); exit(code) }
             app.run(); return

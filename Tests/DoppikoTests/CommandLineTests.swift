@@ -22,4 +22,10 @@ final class CommandLineTests: XCTestCase {
         XCTAssertNotNil(DoppikoCommandLine.validationError(arguments: ["Doppiko", "--hotkey-launch", "--model-smoke"]))
         XCTAssertNotNil(DoppikoCommandLine.validationError(arguments: ["Doppiko", "--hotkey-launch", "--hotkey-launch"]))
     }
+    func testVisionSmokeIsExplicitAndCannotMixWithAnotherMode() {
+        XCTAssertNil(DoppikoCommandLine.validationError(arguments: ["Doppiko", "--vision-smoke"]))
+        XCTAssertTrue(DoppikoCommandLine.diagnosticModes.contains("--vision-smoke"))
+        XCTAssertNotNil(DoppikoCommandLine.validationError(arguments: ["Doppiko", "--vision-smoke", "--model-smoke"]))
+        XCTAssertNotNil(DoppikoCommandLine.validationError(arguments: ["Doppiko", "--vision-smoke", "--hotkey-launch"]))
+    }
 }

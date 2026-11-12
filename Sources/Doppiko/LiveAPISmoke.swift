@@ -2,10 +2,100 @@ import Foundation
 import AppKit
 import ImageIO
 import UniformTypeIdentifiers
+import QuartzCore
 
 /// Explicit opt-in integration check. Never runs at ordinary app launch and
 /// never logs credentials, request bodies, recordings, or generated text.
 enum LiveAPISmoke {
+    /// Exercise both release-time voice context and on-demand typed vision
+    /// through AppModel. The screen contains a fresh code which is never sent
+    /// as text, so a correct answer must come from the captured pixels.
+    @MainActor
+    static func runVision() async -> Int32 {
+        let ledger = BudgetLedger.shared, start = ledger.estimatedSpent, began = Date()
+        guard KeychainStore.containsKey() else { print("VISION_SMOKE FAIL missing_key"); return 1 }
+        guard DesktopPermissions.screenGranted, !DesktopPermissions.screenLocked else {
+            print("VISION_SMOKE FAIL screen_unavailable"); return 1
+        }
+        guard !NSScreen.screens.isEmpty else { print("VISION_SMOKE FAIL display_unavailable"); return 1 }
+        let front = NSWorkspace.shared.frontmostApplication
+        let previousTaskLimit = ledger.taskLimit
+        // Each isolated AppModel task is capped below half the whole check's
+        // allowance, including the existing transport retry reservations.
+        ledger.taskLimit = min(previousTaskLimit, 0.02)
+        let fixtures = NSScreen.screens.map { screen -> NSPanel in
+            let window = NSPanel(contentRect: screen.frame, styleMask: [.borderless, .nonactivatingPanel],
+                                 backing: .buffered, defer: false)
+            window.isOpaque = true
+            window.backgroundColor = .black
+            window.hasShadow = false
+            window.ignoresMouseEvents = true
+            window.animationBehavior = .none
+            window.isReleasedWhenClosed = false
+            window.level = NSWindow.Level(rawValue: NSWindow.Level.screenSaver.rawValue + 1)
+            window.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
+            window.contentView = VisionFixtureView(frame: CGRect(origin: .zero, size: screen.frame.size))
+            return window
+        }
+        defer {
+            fixtures.forEach { $0.orderOut(nil); $0.close() }
+            ledger.taskLimit = previousTaskLimit
+            if let front, !front.isTerminated { front.activate(options: [.activateAllWindows]) }
+        }
+        var allPassed = true
+        print("VISION_SMOKE START synthetic_screen_only desktop_actions=false")
+        for isVoice in [true, false] {
+            guard ledger.estimatedSpent - start < 0.04 else { allPassed = false; break }
+            let alphabet = Array("ABCDEFGHJKMNPQRSTUVWXYZ")
+            let code = String((0..<6).compactMap { _ in alphabet.randomElement() })
+            for window in fixtures {
+                (window.contentView as? VisionFixtureView)?.code = code
+                window.contentView?.display()
+                window.orderFrontRegardless()
+            }
+            CATransaction.flush()
+            // Allow the WindowServer to present the opaque fixture before the
+            // ordinary capture path reads it. No real screen image is saved.
+            try? await Task.sleep(nanoseconds: 180_000_000)
+            let model = AppModel(persistenceEnabled: false, networkEnabled: true)
+            model.isKeyConfigured = KeychainStore.containsKey()
+            model.screenEnabled = true; model.computerEnabled = false
+            model.soundEnabled = false; model.decisionsEnabled = false
+            defer { model.stop() }
+            let caseStart = Date(), caseCost = ledger.estimatedSpent
+            if isVoice {
+                model.send("Расскажи, какой код написан в терминале, который у меня сейчас открыт. Ответь только кодом.",
+                           showConversation: false, inputOrigin: .voice)
+            } else {
+                model.send("Какой код в синем прямоугольнике? Ответь только кодом.", showConversation: false)
+            }
+            while model.isBusy && Date().timeIntervalSince(caseStart) < 75 {
+                if ledger.estimatedSpent - start >= 0.045 { model.stop(); break }
+                try? await Task.sleep(nanoseconds: 25_000_000)
+            }
+            let timedOut = model.isBusy
+            if timedOut { model.stop() }
+            let reply = model.messages.last(where: { $0.role == .assistant })?.text ?? ""
+            let readCorrectly = reply.uppercased().contains(code)
+            let metrics = model.screenRequestMetrics
+            let imageAttached = metrics["imageAttached"] as? Bool ?? false
+            let onDemandCount = metrics["onDemandCaptureCount"] as? Int ?? 0
+            let passed = !timedOut && model.lastError == nil && readCorrectly && imageAttached && (isVoice || onDemandCount >= 1)
+            allPassed = allPassed && passed
+            let fields: [String: Any] = ["case": isVoice ? "voice_context" : "typed_on_demand", "passed": passed,
+                                       "readCorrectly": readCorrectly, "imageAttached": imageAttached,
+                                       "onDemandCaptureCount": onDemandCount, "hasError": model.lastError != nil,
+                                       "seconds": Date().timeIntervalSince(caseStart),
+                                       "estimatedUSD": ledger.estimatedSpent - caseCost]
+            if let data = try? JSONSerialization.data(withJSONObject: fields, options: .sortedKeys),
+               let text = String(data: data, encoding: .utf8) { print("VISION_SMOKE " + text) }
+        }
+        let cost = ledger.estimatedSpent - start
+        allPassed = allPassed && cost < 0.05
+        print("VISION_SMOKE \(allPassed ? "PASS" : "FAIL") estimated_USD=\(String(format: "%.6f", cost)) seconds=\(String(format: "%.2f", Date().timeIntervalSince(began)))")
+        return allPassed ? 0 : 1
+    }
+
     /// Reproduce the crash's real ping/close timing without sending text/audio
     /// or creating a model response. No microphone or desktop input is used.
     @MainActor
@@ -181,5 +271,37 @@ enum LiveAPISmoke {
             print("API_SMOKE error_domain=\(domain) error_code=\(diagnostic.code)")
             return 1
         }
+    }
+}
+
+/// A fully opaque fixture covers every attached display during live vision QA.
+/// Moving the hardware cursor to another monitor cannot expose private pixels.
+@MainActor
+private final class VisionFixtureView: NSView {
+    var code = "" { didSet { needsDisplay = true } }
+    override var isOpaque: Bool { true }
+    override func draw(_ dirtyRect: NSRect) {
+        NSColor(calibratedWhite: 0.055, alpha: 1).setFill()
+        bounds.fill()
+        let panel = bounds.insetBy(dx: bounds.width * 0.12, dy: bounds.height * 0.17)
+        NSColor(calibratedWhite: 0.10, alpha: 1).setFill()
+        NSBezierPath(roundedRect: panel, xRadius: 18, yRadius: 18).fill()
+        let title = "Terminal — Doppiko vision check"
+        (title as NSString).draw(at: CGPoint(x: panel.minX + 28, y: panel.maxY - 50),
+                                withAttributes: [.font: NSFont.monospacedSystemFont(ofSize: 20, weight: .medium),
+                                                 .foregroundColor: NSColor.white])
+        let box = CGRect(x: panel.minX + panel.width * 0.12, y: panel.midY - panel.height * 0.18,
+                         width: panel.width * 0.76, height: panel.height * 0.36)
+        NSColor(calibratedRed: 0.10, green: 0.32, blue: 0.80, alpha: 1).setFill()
+        NSBezierPath(roundedRect: box, xRadius: 12, yRadius: 12).fill()
+        let style: [NSAttributedString.Key: Any] = [
+            .font: NSFont.monospacedSystemFont(ofSize: min(76, box.width / 6.5), weight: .semibold),
+            .foregroundColor: NSColor.white
+        ]
+        let size = (code as NSString).size(withAttributes: style)
+        (code as NSString).draw(at: CGPoint(x: box.midX - size.width / 2, y: box.midY - size.height / 2), withAttributes: style)
+        ("Temporary synthetic content · no personal screen sent" as NSString)
+            .draw(at: CGPoint(x: panel.minX + 28, y: panel.minY + 28),
+                  withAttributes: [.font: NSFont.systemFont(ofSize: 16), .foregroundColor: NSColor.lightGray])
     }
 }

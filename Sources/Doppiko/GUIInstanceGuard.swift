@@ -71,7 +71,7 @@ enum DoppikoCommandLine {
     static let diagnosticModes: Set<String> = [
         "--calculator-preview", "--audio-smoke", "--gesture-capture-smoke",
         "--driver-smoke", "--gesture-smoke", "--desktop-smoke", "--model-smoke",
-        "--api-smoke", "--snapshot", "--screen-preview", "--wallpaper-preview", "--wallpaper-smoke", "--canvas-smoke", "--speech-transport-smoke"
+        "--api-smoke", "--snapshot", "--screen-preview", "--wallpaper-preview", "--wallpaper-smoke", "--canvas-smoke", "--speech-transport-smoke", "--vision-smoke"
     ]
 
     static let help = """
@@ -82,6 +82,7 @@ enum DoppikoCommandLine {
     --desktop-smoke, --model-smoke, --api-smoke, --snapshot DIRECTORY,
     --screen-preview, --wallpaper-preview, --wallpaper-smoke, --canvas-smoke,
     --speech-transport-smoke (connection checks only; no audio generation).
+    --vision-smoke (read temporary synthetic screen fixtures; no desktop actions).
     Use exactly one diagnostic mode. API smoke checks may incur OpenAI charges.
     """
 
