@@ -183,11 +183,15 @@ enum IndependentDesktopInput {
 
 private final class IndependentAXAccess {
     private let deadline = ProcessInfo.processInfo.systemUptime + 0.65
-    private func ready(_ element: AXUIElement) throws {
+    private func ready(_ element: AXUIElement, mutation: Bool = false) throws {
         try Task.checkCancellation()
         let remaining = deadline - ProcessInfo.processInfo.systemUptime
         guard remaining > 0 else { throw IndependentInputError.failed(AXError.cannotComplete.rawValue) }
-        let error = AXUIElementSetMessagingTimeout(element, Float(min(0.10, remaining)))
+        // Reads stay short. Native AXPress can include the control's highlight
+        // cycle (>100ms for a standard NSButton); timing it out sooner can
+        // report failure after the action actually ran. Mutations use only the
+        // remaining bounded transaction budget and are never retried here.
+        let error = AXUIElementSetMessagingTimeout(element, Float(mutation ? remaining : min(0.10, remaining)))
         guard error == .success else { throw IndependentInputError.failed(error.rawValue) }
     }
     func element(at point: CGPoint) throws -> AXUIElement {
@@ -233,12 +237,12 @@ private final class IndependentAXAccess {
         return settable.boolValue
     }
     func perform(_ element: AXUIElement, _ action: String) throws {
-        try ready(element)
+        try ready(element, mutation: true)
         let error = AXUIElementPerformAction(element, action as CFString)
         guard error == .success else { throw IndependentInputError.failed(error.rawValue) }
     }
     func set(_ element: AXUIElement, _ attribute: String, value: CFTypeRef) throws {
-        try ready(element)
+        try ready(element, mutation: true)
         let error = AXUIElementSetAttributeValue(element, attribute as CFString, value)
         guard error == .success else { throw IndependentInputError.failed(error.rawValue) }
     }
