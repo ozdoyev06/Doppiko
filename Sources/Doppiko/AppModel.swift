@@ -872,6 +872,7 @@ final class AppModel: ObservableObject {
         diagnostic["transcriptionSeconds"] = lastTranscriptionSeconds
         diagnostic["voiceStage"] = lastVoiceStage
         diagnostic["microphoneReady"] = microphoneReady
+        diagnostic["voiceStartup"] = voice.startupDiagnostic
         diagnostic["recordingSeconds"] = lastRecordingSeconds
         diagnostic["recordingBytes"] = lastRecordingBytes
         diagnostic["voiceFailureCode"] = lastVoiceFailureCode

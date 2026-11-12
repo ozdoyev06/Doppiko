@@ -168,6 +168,9 @@ private final class FixtureVoiceRecorder: VoiceRecorderBackend {
     var onEncodingError: (() -> Void)?
     var manualStarts = 0
     var timedStarts: [TimeInterval] = []
+    var preparations = 0
+    var prepareResult = true
+    var recordResult = true
     var stops = 0
     var url: URL?
     let audioData = Data(repeating: 0x5a, count: 256)
@@ -177,13 +180,234 @@ private final class FixtureVoiceRecorder: VoiceRecorderBackend {
         currentTime = 0
         try audioData.write(to: url)
     }
-    func prepareToRecord() -> Bool { true }
-    func record() -> Bool { manualStarts += 1; isRecording = true; return true }
+    func prepareToRecord() -> Bool { preparations += 1; return prepareResult }
+    func record() -> Bool { manualStarts += 1; isRecording = recordResult; return recordResult }
     func record(forDuration duration: TimeInterval) -> Bool {
-        timedStarts.append(duration); isRecording = true; return true
+        timedStarts.append(duration); isRecording = recordResult; return recordResult
     }
     func stop() { stops += 1; isRecording = false }
     func updateMeters() { }
     func averagePower(forChannel channel: Int) -> Float { -20 }
     func finish(successfully: Bool) { isRecording = false; onFinish?(successfully) }
+}
+
+final class VoiceCaptureStartupTests: XCTestCase {
+    @MainActor
+    func testPrepareFailureReleasesFirstBackendAndFreshRetryRecordsWithoutDurationLimit() async throws {
+        let first = FixtureVoiceRecorder(), second = FixtureVoiceRecorder()
+        first.prepareResult = false
+        let factory = StartupRecorderFactory([first, second])
+        let capture = factory.capture()
+        defer { capture.cancel() }
+        try await capture.start()
+        XCTAssertEqual(factory.urls.count, 2)
+        XCTAssertNotEqual(factory.urls[0], factory.urls[1])
+        XCTAssertEqual(first.stops, 1)
+        XCTAssertEqual(first.manualStarts, 0)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: factory.urls[0].path))
+        XCTAssertEqual(second.manualStarts, 1)
+        XCTAssertTrue(second.timedStarts.isEmpty)
+        second.currentTime = 180
+        capture.updateMeter()
+        XCTAssertTrue(capture.isRecording)
+        XCTAssertEqual(capture.startupDiagnostic["stage"] as? String, "completed")
+        XCTAssertEqual(capture.startupDiagnostic["attempt"] as? Int, 2)
+        XCTAssertNil(capture.startupDiagnostic["errorDomain"])
+        XCTAssertNil(capture.error)
+    }
+
+    @MainActor
+    func testRecordFailureRetriesWithFreshBackendAndKeepsExplicitTimedMode() async throws {
+        let first = FixtureVoiceRecorder(), second = FixtureVoiceRecorder()
+        first.recordResult = false
+        let factory = StartupRecorderFactory([first, second])
+        let capture = factory.capture()
+        defer { capture.cancel() }
+        try await capture.start(autoFinish: true)
+        XCTAssertEqual(factory.urls.count, 2)
+        XCTAssertEqual(first.stops, 1)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: factory.urls[0].path))
+        XCTAssertEqual(second.timedStarts, [VoiceCapture.timedMaximumDuration])
+        XCTAssertEqual(second.manualStarts, 0)
+        XCTAssertTrue(capture.isRecording)
+    }
+
+    @MainActor
+    func testPersistentRecordFailureStopsAfterOneRetryAndDeletesBothFiles() async throws {
+        let first = FixtureVoiceRecorder(), second = FixtureVoiceRecorder()
+        first.recordResult = false
+        second.recordResult = false
+        let factory = StartupRecorderFactory([first, second])
+        let capture = factory.capture()
+        do { try await capture.start(); XCTFail("Expected recorder startup failure") }
+        catch { XCTAssertEqual(error.localizedDescription, VoiceCaptureError.unavailable.localizedDescription) }
+        XCTAssertEqual(factory.urls.count, 2)
+        XCTAssertEqual(first.stops, 1)
+        XCTAssertEqual(second.stops, 1)
+        XCTAssertTrue(factory.urls.allSatisfy { !FileManager.default.fileExists(atPath: $0.path) })
+        XCTAssertFalse(capture.isRecording)
+        XCTAssertEqual(capture.startupDiagnostic["stage"] as? String, "record")
+        XCTAssertEqual(capture.startupDiagnostic["attempt"] as? Int, 2)
+        XCTAssertEqual(capture.startupDiagnostic["errorCode"] as? Int, 2)
+    }
+
+    @MainActor
+    func testPermissionDenialNeverConstructsOrRetriesARecorder() async throws {
+        var calls = 0
+        let capture = VoiceCapture(recorderFactory: { _ in
+            calls += 1
+            return FixtureVoiceRecorder()
+        }, permissionProvider: { false })
+        do { try await capture.start(); XCTFail("Expected denied permission") }
+        catch { XCTAssertEqual(error.localizedDescription, VoiceCaptureError.denied.localizedDescription) }
+        XCTAssertEqual(calls, 0)
+        XCTAssertEqual(capture.startupDiagnostic["stage"] as? String, "permission")
+        XCTAssertFalse(capture.isRecording)
+    }
+
+    @MainActor
+    func testStorageFailuresIncludingNestedENOSPCCannotBeMisreportedOrRetried() async throws {
+        let posix = NSError(domain: NSPOSIXErrorDomain, code: 28)
+        let errors = [posix, NSError(domain: NSCocoaErrorDomain, code: 640),
+                      NSError(domain: "AVFoundationErrorDomain", code: -11800,
+                              userInfo: [NSUnderlyingErrorKey: posix])]
+        for failure in errors {
+            var urls: [URL] = []
+            let capture = VoiceCapture(recorderFactory: { url in
+                urls.append(url)
+                try Data(repeating: 0, count: 32).write(to: url)
+                throw failure
+            }, permissionProvider: { true })
+            do { try await capture.start(); XCTFail("Expected a storage-specific error") }
+            catch { XCTAssertEqual(error.localizedDescription, VoiceCaptureError.storageUnavailable.localizedDescription) }
+            XCTAssertEqual(urls.count, 1)
+            XCTAssertFalse(FileManager.default.fileExists(atPath: try XCTUnwrap(urls.first).path))
+            XCTAssertEqual(capture.startupDiagnostic["stage"] as? String, "create")
+            XCTAssertEqual(capture.startupDiagnostic["attempt"] as? Int, 1)
+            XCTAssertTrue([28, 640].contains(capture.startupDiagnostic["errorCode"] as? Int ?? 0))
+            XCTAssertFalse(capture.isRecording)
+        }
+    }
+
+    @MainActor
+    func testNonStorageConstructionFailurePreservesSystemCodeWithoutLeakingErrorUserInfo() async throws {
+        var calls = 0
+        let failure = NSError(domain: NSOSStatusErrorDomain, code: -50,
+                              userInfo: [NSLocalizedDescriptionKey: "/private/voice-test-path SECRET", "audio": Data([1, 2, 3])])
+        let capture = VoiceCapture(recorderFactory: { _ in calls += 1; throw failure }, permissionProvider: { true })
+        do { try await capture.start(); XCTFail("Expected startup failure") }
+        catch { XCTAssertEqual(error.localizedDescription, VoiceCaptureError.unavailable.localizedDescription) }
+        XCTAssertEqual(calls, 1)
+        XCTAssertEqual(capture.startupDiagnostic["errorDomain"] as? String, NSOSStatusErrorDomain)
+        XCTAssertEqual(capture.startupDiagnostic["errorCode"] as? Int, -50)
+        let json = try JSONSerialization.data(withJSONObject: capture.startupDiagnostic)
+        let text = String(decoding: json, as: UTF8.self)
+        XCTAssertFalse(text.contains("SECRET"))
+        XCTAssertFalse(text.contains("private"))
+        XCTAssertFalse(text.contains("audio"))
+    }
+
+    @MainActor
+    func testCancelDuringRetryCannotStartTheSecondRecorderLater() async throws {
+        let first = FixtureVoiceRecorder(), second = FixtureVoiceRecorder()
+        first.prepareResult = false
+        let factory = StartupRecorderFactory([first, second])
+        let capture = factory.capture()
+        let startup = Task { try await capture.start() }
+        for _ in 0..<100 where factory.urls.isEmpty { await Task.yield() }
+        XCTAssertEqual(factory.urls.count, 1)
+        capture.cancel()
+        do { try await startup.value; XCTFail("Expected cancelled generation") }
+        catch { XCTAssertEqual(error.localizedDescription, VoiceCaptureError.cancelled.localizedDescription) }
+        XCTAssertEqual(factory.urls.count, 1)
+        XCTAssertEqual(first.stops, 1)
+        XCTAssertEqual(second.manualStarts, 0)
+        XCTAssertFalse(capture.isRecording)
+        XCTAssertTrue(factory.urls.allSatisfy { !FileManager.default.fileExists(atPath: $0.path) })
+    }
+
+    @MainActor
+    func testTaskCancellationDuringRetryDisposesFailureAndDoesNotOpenMicrophoneAgain() async throws {
+        let first = FixtureVoiceRecorder(), second = FixtureVoiceRecorder()
+        first.recordResult = false
+        let factory = StartupRecorderFactory([first, second])
+        let capture = factory.capture()
+        let startup = Task { try await capture.start() }
+        for _ in 0..<100 where factory.urls.isEmpty { await Task.yield() }
+        XCTAssertEqual(factory.urls.count, 1)
+        startup.cancel()
+        do { try await startup.value; XCTFail("Expected task cancellation") }
+        catch { XCTAssertTrue(error is CancellationError) }
+        XCTAssertEqual(factory.urls.count, 1)
+        XCTAssertEqual(first.stops, 1)
+        XCTAssertEqual(second.manualStarts, 0)
+        XCTAssertFalse(capture.isRecording)
+        XCTAssertEqual(capture.startupDiagnostic["stage"] as? String, "cancelled")
+        XCTAssertTrue(factory.urls.allSatisfy { !FileManager.default.fileExists(atPath: $0.path) })
+    }
+
+    @MainActor
+    func testOldRetryCannotStopOrOverwriteANewSuccessfulRecording() async throws {
+        let first = FixtureVoiceRecorder(), second = FixtureVoiceRecorder()
+        first.prepareResult = false
+        let factory = StartupRecorderFactory([first, second])
+        let capture = factory.capture()
+        defer { capture.cancel() }
+        let oldStartup = Task { try await capture.start() }
+        for _ in 0..<100 where factory.urls.isEmpty { await Task.yield() }
+        XCTAssertEqual(factory.urls.count, 1)
+        try await capture.start()
+        do { try await oldStartup.value; XCTFail("Expected old startup generation to be cancelled") }
+        catch { XCTAssertEqual(error.localizedDescription, VoiceCaptureError.cancelled.localizedDescription) }
+        XCTAssertEqual(factory.urls.count, 2)
+        XCTAssertEqual(second.manualStarts, 1)
+        XCTAssertEqual(second.stops, 0)
+        XCTAssertTrue(capture.isRecording)
+        XCTAssertEqual(capture.startupDiagnostic["stage"] as? String, "completed")
+        XCTAssertEqual(capture.startupDiagnostic["attempt"] as? Int, 1)
+        XCTAssertNil(capture.error)
+    }
+
+    @MainActor
+    func testReleaseOrTaskCancellationWhilePermissionIsPendingNeverCreatesARecorder() async throws {
+        for cancelTask in [false, true] {
+            var reply: CheckedContinuation<Bool, Never>?
+            var calls = 0
+            let capture = VoiceCapture(recorderFactory: { _ in calls += 1; return FixtureVoiceRecorder() },
+                                       permissionProvider: { await withCheckedContinuation { reply = $0 } })
+            let startup = Task { try await capture.start() }
+            for _ in 0..<100 where reply == nil { await Task.yield() }
+            let permission = try XCTUnwrap(reply)
+            if cancelTask { startup.cancel() } else { capture.cancel() }
+            permission.resume(returning: true)
+            do { try await startup.value; XCTFail("Expected cancellation before recorder construction") }
+            catch {
+                if cancelTask { XCTAssertTrue(error is CancellationError) }
+                else { XCTAssertEqual(error.localizedDescription, VoiceCaptureError.cancelled.localizedDescription) }
+            }
+            XCTAssertEqual(calls, 0)
+            XCTAssertFalse(capture.isRecording)
+        }
+    }
+}
+
+@MainActor
+private final class StartupRecorderFactory {
+    private let backends: [FixtureVoiceRecorder]
+    private(set) var urls: [URL] = []
+
+    init(_ backends: [FixtureVoiceRecorder]) { self.backends = backends }
+
+    func capture() -> VoiceCapture {
+        VoiceCapture(recorderFactory: { [self] url in
+            let index = urls.count
+            urls.append(url)
+            guard index < backends.count else {
+                throw NSError(domain: "Doppiko.TestUnexpectedRetry", code: 1)
+            }
+            let backend = backends[index]
+            try backend.open(url)
+            return backend
+        }, permissionProvider: { true })
+    }
 }

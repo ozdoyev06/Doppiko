@@ -9,11 +9,12 @@ struct VoiceRecording {
 }
 
 enum VoiceCaptureError: LocalizedError {
-    case denied, unavailable, tooShort, cancelled, interrupted
+    case denied, unavailable, storageUnavailable, tooShort, cancelled, interrupted
     var errorDescription: String? {
         switch self {
         case .denied: return "Разрешите Doppiko доступ к микрофону в настройках macOS."
         case .unavailable: return "Не удалось включить микрофон. Проверьте выбранное устройство ввода."
+        case .storageUnavailable: return "На диске недостаточно места для записи голоса. Освободите место и повторите запись."
         case .tooShort: return "Запись слишком короткая. Удерживайте Control + Option, пока говорите."
         case .cancelled: return "Запись отменена."
         case .interrupted: return "Запись прервалась до отправки. Команда не отправлена; проверьте микрофон и повторите запись."
@@ -90,6 +91,8 @@ final class VoiceCapture: NSObject, ObservableObject {
     var onLimitReached: (() -> Void)?
     var onFailure: ((String) -> Void)?
     static let timedMaximumDuration: TimeInterval = 30
+    /// Pipeline metadata only: no audio, paths, localized errors or user data.
+    private(set) var startupDiagnostic: [String: Any] = [:]
 
     private let makeRecorder: @MainActor (URL) throws -> any VoiceRecorderBackend
     private let permissionProvider: @MainActor () async -> Bool
@@ -115,47 +118,132 @@ final class VoiceCapture: NSObject, ObservableObject {
         cancel()
         let token = generation
         error = nil
+        startupDiagnostic = ["stage": "permission", "attempt": 0]
         let permitted = await permissionProvider()
-        try Task.checkCancellation()
-        guard generation == token else { throw VoiceCaptureError.cancelled }
+        try checkStartup(token)
         guard permitted else {
+            startupDiagnostic = ["stage": "permission", "attempt": 0,
+                                 "errorDomain": "Doppiko.VoiceCapture", "errorCode": 3]
             error = VoiceCaptureError.denied.localizedDescription
             throw VoiceCaptureError.denied
         }
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent("doppiko-voice-\(UUID().uuidString).m4a")
-        do {
-            let audio = try makeRecorder(url)
-            guard audio.prepareToRecord() else { throw VoiceCaptureError.unavailable }
-            let started = autoFinish ? audio.record(forDuration: Self.timedMaximumDuration) : audio.record()
-            guard started, audio.isRecording else {
+        for attempt in 1...2 {
+            try checkStartup(token)
+            let url = FileManager.default.temporaryDirectory.appendingPathComponent("doppiko-voice-\(UUID().uuidString).m4a")
+            var candidate: (any VoiceRecorderBackend)?
+            var stage = "create"
+            startupDiagnostic = ["stage": stage, "attempt": attempt]
+            do {
+                let audio = try makeRecorder(url)
+                candidate = audio
+                try checkStartup(token)
+                stage = "prepare"
+                startupDiagnostic = ["stage": stage, "attempt": attempt]
+                guard audio.prepareToRecord() else { throw StartupFailure.prepare }
+                try checkStartup(token)
+                stage = "record"
+                startupDiagnostic = ["stage": stage, "attempt": attempt]
+                let started = autoFinish ? audio.record(forDuration: Self.timedMaximumDuration) : audio.record()
+                guard started, audio.isRecording else { throw StartupFailure.record }
+                try checkStartup(token)
+                recordingURL = url
+                recorder = audio
+                self.autoFinish = autoFinish
+                audio.onFinish = { [weak self, weak audio] success in
+                    guard let self, let audio, self.generation == token, self.recorder === audio else { return }
+                    self.recorderFinished(successfully: success)
+                }
+                audio.onEncodingError = { [weak self, weak audio] in
+                    guard let self, let audio, self.generation == token, self.recorder === audio else { return }
+                    self.recordingFailed()
+                }
+                try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+                isRecording = true
+                elapsed = 0
+                level = 0
+                limitNotified = false
+                let timer = Timer(timeInterval: 0.05, repeats: true) { [weak self] _ in
+                    MainActor.assumeIsolated { self?.updateMeter() }
+                }
+                meterTimer = timer
+                RunLoop.main.add(timer, forMode: .common)
+                // A recovered attempt must not retain an obsolete failure.
+                startupDiagnostic = ["stage": "completed", "attempt": attempt]
+                return
+            } catch {
+                candidate?.onFinish = nil
+                candidate?.onEncodingError = nil
+                candidate?.stop()
+                candidate = nil
+                try? FileManager.default.removeItem(at: url)
+                // A cancelled older attempt must not overwrite a newer one's
+                // recorder or diagnostic metadata.
+                guard generation == token else { throw VoiceCaptureError.cancelled }
+                if error is CancellationError || Task.isCancelled {
+                    startupDiagnostic = ["stage": "cancelled", "attempt": attempt]
+                    throw CancellationError()
+                }
+                let storage = Self.storageError(in: error)
+                let underlying = storage ?? (error as? StartupFailure)?.diagnosticError ?? (error as NSError)
+                startupDiagnostic = ["stage": stage, "attempt": attempt,
+                                     "errorDomain": Self.diagnosticDomain(underlying.domain),
+                                     "errorCode": underlying.code]
+                if storage != nil {
+                    self.error = VoiceCaptureError.storageUnavailable.localizedDescription
+                    throw VoiceCaptureError.storageUnavailable
+                }
+                // Only a recorder's false prepare/start result can be a
+                // transient device transition. Construction errors keep their
+                // original code and are not blindly retried.
+                if error is StartupFailure, attempt == 1 {
+                    do { try await Task.sleep(nanoseconds: 150_000_000) }
+                    catch {
+                        if generation == token { startupDiagnostic = ["stage": "cancelled", "attempt": attempt] }
+                        throw error
+                    }
+                    try checkStartup(token)
+                    continue
+                }
+                self.error = VoiceCaptureError.unavailable.localizedDescription
                 throw VoiceCaptureError.unavailable
             }
-            recordingURL = url
-            recorder = audio
-            self.autoFinish = autoFinish
-            audio.onFinish = { [weak self, weak audio] success in
-                guard let self, let audio, self.generation == token, self.recorder === audio else { return }
-                self.recorderFinished(successfully: success)
-            }
-            audio.onEncodingError = { [weak self, weak audio] in
-                guard let self, let audio, self.generation == token, self.recorder === audio else { return }
-                self.recordingFailed()
-            }
-            try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
-            isRecording = true
-            elapsed = 0
-            level = 0
-            limitNotified = false
-            let timer = Timer(timeInterval: 0.05, repeats: true) { [weak self] _ in
-                MainActor.assumeIsolated { self?.updateMeter() }
-            }
-            meterTimer = timer
-            RunLoop.main.add(timer, forMode: .common)
-        } catch {
-            try? FileManager.default.removeItem(at: url)
-            self.error = VoiceCaptureError.unavailable.localizedDescription
-            throw VoiceCaptureError.unavailable
         }
+    }
+
+    private func checkStartup(_ token: UUID) throws {
+        try Task.checkCancellation()
+        guard generation == token else { throw VoiceCaptureError.cancelled }
+    }
+
+    private enum StartupFailure: Error, Equatable {
+        case prepare, record
+        var diagnosticError: NSError {
+            NSError(domain: "Doppiko.VoiceCapture", code: self == .prepare ? 1 : 2)
+        }
+    }
+
+    private static func diagnosticDomain(_ domain: String) -> String {
+        let known: Set<String> = [NSCocoaErrorDomain, NSPOSIXErrorDomain, NSOSStatusErrorDomain,
+                                  AVFoundationErrorDomain, "com.apple.coreaudio.avfaudio",
+                                  "com.apple.coreaudio", "Doppiko.VoiceCapture"]
+        return known.contains(domain) ? domain : "other"
+    }
+
+    private static func storageError(in error: Error) -> NSError? {
+        var pending = [error as NSError]
+        var seen = Set<ObjectIdentifier>()
+        while let current = pending.popLast(), seen.count < 16 {
+            guard seen.insert(ObjectIdentifier(current)).inserted else { continue }
+            if current.domain == NSPOSIXErrorDomain && current.code == 28
+                || current.domain == NSCocoaErrorDomain && current.code == CocoaError.Code.fileWriteOutOfSpace.rawValue {
+                return current
+            }
+            if let nested = current.userInfo[NSUnderlyingErrorKey] as? NSError { pending.append(nested) }
+            if let multiple = current.userInfo["NSMultipleUnderlyingErrors"] as? [NSError] {
+                pending.append(contentsOf: multiple.prefix(16))
+            }
+        }
+        return nil
     }
 
     func stop() throws -> VoiceRecording {
