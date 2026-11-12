@@ -1,0 +1,29 @@
+# Generated builds, local diagnostics and private desktop captures.
+/.build/
+/dist/
+/qa/
+/reference/
+/design-qa.md
+
+# Remotion dependencies, browser downloads, caches and rendered exports.
+/film/node_modules/
+/film/.cache/
+/film/.audio-tools/
+/film/out/
+
+# Local configuration and credentials. Commit examples only.
+.env
+.env.*
+!.env.example
+*.pem
+*.p12
+*.p8
+*.key
+
+# macOS and editor state.
+.DS_Store
+.swiftpm/
+xcuserdata/
+*.xcuserstate
+.idea/
+.vscode/
