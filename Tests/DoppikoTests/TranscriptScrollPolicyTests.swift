@@ -1,8 +1,22 @@
 import CoreGraphics
+import Foundation
 import XCTest
 @testable import Doppiko
 
 final class TranscriptScrollPolicyTests: XCTestCase {
+    @MainActor func testDelayedContentEventsCannotOverrideNewerHistoryReadingIntent() {
+        let state = TranscriptScrollState()
+        state.resumeFollowing(source: "companion_reveal")
+        state.userScrolled(remainingDistance: 1_300)
+        let revision = state.intentRevision
+        for source in ["message", "streaming", "task_status", "transcript", "consent"] {
+            state.contentChanged(source: source)
+        }
+        XCTAssertFalse(state.followsLatest)
+        XCTAssertEqual(state.intentRevision, revision)
+        XCTAssertEqual(state.lastRequestSource, "companion_reveal")
+    }
+
     @MainActor func testManualHistoryReadingInvalidatesPendingRevealUntilExplicitResume() {
         let state = TranscriptScrollState()
         state.resumeFollowing()

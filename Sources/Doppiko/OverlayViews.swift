@@ -33,7 +33,28 @@ struct ChatTranscript: View {
     @ObservedObject var model: AppModel
     var showCooldown = true
     var openSettings: () -> Void
-    @StateObject private var scrollState = TranscriptScrollState()
+
+    var body: some View {
+        let session = TranscriptSessionIdentity(conversationID: model.currentConversationID,
+            firstUserMessageID: model.messages.first(where: { $0.role == .user })?.id)
+        ChatTranscriptContent(model: model, showCooldown: showCooldown, session: session, openSettings: openSettings)
+            .id(session)
+    }
+}
+
+@MainActor
+private struct ChatTranscriptContent: View {
+    @ObservedObject var model: AppModel
+    var showCooldown = true
+    var openSettings: () -> Void
+    @StateObject private var scrollState: TranscriptScrollState
+
+    init(model: AppModel, showCooldown: Bool, session: TranscriptSessionIdentity, openSettings: @escaping () -> Void) {
+        self.model = model
+        self.showCooldown = showCooldown
+        self.openSettings = openSettings
+        _scrollState = StateObject(wrappedValue: TranscriptScrollState(session: session))
+    }
     private var visibleMessages: [ChatMessage] {
         Array(model.messages.drop(while: { $0.role != .user }))
     }
@@ -51,74 +72,46 @@ struct ChatTranscript: View {
             if visibleMessages.isEmpty {
                 emptyState
             } else {
-                ScrollViewReader { proxy in
-                    ScrollView {
-                        LazyVStack(alignment: .leading, spacing: 28) {
-                            ForEach(visibleMessages) { message in
-                                MessageBubble(message: message)
-                                    .transition(message.role == .assistant ? .identity : .opacity.combined(with: .offset(y: 7)))
-                            }
-                            if !model.streamingReply.isEmpty {
-                                StreamingAssistantRow(text: model.streamingReply)
-                                    .id("streaming-assistant")
-                            }
-                            if showsTaskStatus { LiveTaskStatus(model: model, showCooldown: showCooldown) }
-                            Color.clear.frame(height: 1).padding(.bottom, 16).id("bottom")
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 28) {
+                        ForEach(visibleMessages) { message in
+                            MessageBubble(message: message)
+                                .transition(message.role == .assistant ? .identity : .opacity.combined(with: .offset(y: 7)))
                         }
-                        .padding(.horizontal, 27).padding(.top, 24)
-                        .frame(maxWidth: 730).frame(maxWidth: .infinity)
-                        .background(TranscriptScrollInteraction(state: scrollState)
-                            .frame(width: 0, height: 0).allowsHitTesting(false).accessibilityHidden(true))
-                    }
-                    .scrollIndicators(.hidden)
-                    .task(id: [model.currentConversationID, visibleMessages.first?.id]) {
-                        // Handles the first layout and a different chat with
-                        // exactly the same number of messages.
-                        scrollState.resumeFollowing()
-                        scrollToBottom(proxy, animated: false)
-                        await Task.yield()
-                        guard !Task.isCancelled, scrollState.followsLatest else { return }
-                        scrollToBottom(proxy, animated: false)
-                    }
-                    .onChange(of: model.isConversationVisible) { _, visible in
-                        if visible { scrollState.resumeFollowing(); scrollToBottom(proxy, animated: false) }
-                    }
-                    .onChange(of: model.messages.last?.id) { _, _ in
-                        // Sending a new command opts back into its reply;
-                        // incoming text respects a reader who scrolled away.
-                        if model.messages.last?.role == .user { scrollState.resumeFollowing() }
-                        if scrollState.followsLatest { scrollToBottom(proxy) }
-                    }
-                    .onChange(of: model.taskDetail) { _, _ in if scrollState.followsLatest { scrollToBottom(proxy, animated: false) } }
-                    .onChange(of: model.transcriptPreview) { _, _ in if scrollState.followsLatest { scrollToBottom(proxy, animated: false) } }
-                    .onChange(of: model.pendingApproval) { _, _ in if scrollState.followsLatest { scrollToBottom(proxy, animated: false) } }
-                    .onChange(of: model.streamingReply) { _, reply in
-                        if !reply.isEmpty && scrollState.followsLatest {
-                            // Deltas update an existing row, without starting
-                            // another scrolling/fading animation per token.
-                            var transaction = Transaction(); transaction.animation = nil
-                            withTransaction(transaction) { proxy.scrollTo("bottom", anchor: .bottom) }
+                        if !model.streamingReply.isEmpty {
+                            StreamingAssistantRow(text: model.streamingReply)
+                                .id("streaming-assistant")
                         }
+                        if showsTaskStatus { LiveTaskStatus(model: model, showCooldown: showCooldown) }
+                        Color.clear.frame(height: 1).padding(.bottom, 16).id("bottom")
                     }
-                    .overlay(alignment: .bottom) {
-                        if !scrollState.followsLatest {
-                            Button {
-                                scrollState.resumeFollowing()
-                                scrollToBottom(proxy)
-                            } label: {
-                                Label(model.ui("Latest", "К последнему"), systemImage: "arrow.down")
-                                    .font(DoppikoTheme.font(11, weight: .medium))
-                                    .padding(.horizontal, 13).padding(.vertical, 8)
-                                    .foregroundStyle(DoppikoTheme.ink)
-                                    .background(Color(white: 0.16), in: Capsule())
-                            }
-                            .buttonStyle(.plain).padding(.bottom, 8)
+                    .padding(.horizontal, 27).padding(.top, 24)
+                    .frame(maxWidth: 730).frame(maxWidth: .infinity)
+                    .background(TranscriptScrollInteraction(state: scrollState)
+                        .frame(width: 0, height: 0).allowsHitTesting(false).accessibilityHidden(true))
+                }
+                .scrollIndicators(.hidden)
+                .onChange(of: model.messages.last?.id) { _, _ in scrollState.contentChanged(source: "message") }
+                .onChange(of: model.taskDetail) { _, _ in scrollState.contentChanged(source: "task_status") }
+                .onChange(of: model.transcriptPreview) { _, _ in scrollState.contentChanged(source: "transcript") }
+                .onChange(of: model.pendingApproval) { _, _ in scrollState.contentChanged(source: "consent") }
+                .onChange(of: model.streamingReply) { _, _ in scrollState.contentChanged(source: "streaming") }
+                .overlay(alignment: .bottom) {
+                    if !scrollState.followsLatest {
+                        Button {
+                            scrollState.resumeFollowing(source: "latest_button")
+                        } label: {
+                            Label(model.ui("Latest", "К последнему"), systemImage: "arrow.down")
+                                .font(DoppikoTheme.font(11, weight: .medium))
+                                .padding(.horizontal, 13).padding(.vertical, 8)
+                                .foregroundStyle(DoppikoTheme.ink)
+                                .background(Color(white: 0.16), in: Capsule())
                         }
+                        .buttonStyle(.plain).padding(.bottom, 8)
                     }
                 }
             }
         }
-        .animation(model.reducedMotion ? nil : .easeOut(duration: 0.24 * model.motionDurationScale), value: visibleMessages.count)
     }
 
     private var emptyState: some View {
@@ -148,12 +141,6 @@ struct ChatTranscript: View {
             } else if showCooldown { APICooldownBanner(model: model) }
         }
         .padding(.horizontal, 26).frame(maxWidth: .infinity, maxHeight: .infinity)
-    }
-
-    private func scrollToBottom(_ proxy: ScrollViewProxy, animated: Bool = true) {
-        withAnimation(!animated || model.reducedMotion ? nil : .easeOut(duration: 0.18 * model.motionDurationScale)) {
-            proxy.scrollTo("bottom", anchor: .bottom)
-        }
     }
 }
 

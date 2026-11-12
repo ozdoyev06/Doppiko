@@ -742,6 +742,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             if visible { self.presentConversation() }
             else { self.dismissConversation() }
         }.store(in: &subscriptions)
+        model.$messages.map { $0.last }.removeDuplicates { $0?.id == $1?.id }.dropFirst().sink { [weak self] message in
+            guard let self, message?.role == .user else { return }
+            // Establish follow intent at the actual message event, before
+            // rendering it. A later SwiftUI onChange must never override a
+            // newer manual scroll while processing an older user message.
+            self.resumeTranscriptFollowing(in: self.mainWindow, source: "user_message")
+            self.resumeTranscriptFollowing(in: self.conversationPanel, source: "user_message")
+        }.store(in: &subscriptions)
         model.$activationChord.removeDuplicates().dropFirst().sink { [weak self] _ in
             guard let self else { return }
             self.chordChangeRequiresRelease = true
@@ -812,6 +820,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         hiddenHoverReentry.reset(); lastHiddenHoverPoint = nil
         visualResultKeepsWindowsHidden = false
         mainVisibilityIntent &+= 1
+        resumeTranscriptFollowing(in: mainWindow, source: "main_reveal")
         hideConversation()
         constrain(mainWindow)
         if mainWindow.isMiniaturized { mainWindow.deminiaturize(nil) }
@@ -839,6 +848,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         guard screenCaptureDepth == 0 else { return }
         guard !model.showingOnboarding else { showMain(); return }
         guard !suppressVoicePreviewCompanion else { return }
+        resumeTranscriptFollowing(in: conversationPanel, source: "companion_reveal")
         hiddenHoverReentry.reset(); lastHiddenHoverPoint = nil
         visualResultKeepsWindowsHidden = false
         renderCompanion(expanded: true)
@@ -1359,11 +1369,29 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     private func transcriptProbe(in root: NSView?) -> TranscriptScrollInteractionView? {
         guard let root else { return nil }
-        if let probe = root as? TranscriptScrollInteractionView { return probe }
+        if let probe = root as? TranscriptScrollInteractionView, probe.isAttachedToViewport,
+           let scroll = probe.enclosingScrollView, !scroll.isHiddenOrHasHiddenAncestor {
+            let session = TranscriptSessionIdentity(conversationID: model.currentConversationID,
+                firstUserMessageID: model.messages.first(where: { $0.role == .user })?.id)
+            if probe.scrollState?.session == session { return probe }
+        }
         for child in root.subviews {
             if let probe = transcriptProbe(in: child) { return probe }
         }
         return nil
+    }
+
+    private func resumeTranscriptFollowing(in window: NSWindow?, source: String) {
+        guard let root = window?.contentView else { return }
+        var seen = Set<ObjectIdentifier>()
+        func visit(_ view: NSView) {
+            if let probe = view as? TranscriptScrollInteractionView, probe.isAttachedToViewport,
+               let state = probe.scrollState, seen.insert(ObjectIdentifier(state)).inserted {
+                state.resumeFollowing(source: source)
+            }
+            for child in view.subviews { visit(child) }
+        }
+        visit(root)
     }
 
     private func waitForTranscriptBottom(in window: NSWindow) async throws -> TranscriptScrollInteractionView {
@@ -1415,16 +1443,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         try await Task.sleep(for: .milliseconds(80))
         let before = scroll.documentVisibleRect.minY
         let documentHeightBefore = document.bounds.height
+        let documentOriginBefore = document.bounds.minY
         guard probe.lastReportedFollowsLatest == false, probe.scrollState?.followsLatest == false else {
             throw snapshotFailure("History reading did not disable following: reported=\(String(describing: probe.lastReportedFollowsLatest)), actual=\(String(describing: probe.scrollState?.followsLatest))")
         }
         guard abs(before - historyY) <= 3 else {
-            throw snapshotFailure("Opting out of following moved the reader: requested=\(historyY), actual=\(before), documentHeight=\(documentHeightBefore)")
+            throw snapshotFailure("Opting out of following moved the reader: requested=\(historyY), actual=\(before), documentHeight=\(documentHeightBefore), documentOrigin=\(documentOriginBefore), \(transcriptScrollDiagnostic(probe))")
         }
         model.setSnapshotStreamingReply(String(repeating: "A new response arrives while the earlier conversation is being read. ", count: 15))
         try await Task.sleep(for: .milliseconds(180))
         guard abs(scroll.documentVisibleRect.minY - before) <= 3 else {
-            throw snapshotFailure("Streaming pulled a reader away from the earlier conversation: before=\(before), after=\(scroll.documentVisibleRect.minY), documentBefore=\(documentHeightBefore), documentAfter=\(document.bounds.height), follows=\(String(describing: probe.scrollState?.followsLatest))")
+            throw snapshotFailure("Streaming pulled a reader away from the earlier conversation: before=\(before), after=\(scroll.documentVisibleRect.minY), documentBefore=\(documentHeightBefore), documentAfter=\(document.bounds.height), originBefore=\(documentOriginBefore), originAfter=\(document.bounds.minY), \(transcriptScrollDiagnostic(probe))")
         }
         try capture(conversationPanel, name: "32-chat-reading-history", to: directory)
         model.setSnapshotStreamingReply("")
@@ -1434,6 +1463,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         hideConversation()
         model.newConversation()
         hideConversation()
+    }
+
+    private func transcriptScrollDiagnostic(_ probe: TranscriptScrollInteractionView) -> String {
+        guard let state = probe.scrollState else { return "scrollState=missing" }
+        return "following=\(state.followsLatest), intentRevision=\(state.intentRevision), requestSource=\(state.lastRequestSource), appliedSource=\(state.lastAppliedSource), appliedRevision=\(String(describing: state.lastAppliedRevision))"
     }
 
     private func waitForSnapshotReveal(atLeast progress: CGFloat) async throws {
