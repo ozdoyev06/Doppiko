@@ -7,7 +7,7 @@ import UniformTypeIdentifiers
 @MainActor
 final class AddonManager: ObservableObject {
     static let shared = AddonManager()
-    static let releasePage = URL(string:"https://github.com/ozdoyev06/Doppiko/releases/tag/komek-v0.3.0")!
+    static let releasePage = URL(string:"https://github.com/ozdoyev06/Doppiko/releases/tag/komek-v0.3.1")!
     @Published private(set) var installedURL: URL?
     @Published private(set) var version = ""
     @Published private(set) var isRunning = false
