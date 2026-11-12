@@ -19,24 +19,30 @@
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>
-    <string>0.8.1</string>
+	<string>0.9.1</string>
 	<key>CFBundleVersion</key>
-    <string>34</string>
-	<key>LSMinimumSystemVersion</key>
-	<string>14.0</string>
+	<string>40</string>
 	<key>LSApplicationCategoryType</key>
 	<string>public.app-category.productivity</string>
+	<key>LSMinimumSystemVersion</key>
+	<string>14.0</string>
+	<key>NSDesktopFolderUsageDescription</key>
+	<string>Doppiko lists and organizes Desktop items when you request a file task. Moves preserve your files and do not send them to Trash.</string>
+	<key>NSDocumentsFolderUsageDescription</key>
+	<string>Doppiko accesses Documents only for requested file operations, such as moving items into a folder or restoring a previous move.</string>
+	<key>NSDownloadsFolderUsageDescription</key>
+	<string>Doppiko accesses Downloads only for requested file operations, such as organizing files into a folder.</string>
 	<key>NSHighResolutionCapable</key>
-	<true/>
-	<key>NSMicrophoneUsageDescription</key>
-	<string>Doppiko records your voice during a command. Optional voice activation listens locally for Doppiko; only a requested command is sent to OpenAI for transcription.</string>
-	<key>NSSpeechRecognitionUsageDescription</key>
-	<string>Optional on-device recognition of the Doppiko wake phrase. Wake recognition stays on this Mac.</string>
-	<key>NSPrincipalClass</key>
-	<string>NSApplication</string>
-	<key>NSSupportsAutomaticGraphicsSwitching</key>
 	<true/>
 	<key>NSHumanReadableCopyright</key>
 	<string>Doppiko</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>Doppiko records your voice during a command. Optional voice activation listens locally for Doppiko; only a requested command is sent to OpenAI for transcription.</string>
+	<key>NSPrincipalClass</key>
+	<string>NSApplication</string>
+	<key>NSSpeechRecognitionUsageDescription</key>
+	<string>Optional on-device recognition of the Doppiko wake phrase. Wake recognition stays on this Mac.</string>
+	<key>NSSupportsAutomaticGraphicsSwitching</key>
+	<true/>
 </dict>
 </plist>
