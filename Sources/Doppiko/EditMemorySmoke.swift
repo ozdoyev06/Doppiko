@@ -14,7 +14,7 @@ enum EditMemorySmoke {
     private enum Failure: Error { case focus, observation, journal }
 
     static func run() async -> Int32 {
-        var checks = ["accessibility": AXIsProcessTrusted(), "fixtureStarted": false,
+        var checks = ["accessibility": AXIsProcessTrusted(), "postEventsAllowed": CGPreflightPostEventAccess(), "fixtureStarted": false,
                       "focusedTextArea": false, "originalObserved": false, "selectionNotJournaled": false,
                       "deletionObserved": false, "replacementObserved": false, "singleCheckpoint": false,
                       "verifiedAfter": false, "serializedExactly": false, "restoredExactly": false,
@@ -98,6 +98,8 @@ enum EditMemorySmoke {
             desktop.beginTask()
             try await step(["action": "key", "keys": ["CMD", "A"]])
             checks["selectionNotJournaled"] = memory.edits.isEmpty
+            checks["selectAllApplied"] = observation()?.selectedText?.utf8.elementsEqual(original.utf8) == true
+            guard checks["selectAllApplied"] == true else { throw Failure.observation }
             try await step(["action": "key", "keys": ["BACKSPACE"]])
             checks["deletionObserved"] = observation()?.value == ""
             try await step(["action": "type", "text": replacement])
@@ -127,6 +129,16 @@ enum EditMemorySmoke {
 
     static func runFixture(marker: String) {
         NSApp.setActivationPolicy(.regular)
+        // Cocoa resolves Command+A through the standard Edit menu. A raw
+        // NSApplication fixture has no nib/storyboard to supply this menu.
+        let menu = NSMenu()
+        let appItem = NSMenuItem(); menu.addItem(appItem)
+        let appMenu = NSMenu(title: "Doppiko"); appItem.submenu = appMenu
+        appMenu.addItem(withTitle: "Quit", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        let editItem = NSMenuItem(); menu.addItem(editItem)
+        let editMenu = NSMenu(title: "Edit"); editItem.submenu = editMenu
+        editMenu.addItem(withTitle: "Select All", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
+        NSApp.mainMenu = menu
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 580, height: 280),
                               styleMask: [.titled, .closable], backing: .buffered, defer: false)
         window.title = "Doppiko Memory Fixture " + marker
