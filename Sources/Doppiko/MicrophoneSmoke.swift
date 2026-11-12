@@ -16,6 +16,17 @@ enum MicrophoneSmoke {
         report.merge(inputStatus()) { _, new in new }
         var takes: [[String: Any]] = []
         if DesktopPermissions.microphoneGranted && !DesktopPermissions.screenLocked {
+            // Exercise the output-to-input transition used by a new voice
+            // command. No PCM is scheduled and no audible sound is played.
+            let output = StreamedSpeechPlayer()
+            do {
+                try output.begin()
+                report["silentOutputWarmupPassed"] = output.isReadyToPlay
+            } catch {
+                report["silentOutputWarmupPassed"] = false
+                report["outputErrorCode"] = (error as NSError).code
+            }
+            output.stop()
             for index in 1...3 {
                 do {
                     try await capture.start(autoFinish: false)

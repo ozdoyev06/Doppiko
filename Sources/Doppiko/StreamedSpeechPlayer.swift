@@ -1,42 +1,80 @@
-import Foundation
+import AppKit
 import AVFoundation
+import Foundation
 
 /// Output-only player for OpenAI's mono, 24 kHz, signed little-endian PCM16.
-/// It never installs an input tap or accesses the microphone.
+/// It never creates an input node, installs an input tap, or opens a microphone.
 @MainActor
 final class StreamedSpeechPlayer {
-    private let engine = AVAudioEngine()
-    private let node = AVAudioPlayerNode()
-    private var graphConnected = false
-    private var generation = UUID()
+    private var engine: AVAudioEngine?
+    private var node: AVAudioPlayerNode?
+    private var sourceFormat: AVAudioFormat?
+    private var configurationObserver: NSObjectProtocol?
+    private var sleepObserver: NSObjectProtocol?
+    private var state = SpeechOutputState()
     private var pendingBuffers = 0
     private var prebufferedFrames: AVAudioFrameCount = 0
     private var playbackStarted = false
     private var danglingByte: UInt8?
-    private let prebufferFrames: AVAudioFrameCount = 1_920 // 80 ms; short replies start with the first small chunk.
-    private(set) var isStarted = false
-    var isReadyToPlay: Bool { isStarted && engine.isRunning }
+    private let prebufferFrames: AVAudioFrameCount = 1_920 // 80 ms.
+    var isStarted: Bool { state.isStarted }
+    var isReadyToPlay: Bool {
+        guard state.isStarted, let engine, engine.isRunning else { return false }
+        return SpeechOutputFormat(engine.outputNode.inputFormat(forBus: 0)).isUsable
+    }
     var onPlaybackStarted: (() -> Void)?
-    /// Preserved after finish/stop so callers cannot replay already streamed
-    /// speech through a second player. Reset only when beginning a new stream.
-    private(set) var receivedAudio = false
+    /// Survives interruption/stop so callers cannot replay a paid response
+    /// after some of its PCM has already been scheduled. Only begin resets it.
+    var receivedAudio: Bool { state.receivedAudio }
+
+    init() {
+        sleepObserver = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.willSleepNotification, object: nil, queue: nil
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                self.invalidateOutput(for: self.state.generation)
+            }
+        }
+    }
+
+    deinit {
+        if let configurationObserver { NotificationCenter.default.removeObserver(configurationObserver) }
+        if let sleepObserver { NSWorkspace.shared.notificationCenter.removeObserver(sleepObserver) }
+    }
 
     func begin() throws {
         stop()
-        receivedAudio = false
+        let token = state.beginAttempt()
         guard let format = AVAudioFormat(commonFormat: .pcmFormatFloat32,
                                          sampleRate: 24_000, channels: 1, interleaved: false) else {
             throw StreamedSpeechError.format
         }
-        if !graphConnected {
-            engine.attach(node)
-            engine.connect(node, to: engine.mainMixerNode, format: format)
-            graphConnected = true
-        }
-        engine.prepare()
+        // A fresh graph prevents stale AudioUnit formats surviving a device
+        // change or sleep. Keep the mixer-to-output format automatic so it
+        // follows the selected hardware format rather than fixing it to24kHz.
+        let output = AVAudioEngine()
+        let player = AVAudioPlayerNode()
+        engine = output
+        node = player
+        sourceFormat = format
         do {
-            try engine.start()
-            isStarted = true
+            try requireOutputFormat(output)
+            output.attach(player)
+            output.connect(player, to: output.mainMixerNode, format: format)
+            try requireOutputFormat(output)
+            output.prepare()
+            try requireOutputFormat(output)
+            try output.start()
+            guard state.activate(token, format: SpeechOutputFormat(output.outputNode.inputFormat(forBus: 0)),
+                                 engineRunning: output.isRunning) else { throw StreamedSpeechError.format }
+            configurationObserver = NotificationCenter.default.addObserver(
+                forName: .AVAudioEngineConfigurationChange, object: output, queue: nil
+            ) { [weak self] _ in
+                // Apple's notification runs on an internal dispatch queue.
+                // Returning before main-actor teardown avoids a graph deadlock.
+                Task { @MainActor [weak self] in self?.invalidateOutput(for: token) }
+            }
         } catch {
             stop()
             throw error
@@ -44,9 +82,12 @@ final class StreamedSpeechPlayer {
     }
 
     func appendPCM(_ data: Data) {
-        guard isStarted, !data.isEmpty,
-              let format = AVAudioFormat(commonFormat: .pcmFormatFloat32,
-                                         sampleRate: 24_000, channels: 1, interleaved: false) else { return }
+        guard state.isStarted, !data.isEmpty else { return }
+        guard let engine, let node, let format = sourceFormat, engine.isRunning,
+              SpeechOutputFormat(engine.outputNode.inputFormat(forBus: 0)).isUsable else {
+            invalidateOutput(for: state.generation)
+            return
+        }
         var bytes = Data()
         if let byte = danglingByte { bytes.append(byte); danglingByte = nil }
         bytes.append(data)
@@ -63,15 +104,15 @@ final class StreamedSpeechPlayer {
             }
         }
         buffer.frameLength = AVAudioFrameCount(count)
-        let token = generation
+        let token = state.generation
+        guard state.acceptBuffer(for: token) else { return }
         pendingBuffers += 1
-        receivedAudio = true
-        prebufferedFrames += buffer.frameLength
+        if !playbackStarted {
+            prebufferedFrames = min(prebufferFrames, prebufferedFrames + min(buffer.frameLength, prebufferFrames))
+        }
         node.scheduleBuffer(buffer, completionCallbackType: .dataPlayedBack) { [weak self] _ in
-            // AVAudioPlayerNode invokes completions off the main actor. Never
-            // stop/reset the engine on its realtime callback thread.
             Task { @MainActor [weak self] in
-                guard let self, self.generation == token else { return }
+                guard let self, self.state.acceptsCallback(for: token) else { return }
                 self.pendingBuffers = max(0, self.pendingBuffers - 1)
             }
         }
@@ -82,13 +123,15 @@ final class StreamedSpeechPlayer {
         }
     }
 
-    /// Call after the provider's response.done. Completion counts actual played
-    /// buffers; AVAudioPlayerNode.isPlaying stays true after its queue drains.
+    /// Completion counts buffers actually played, not AVAudioPlayerNode's
+    /// persistent isPlaying flag. A route failure never replays streamed PCM.
     func finish() async throws {
-        let token = generation
-        guard isStarted, receivedAudio else { throw StreamedSpeechError.empty }
+        let token = state.generation
+        guard state.isStarted, state.receivedAudio, let node else {
+            throw state.wasInterrupted ? StreamedSpeechError.outputStopped : StreamedSpeechError.empty
+        }
         if !playbackStarted {
-            node.play() // A short clip may never reach the initial prebuffer.
+            node.play()
             playbackStarted = true
             onPlaybackStarted?()
         }
@@ -96,32 +139,118 @@ final class StreamedSpeechPlayer {
         do {
             while pendingBuffers > 0 {
                 try Task.checkCancellation()
-                guard generation == token, isStarted else { throw CancellationError() }
-                guard engine.isRunning else { throw StreamedSpeechError.outputStopped }
+                if state.generation == token && state.wasInterrupted { throw StreamedSpeechError.outputStopped }
+                guard state.acceptsCallback(for: token) else { throw CancellationError() }
+                guard engine?.isRunning == true else {
+                    invalidateOutput(for: token)
+                    throw StreamedSpeechError.outputStopped
+                }
                 guard Date() < deadline else { throw StreamedSpeechError.timeout }
                 try await Task.sleep(nanoseconds: 20_000_000)
             }
             try Task.checkCancellation()
-            guard generation == token else { throw CancellationError() }
+            if state.generation == token && state.wasInterrupted { throw StreamedSpeechError.outputStopped }
+            guard state.acceptsCallback(for: token) else { throw CancellationError() }
             stop()
         } catch {
-            // A cancelled older stream must not stop a newer one.
-            if generation == token { stop() }
+            // A cancelled older stream must never stop a newer one.
+            if state.generation == token { stop() }
             throw error
         }
     }
 
     func stop() {
-        generation = UUID()
-        if graphConnected { node.stop() }
-        engine.stop()
-        if graphConnected { node.reset() }
+        state.stop()
+        disposeGraph()
+        clearQueue()
+    }
+
+    private func requireOutputFormat(_ output: AVAudioEngine) throws {
+        guard SpeechOutputFormat(output.outputNode.inputFormat(forBus: 0)).isUsable else {
+            throw StreamedSpeechError.format
+        }
+    }
+
+    private func invalidateOutput(for token: UUID) {
+        guard state.invalidate(for: token) else { return }
+        disposeGraph()
+        clearQueue()
+    }
+
+    private func disposeGraph() {
+        if let configurationObserver {
+            NotificationCenter.default.removeObserver(configurationObserver)
+            self.configurationObserver = nil
+        }
+        let oldEngine = engine
+        let oldNode = node
+        engine = nil
+        node = nil
+        sourceFormat = nil
+        if let oldEngine, let oldNode, oldEngine.attachedNodes.contains(oldNode) {
+            oldNode.stop()
+            oldEngine.stop()
+            oldNode.reset()
+            oldEngine.detach(oldNode)
+        } else {
+            oldEngine?.stop()
+        }
+    }
+
+    private func clearQueue() {
         pendingBuffers = 0
         prebufferedFrames = 0
         playbackStarted = false
         danglingByte = nil
-        isStarted = false
         onPlaybackStarted = nil
+    }
+}
+
+/// The exact hardware format guard used before graph preparation/start.
+struct SpeechOutputFormat: Equatable {
+    let sampleRate: Double
+    let channels: UInt32
+    init(sampleRate: Double, channels: UInt32) { self.sampleRate = sampleRate; self.channels = channels }
+    init(_ format: AVAudioFormat) { self.init(sampleRate: format.sampleRate, channels: format.channelCount) }
+    var isUsable: Bool { sampleRate.isFinite && sampleRate > 0 && channels > 0 }
+}
+
+/// Stream-lifetime policy, independent of audio hardware. Generation checks
+/// reject late device notifications and buffer completions after a new begin.
+struct SpeechOutputState {
+    private(set) var generation = UUID()
+    private(set) var isStarted = false
+    private(set) var receivedAudio = false
+    private(set) var wasInterrupted = false
+
+    mutating func beginAttempt() -> UUID {
+        generation = UUID()
+        isStarted = false
+        receivedAudio = false
+        wasInterrupted = false
+        return generation
+    }
+    mutating func activate(_ token: UUID, format: SpeechOutputFormat, engineRunning: Bool) -> Bool {
+        guard generation == token, !wasInterrupted, format.isUsable, engineRunning else { return false }
+        isStarted = true
+        return true
+    }
+    mutating func acceptBuffer(for token: UUID) -> Bool {
+        guard acceptsCallback(for: token) else { return false }
+        receivedAudio = true
+        return true
+    }
+    func acceptsCallback(for token: UUID) -> Bool { generation == token && isStarted }
+    mutating func invalidate(for token: UUID) -> Bool {
+        guard acceptsCallback(for: token) else { return false }
+        isStarted = false
+        wasInterrupted = true
+        return true
+    }
+    mutating func stop() {
+        generation = UUID()
+        isStarted = false
+        wasInterrupted = false
     }
 }
 
@@ -129,10 +258,10 @@ private enum StreamedSpeechError: LocalizedError {
     case format, empty, timeout, outputStopped
     var errorDescription: String? {
         switch self {
-        case .format: return "Не удалось подготовить звук."
-        case .empty: return "OpenAI не вернул звук."
-        case .timeout: return "Воспроизведение заняло слишком долго и остановлено."
-        case .outputStopped: return "Звуковое устройство отключилось."
+        case .format: return "The audio output isn't ready."
+        case .empty: return "OpenAI returned no audio."
+        case .timeout: return "Audio playback timed out."
+        case .outputStopped: return "The audio output changed or disconnected."
         }
     }
 }
