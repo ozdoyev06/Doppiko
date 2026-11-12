@@ -9,46 +9,113 @@ struct VoiceRecording {
 }
 
 enum VoiceCaptureError: LocalizedError {
-    case denied, unavailable, tooShort, cancelled
+    case denied, unavailable, tooShort, cancelled, interrupted
     var errorDescription: String? {
         switch self {
         case .denied: return "Разрешите Doppiko доступ к микрофону в настройках macOS."
         case .unavailable: return "Не удалось включить микрофон. Проверьте выбранное устройство ввода."
         case .tooShort: return "Запись слишком короткая. Удерживайте Control + Option, пока говорите."
         case .cancelled: return "Запись отменена."
+        case .interrupted: return "Запись прервалась до отправки. Команда не отправлена; проверьте микрофон и повторите запись."
         }
     }
 }
 
-/// Records only while requested. Recognition and voice synthesis are performed
-/// by OpenAI elsewhere; no macOS speech-recognition service is used.
+/// Small recorder boundary keeps duration and completion behavior testable
+/// without opening a microphone or substituting the transcription service.
 @MainActor
-final class VoiceCapture: NSObject, ObservableObject, AVAudioRecorderDelegate {
+protocol VoiceRecorderBackend: AnyObject {
+    var currentTime: TimeInterval { get }
+    var isRecording: Bool { get }
+    var onFinish: ((Bool) -> Void)? { get set }
+    var onEncodingError: (() -> Void)? { get set }
+    func prepareToRecord() -> Bool
+    func record() -> Bool
+    func record(forDuration duration: TimeInterval) -> Bool
+    func stop()
+    func updateMeters()
+    func averagePower(forChannel channel: Int) -> Float
+}
+
+@MainActor
+private final class SystemVoiceRecorder: NSObject, VoiceRecorderBackend, AVAudioRecorderDelegate {
+    private let audio: AVAudioRecorder
+    var onFinish: ((Bool) -> Void)?
+    var onEncodingError: (() -> Void)?
+    var currentTime: TimeInterval { audio.currentTime }
+    var isRecording: Bool { audio.isRecording }
+
+    init(url: URL) throws {
+        audio = try AVAudioRecorder(url: url, settings: [
+            AVFormatIDKey: kAudioFormatMPEG4AAC,
+            AVSampleRateKey: 16_000.0,
+            AVNumberOfChannelsKey: 1,
+            AVEncoderBitRateKey: 32_000,
+            AVEncoderAudioQualityKey: AVAudioQuality.medium.rawValue
+        ])
+        super.init()
+        audio.delegate = self
+        audio.isMeteringEnabled = true
+    }
+    func prepareToRecord() -> Bool { audio.prepareToRecord() }
+    func record() -> Bool { audio.record() }
+    func record(forDuration duration: TimeInterval) -> Bool { audio.record(forDuration: duration) }
+    func stop() { audio.stop() }
+    func updateMeters() { audio.updateMeters() }
+    func averagePower(forChannel channel: Int) -> Float { audio.averagePower(forChannel: channel) }
+
+    nonisolated func audioRecorderDidFinishRecording(_ recorder: AVAudioRecorder, successfully flag: Bool) {
+        Task { @MainActor [weak self] in
+            guard let self, self.audio === recorder else { return }
+            self.onFinish?(flag)
+        }
+    }
+    nonisolated func audioRecorderEncodeErrorDidOccur(_ recorder: AVAudioRecorder, error: Error?) {
+        Task { @MainActor [weak self] in
+            guard let self, self.audio === recorder else { return }
+            self.onEncodingError?()
+        }
+    }
+}
+
+/// Records only while requested. Manual recording ends on an explicit stop,
+/// never because the user spoke for thirty seconds or paused. Recognition and
+/// synthesis are performed by OpenAI elsewhere.
+@MainActor
+final class VoiceCapture: NSObject, ObservableObject {
     @Published private(set) var isRecording = false
     @Published private(set) var level: Double = 0
     @Published private(set) var elapsed: TimeInterval = 0
     @Published private(set) var error: String?
     var onLimitReached: (() -> Void)?
     var onFailure: ((String) -> Void)?
-    let maximumDuration: TimeInterval = 30
+    static let timedMaximumDuration: TimeInterval = 30
 
-    private var recorder: AVAudioRecorder?
+    private let makeRecorder: @MainActor (URL) throws -> any VoiceRecorderBackend
+    private let permissionProvider: @MainActor () async -> Bool
+    private var recorder: (any VoiceRecorderBackend)?
     private var recordingURL: URL?
     private var meterTimer: Timer?
     private var generation = UUID()
     private var limitNotified = false
+    private var autoFinish = false
 
-    func start() async throws {
+    init(recorderFactory: (@MainActor (URL) throws -> any VoiceRecorderBackend)? = nil,
+         permissionProvider: (@MainActor () async -> Bool)? = nil) {
+        makeRecorder = recorderFactory ?? { try SystemVoiceRecorder(url: $0) }
+        self.permissionProvider = permissionProvider ?? {
+            let status = AVCaptureDevice.authorizationStatus(for: .audio)
+            if status == .notDetermined { return await AVCaptureDevice.requestAccess(for: .audio) }
+            return status == .authorized
+        }
+        super.init()
+    }
+
+    func start(autoFinish: Bool = false) async throws {
         cancel()
         let token = generation
         error = nil
-        let status = AVCaptureDevice.authorizationStatus(for: .audio)
-        let permitted: Bool
-        if status == .notDetermined {
-            permitted = await AVCaptureDevice.requestAccess(for: .audio)
-        } else {
-            permitted = status == .authorized
-        }
+        let permitted = await permissionProvider()
         try Task.checkCancellation()
         guard generation == token else { throw VoiceCaptureError.cancelled }
         guard permitted else {
@@ -57,28 +124,33 @@ final class VoiceCapture: NSObject, ObservableObject, AVAudioRecorderDelegate {
         }
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("doppiko-voice-\(UUID().uuidString).m4a")
         do {
-            let audio = try AVAudioRecorder(url: url, settings: [
-                AVFormatIDKey: kAudioFormatMPEG4AAC,
-                AVSampleRateKey: 16_000.0,
-                AVNumberOfChannelsKey: 1,
-                AVEncoderBitRateKey: 32_000,
-                AVEncoderAudioQualityKey: AVAudioQuality.medium.rawValue
-            ])
-            audio.delegate = self
-            audio.isMeteringEnabled = true
-            guard audio.prepareToRecord(), audio.record(forDuration: maximumDuration) else {
+            let audio = try makeRecorder(url)
+            guard audio.prepareToRecord() else { throw VoiceCaptureError.unavailable }
+            let started = autoFinish ? audio.record(forDuration: Self.timedMaximumDuration) : audio.record()
+            guard started, audio.isRecording else {
                 throw VoiceCaptureError.unavailable
             }
             recordingURL = url
             recorder = audio
+            self.autoFinish = autoFinish
+            audio.onFinish = { [weak self, weak audio] success in
+                guard let self, let audio, self.generation == token, self.recorder === audio else { return }
+                self.recorderFinished(successfully: success)
+            }
+            audio.onEncodingError = { [weak self, weak audio] in
+                guard let self, let audio, self.generation == token, self.recorder === audio else { return }
+                self.recordingFailed()
+            }
             try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
             isRecording = true
             elapsed = 0
             level = 0
             limitNotified = false
-            meterTimer = Timer.scheduledTimer(withTimeInterval: 0.05, repeats: true) { [weak self] _ in
+            let timer = Timer(timeInterval: 0.05, repeats: true) { [weak self] _ in
                 MainActor.assumeIsolated { self?.updateMeter() }
             }
+            meterTimer = timer
+            RunLoop.main.add(timer, forMode: .common)
         } catch {
             try? FileManager.default.removeItem(at: url)
             self.error = VoiceCaptureError.unavailable.localizedDescription
@@ -91,25 +163,27 @@ final class VoiceCapture: NSObject, ObservableObject, AVAudioRecorderDelegate {
         let duration = max(elapsed, audio.currentTime)
         meterTimer?.invalidate()
         meterTimer = nil
-        audio.stop()
-        audio.delegate = nil
+        generation = UUID()
         recorder = nil
         recordingURL = nil
         isRecording = false
         level = 0
-        generation = UUID()
+        audio.onFinish = nil
+        audio.onEncodingError = nil
+        audio.stop()
         defer { try? FileManager.default.removeItem(at: url) }
         guard duration >= 0.25 else { throw VoiceCaptureError.tooShort }
         let data = try Data(contentsOf: url)
         guard data.count >= 128 else { throw VoiceCaptureError.unavailable }
-        return VoiceRecording(data: data, duration: min(duration, maximumDuration), fileName: "voice.m4a")
+        return VoiceRecording(data: data, duration: duration, fileName: "voice.m4a")
     }
 
     func cancel() {
         generation = UUID()
         meterTimer?.invalidate()
         meterTimer = nil
-        recorder?.delegate = nil
+        recorder?.onFinish = nil
+        recorder?.onEncodingError = nil
         recorder?.stop()
         recorder = nil
         if let url = recordingURL { try? FileManager.default.removeItem(at: url) }
@@ -117,51 +191,39 @@ final class VoiceCapture: NSObject, ObservableObject, AVAudioRecorderDelegate {
         isRecording = false
         level = 0
         elapsed = 0
+        autoFinish = false
     }
 
-    private func updateMeter() {
+    /// The same poll is exercised by tests with a synthetic recorder clock.
+    func updateMeter() {
         guard let audio = recorder else { return }
         audio.updateMeters()
         elapsed = max(elapsed, audio.currentTime)
         let power = Double(audio.averagePower(forChannel: 0))
         let next = power.isFinite ? min(1, max(0, (power + 55) / 55)) : 0
         level = level * 0.65 + next * 0.35
-        if elapsed >= maximumDuration - 0.15 { notifyLimit() }
+        if autoFinish && elapsed >= Self.timedMaximumDuration - 0.15 { notifyLimit() }
     }
 
     private func notifyLimit() {
-        guard !limitNotified else { return }
+        guard autoFinish, !limitNotified else { return }
         limitNotified = true
         if let callback = onLimitReached { callback() }
-        else {
-            recorder?.stop()
-            isRecording = false
-            level = 0
-            meterTimer?.invalidate()
-            meterTimer = nil
-        }
+        else { cancel() }
     }
 
-    nonisolated func audioRecorderDidFinishRecording(_ recorder: AVAudioRecorder, successfully flag: Bool) {
-        Task { @MainActor [weak self] in
-            guard let self, self.recorder === recorder else { return }
-            if flag { self.notifyLimit() }
-            else {
-                let message = VoiceCaptureError.unavailable.localizedDescription
-                self.error = message
-                self.cancel()
-                self.onFailure?(message)
-            }
-        }
+    private func recorderFinished(successfully flag: Bool) {
+        guard let audio = recorder else { return }
+        elapsed = max(elapsed, audio.currentTime)
+        if flag && autoFinish && elapsed >= Self.timedMaximumDuration - 0.15 {
+            notifyLimit()
+        } else { recordingFailed() }
     }
 
-    nonisolated func audioRecorderEncodeErrorDidOccur(_ recorder: AVAudioRecorder, error: Error?) {
-        Task { @MainActor [weak self] in
-            guard let self, self.recorder === recorder else { return }
-            let message = VoiceCaptureError.unavailable.localizedDescription
-            self.error = message
-            self.cancel()
-            self.onFailure?(message)
-        }
+    private func recordingFailed() {
+        let message = VoiceCaptureError.interrupted.localizedDescription
+        error = message
+        cancel()
+        onFailure?(message)
     }
 }

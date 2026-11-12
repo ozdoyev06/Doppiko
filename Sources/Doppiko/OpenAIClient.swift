@@ -686,7 +686,10 @@ final class OpenAIClient {
         do {
             try Task.checkCancellation()
             try rateLimitGate.check(model: Self.transcriptionModel)
-            guard !data.isEmpty, data.count <= 8_000_000, durationSeconds.isFinite, durationSeconds >= 0, durationSeconds <= 60 else { throw OpenAIError.inputLimit }
+            // A held recording may exceed a minute. Bound bytes and reserve
+            // its actual duration against the existing budget, rather than
+            // rejecting a valid compressed file at an arbitrary time cutoff.
+            guard !data.isEmpty, data.count <= 8_000_000, durationSeconds.isFinite, durationSeconds >= 0 else { throw OpenAIError.inputLimit }
             let key = try apiKey()
             let cost = max(0.000075, durationSeconds / 60 * 0.0045)
             let reservation = try ledger.reserve(cost)

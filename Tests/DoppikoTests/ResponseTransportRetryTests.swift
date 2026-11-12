@@ -142,6 +142,52 @@ final class ResponseTransportRetryTests: XCTestCase {
     }
 
     @MainActor
+    func testRecordingLongerThanAMinuteUsesStreamingTranscriptionAndActualDurationCost() async throws {
+        try await withClient(steps: [.json(["text": "Full long instruction"])]) { client, ledger in
+            var previews: [String] = []
+            let text = try await client.transcribe(data: Data([0, 1, 2]), fileName: "voice.m4a", durationSeconds: 125,
+                                                   onTranscript: { previews.append($0) })
+            XCTAssertEqual(text, "Full long instruction")
+            XCTAssertEqual(previews, ["Full long instruction"])
+            XCTAssertEqual(RetryFixtureProtocol.requestCount, 1)
+            XCTAssertEqual(RetryFixtureProtocol.acceptHeaders, ["text/event-stream"])
+            XCTAssertEqual(ledger.estimatedSpent, 125.0 / 60 * 0.0045, accuracy: 0.0000001)
+        }
+    }
+
+    @MainActor
+    func testLongRecordingsStillRespectTheTaskBudgetBeforeUploading() async throws {
+        try await withClient(steps: []) { client, ledger in
+            do {
+                _ = try await client.transcribe(data: Data([0, 1, 2]), durationSeconds: 1000)
+                XCTFail("An expensive recording must not bypass the task budget")
+            } catch OpenAIError.budget { }
+            catch { XCTFail("Expected budget error") }
+            XCTAssertEqual(RetryFixtureProtocol.requestCount, 0)
+            XCTAssertEqual(ledger.estimatedSpent, 0)
+        }
+    }
+
+    @MainActor
+    func testInvalidAudioMetadataAndOversizedFilesRemainLocalErrors() async throws {
+        try await withClient(steps: []) { client, _ in
+            for duration in [-1.0, Double.infinity, Double.nan] {
+                do {
+                    _ = try await client.transcribe(data: Data([0, 1, 2]), durationSeconds: duration)
+                    XCTFail("Invalid duration must be rejected")
+                } catch OpenAIError.inputLimit { }
+                catch { XCTFail("Expected input limit error") }
+            }
+            do {
+                _ = try await client.transcribe(data: Data(repeating: 0, count: 8_000_001), durationSeconds: 125)
+                XCTFail("The file size guard must remain in force")
+            } catch OpenAIError.inputLimit { }
+            catch { XCTFail("Expected input limit error") }
+            XCTAssertEqual(RetryFixtureProtocol.requestCount, 0)
+        }
+    }
+
+    @MainActor
     func testTranscriptionConnectionLossCannotRetryMoreThanOnce() async throws {
         try await withClient(steps: [.failure(.networkConnectionLost), .failure(.networkConnectionLost), .json(["text": "unused"])]) { client, ledger in
             do { _ = try await client.transcribe(data: Data([0, 1, 2]), durationSeconds: 1); XCTFail("Second loss must stop") }

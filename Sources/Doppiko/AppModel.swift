@@ -124,7 +124,7 @@ final class AppModel: ObservableObject {
     private var permissionObserver: NSObjectProtocol?
     private let client: OpenAIClient
     private let desktop = DesktopController()
-    private let voice = VoiceCapture()
+    private let voice: VoiceCapture
     var prepareForDesktopAction: (() -> Void)?
     var prepareForScreenCapture: (() -> Void)?
     var finishScreenCapture: ((Bool) -> Void)?
@@ -201,6 +201,7 @@ final class AppModel: ObservableObject {
     private var lastInputOrigin = "typed"
     private var onDemandCaptureCount = 0
     private var listeningShowsConversation = true
+    private var listeningAutoFinish = false
     private static let settingsPrefix = "doppiko."
     private static let maxSessions = 30
     private static let maxMessages = 80
@@ -213,11 +214,13 @@ final class AppModel: ObservableObject {
         demoTimeScale: Double = 1,
         networkEnabled: Bool? = nil,
         client injectedClient: OpenAIClient? = nil,
-        screenCapture: ((Bool) throws -> DesktopSnapshot)? = nil
+        screenCapture: ((Bool) throws -> DesktopSnapshot)? = nil,
+        voiceCapture: VoiceCapture? = nil
     ) {
         self.persistenceEnabled = persistenceEnabled
         self.defaults = userDefaults
         self.client = injectedClient ?? OpenAIClient(rateLimitGate: APIRateLimitGate(defaults: userDefaults))
+        self.voice = voiceCapture ?? VoiceCapture()
         self.screenCaptureProvider = screenCapture
         self.demoTimeScale = max(0.001, demoTimeScale.isFinite ? demoTimeScale : 1)
         let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
@@ -278,7 +281,10 @@ final class AppModel: ObservableObject {
         }
         client.onStatus = { [weak self] status in self?.taskDetail = status }
         client.onCooldown = { [weak self] until in self?.apiCooldownUntil = until }
-        voice.onLimitReached = { [weak self] in self?.finishListening() }
+        voice.onLimitReached = { [weak self] in
+            guard let self, self.listeningAutoFinish else { return }
+            self.finishListening()
+        }
         voice.onFailure = { [weak self] message in
             guard let self, self.mode == .listening else { return }
             self.operationTask?.cancel()
@@ -500,16 +506,17 @@ final class AppModel: ObservableObject {
         }
     }
 
-    func startListening(autoFinish: Bool = true, showConversation: Bool = true) {
+    func startListening(autoFinish: Bool = false, showConversation: Bool = true) {
         guard allowAIRequest(showConversation: showConversation, voice: true) else { return }
         invalidateOperation(preserveDesktop:desktop.hasRevealedDesktop)
         lastError = nil
         listeningShowsConversation = showConversation
+        listeningAutoFinish = autoFinish
         if showConversation { isConversationVisible = true }
         let token = beginOperation(.listening)
         lastInputOrigin = "voice"
         desktop.beginTask()
-        desktop.beginPointing()
+        if screenEnabled { desktop.beginPointing() }
         microphoneReady = false
         lastVoiceStage = "preparing_microphone"
         taskDetail = "Включаю микрофон"
@@ -517,7 +524,7 @@ final class AppModel: ObservableObject {
             guard let self else { return }
             do {
                 guard self.liveEnabled else { throw LiveError.disabled }
-                try await self.voice.start()
+                try await self.voice.start(autoFinish:autoFinish)
                 try self.check(token)
                 self.microphoneReady = true
                 self.lastVoiceStage = "recording"
