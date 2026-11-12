@@ -1,98 +1,143 @@
 import SwiftUI
 
-/// A quiet menu-bar anchor. Hover and native window expansion are coordinated
-/// by AppDelegate; this view owns only the visible bar and real chat contents.
+struct CompanionMotionSample: Equatable {
+    var reveal: CGFloat = 0
+    var activity: CGFloat = 0
+}
+
+/// Updated only during a bounded native reveal. The surface and opacity
+/// wrappers observe it; the chat hierarchy does not subscribe to frame ticks.
+@MainActor final class CompanionMotionState: ObservableObject {
+    @Published var sample = CompanionMotionSample()
+}
+
+/// The window is positioned by AppDelegate. A single lightweight surface
+/// morphs from the silver handle into the card; chat keeps a stable layout
+/// while the native window reveals it, avoiding a transcript reflow per frame.
 struct TopCompanionView: View {
     @ObservedObject var model: AppModel
     var expanded: Bool
     var focusInput = false
-    var close: () -> Void
+    var close: () -> Void // Kept for call-site compatibility; there is no close control.
     var showMain: () -> Void
     var open: () -> Void
+    var contentSize = CompanionGeometry.preferredContentSize
+    var menuBarHeight: CGFloat = 24
+    var motion: CompanionMotionState
+    var keepsContentMounted = false
+    @Environment(\.accessibilityReduceMotion) private var systemReducedMotion
+    @State private var hovering = false
+    @State private var lowPowerMode = ProcessInfo.processInfo.isLowPowerModeEnabled
 
+    private var reducedMotion: Bool { model.reducedMotion || systemReducedMotion }
+    private var durationScale: Double {
+        let scale = model.motionDurationScale
+        return scale.isFinite ? min(2, max(0.25, scale)) : 1
+    }
+    private var presentedMode: CompanionMode {
+        model.isPreviewingVoice && (model.showingOnboarding || model.page == .settings) ? .idle : model.mode
+    }
+    private var showsActivity: Bool { presentedMode != .idle }
     private var status: String {
-        switch model.mode {
+        switch presentedMode {
         case .idle: return "Doppiko"
-        case .listening: return model.microphoneReady ? "Слушаю" : "Микрофон…"
-        case .thinking: return "Думаю"
-        case .speaking: return "Отвечаю"
-        case .working: return "Выполняю"
+        case .listening: return model.microphoneReady ? model.ui("Listening", "Слушаю") : model.ui("Microphone…", "Микрофон…")
+        case .thinking: return model.ui("Thinking", "Думаю")
+        case .speaking: return model.ui("Speaking", "Отвечаю")
+        case .working: return model.ui("Working", "Выполняю")
         }
     }
-
     private var hasConversation: Bool { model.messages.contains { $0.role == .user } }
-
+    private var cardSize: CGSize {
+        CGSize(width: max(1, min(CompanionGeometry.preferredContentSize.width, contentSize.width)),
+               height: max(1, min(CompanionGeometry.preferredContentSize.height, contentSize.height)))
+    }
     var body: some View {
-        Group {
-            if expanded {
-                miniChat.transition(.opacity)
-            } else if model.isBusy {
-                busyBar.transition(.opacity)
-            } else {
-                idleBar.transition(.opacity)
+        GeometryReader { proxy in
+            ZStack(alignment: .top) {
+                CompanionLiquidLayer(motion: motion, hovering: hovering, anchorHeight: menuBarHeight)
+                    .frame(width: proxy.size.width, height: proxy.size.height)
+                    .allowsHitTesting(false)
+                if expanded || keepsContentMounted {
+                    CompanionCardReveal(motion: motion, anchorHeight: menuBarHeight) {
+                        miniChat.frame(width: cardSize.width, height: cardSize.height, alignment: .top)
+                    }
+                    .allowsHitTesting(expanded)
+                }
+                if !expanded {
+                    CompanionCompactReveal(motion: motion) {
+                        if showsActivity { busyBar } else { idleBar }
+                    }
+                }
             }
+            .frame(width: proxy.size.width, height: proxy.size.height, alignment: .top)
+            .clipped()
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-        .background {
-            RoundedRectangle(cornerRadius: expanded ? 26 : model.isBusy ? 8 : 4, style: .continuous)
-                .fill(Color.black)
-                .padding(.horizontal, expanded ? 0 : model.isBusy ? 8 : 10)
-                .padding(.vertical, expanded ? 0 : model.isBusy ? 4 : 8)
-        }
-        .clipped()
         .foregroundStyle(DoppikoTheme.ink)
         .preferredColorScheme(.dark).tint(DoppikoTheme.ink)
-        .animation(model.reducedMotion ? nil : .easeOut(duration: 0.15), value: expanded)
-        .animation(model.reducedMotion ? nil : .easeOut(duration: 0.15), value: model.isBusy)
+        .environment(\.doppikoMotionScale, reducedMotion ? 0 : model.motionDurationScale)
+        .environment(\.doppikoDepthEnabled, model.profile.motion.showDepth && !lowPowerMode)
+        .doppikoNeutralControls()
+        .animation(reducedMotion ? nil : .easeInOut(duration: 0.18 * durationScale), value: presentedMode)
+        .animation(reducedMotion ? nil : .easeOut(duration: 0.16 * durationScale), value: hovering)
+        .onChange(of: expanded) { _, open in if open { hovering = false } }
+        .onReceive(NotificationCenter.default.publisher(for: .NSProcessInfoPowerStateDidChange)) { _ in
+            lowPowerMode = ProcessInfo.processInfo.isLowPowerModeEnabled
+        }
     }
 
     private var idleBar: some View {
         Button(action: open) {
-            Color.clear
-                .frame(width: 124, height: 24)
-                .contentShape(Rectangle())
+            Color.clear.frame(maxWidth: .infinity, maxHeight: .infinity).contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .accessibilityLabel("Открыть Doppiko")
+        .accessibilityLabel(model.ui("Open Doppiko", "Открыть Doppiko"))
+        .onHover { hovering = $0 }
     }
 
     private var busyBar: some View {
         HStack(spacing: 9) {
             Button(action: open) {
-                HStack(spacing: 9) {
-                    if model.mode == .listening && model.microphoneReady && !model.reducedMotion {
-                        TopMicrophoneMark(meter: model.microphoneMeter)
-                    } else {
-                        DoppikoDropMark(size: 16, active: true, reducedMotion: model.reducedMotion)
-                    }
+                HStack(spacing: 10) {
+                    activityMark
                     Text(status).font(DoppikoTheme.font(12, weight: .medium)).lineLimit(1)
                         .contentTransition(.opacity)
                     Spacer(minLength: 0)
                 }
                 .contentShape(Rectangle())
-            }.buttonStyle(.plain).accessibilityLabel("Открыть Doppiko. \(status)")
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(model.ui("Open Doppiko. ", "Открыть Doppiko. ") + status)
             Button { model.stop() } label: {
-                Image(systemName: "stop.fill")
-                    .font(.system(size: 8, weight: .medium))
+                Image(systemName: "stop.fill").font(.system(size: 8, weight: .medium))
                     .frame(width: 24, height: 24)
-                    .background(Color.white.opacity(0.075), in: Circle())
-            }.buttonStyle(.plain).accessibilityLabel("Остановить Doppiko")
+                    .background(Color.white.opacity(0.08), in: Circle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(model.ui("Stop", "Остановить"))
         }
         .padding(.horizontal, 12)
         .frame(width: 208, height: 36)
         .frame(width: 224, height: 44, alignment: .center)
     }
 
+    @ViewBuilder private var activityMark: some View {
+        if presentedMode == .listening && model.microphoneReady && !reducedMotion {
+            TopMicrophoneMark(meter: model.microphoneMeter, durationScale: durationScale)
+        } else {
+            CompanionActivityMark(mode: presentedMode, reducedMotion: reducedMotion || lowPowerMode, durationScale: durationScale)
+        }
+    }
+
     private var miniChat: some View {
         VStack(spacing: 0) {
             HStack(spacing: 8) {
+                DoppikoCursorMark(size: 17, reducedMotion: reducedMotion)
                 Text("Doppiko").font(DoppikoTheme.font(13, weight: .medium)).tracking(-0.2)
                 Spacer(minLength: 12)
-                IconButton(symbol: "slider.horizontal.3", label: "Настройки", size: 27) { openSettings() }
-                IconButton(symbol: "xmark", label: "Свернуть", size: 27) { close() }
+                IconButton(symbol: "gearshape", label: model.ui("Settings", "Настройки"), size: 28) { openSettings() }
             }
-            .padding(.horizontal, 19).padding(.top, 12).padding(.bottom, 4)
-
+            .padding(.horizontal, 18).padding(.top, 12).padding(.bottom, 3)
             if hasConversation {
                 ChatTranscript(model: model) { openSettings() }
             } else {
@@ -104,32 +149,32 @@ struct TopCompanionView: View {
         .clipShape(RoundedRectangle(cornerRadius: 26, style: .continuous))
     }
 
-    /// The initial compact window has less height than the full conversation
-    /// panel. Keep its empty state small while reusing the working status,
-    /// transcript and composer rather than a separate demo conversation.
     private var compactEmptyState: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 9) {
-                Text(model.isBusy ? model.statusText : "Чем помочь?")
-                    .font(DoppikoTheme.font(21, weight: .medium)).tracking(-0.5)
-                Text(model.mode == .listening ? "Отпустите ⌃⌥, когда закончите." : "Напишите или удерживайте ⌃⌥ и говорите.")
-                    .font(DoppikoTheme.font(12)).foregroundStyle(DoppikoTheme.muted)
-                    .fixedSize(horizontal: false, vertical: true)
-                if !model.isBusy {
-                    if !model.isKeyConfigured {
-                        Button("Подключить OpenAI") { openSettings() }.buttonStyle(DoppikoButtonStyle())
-                            .padding(.top, 4)
-                    } else if !model.permissionsReady {
-                        Button("Настроить доступ к Mac") { openSettings() }.buttonStyle(DoppikoButtonStyle())
-                            .padding(.top, 4)
-                    }
+        VStack(spacing: 12) {
+            Spacer(minLength: 8)
+            DoppikoCursorMark(size: 32, reducedMotion: reducedMotion)
+            if showsActivity {
+                HStack(spacing: 8) {
+                    activityMark
+                    Text(status).font(DoppikoTheme.font(13)).foregroundStyle(DoppikoTheme.muted)
                 }
+            } else {
+                Text("⌃ ⌥").font(.system(size: 16, weight: .light, design: .monospaced))
+                    .foregroundStyle(DoppikoTheme.muted)
+                if !model.isKeyConfigured {
+                    Button(model.ui("Connect OpenAI", "Подключить OpenAI")) { openSettings() }
+                        .buttonStyle(DoppikoButtonStyle())
+                } else if !model.permissionsReady {
+                    Button(model.ui("Mac access", "Доступ к Mac")) { openSettings() }
+                        .buttonStyle(DoppikoButtonStyle())
+                }
+            }
+            Spacer(minLength: 8)
+            if model.lastError != nil || model.pendingApproval != nil || !model.transcriptPreview.isEmpty {
                 LiveTaskStatus(model: model)
             }
-            .padding(.horizontal, 25).padding(.top, 15).padding(.bottom, 10)
-            .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .scrollIndicators(.hidden)
+        .padding(.horizontal, 24).padding(.vertical, 8)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
@@ -139,10 +184,152 @@ struct TopCompanionView: View {
     }
 }
 
-/// Only this small mark observes the microphone's actual meter updates.
+/// Only this small mark observes the real microphone meter. The rest of the
+/// card is unaffected by its 20 Hz updates. There is no simulated waveform.
 private struct TopMicrophoneMark: View {
     @ObservedObject var meter: VoiceCapture
+    var durationScale: Double
     var body: some View {
-        DoppikoDropMark(size: 16, active: true, level: meter.isRecording ? meter.level : 0)
+        DoppikoCursorMark(size: 17, active: true, level: meter.isRecording ? meter.level : 0)
+            .animation(.easeOut(duration: 0.1 * durationScale), value: meter.level)
+    }
+}
+
+/// The only timeline lives in a tiny busy-state glyph. Idle and reduced-motion
+/// presentations never mount it; thinking does not redraw the chat transcript.
+private struct CompanionActivityMark: View {
+    let mode: CompanionMode
+    let reducedMotion: Bool
+    let durationScale: Double
+
+    var body: some View {
+        Group {
+            if reducedMotion || mode == .idle {
+                DoppikoCursorMark(size: 17, reducedMotion: true)
+            } else {
+                TimelineView(.animation(minimumInterval: 1.0 / 24.0)) { timeline in
+                    let phase = timeline.date.timeIntervalSinceReferenceDate * 3.2 / durationScale
+                    if mode == .thinking || mode == .listening {
+                        Canvas { context, size in
+                            for index in 0..<3 {
+                                let signal = (sin(phase - Double(index) * 0.9) + 1) / 2
+                                let centre = CGPoint(x: 3.5 + CGFloat(index) * 5.5,
+                                                     y: size.height / 2 - CGFloat(signal) * 1.6)
+                                let rect = CGRect(x: centre.x - 1.6, y: centre.y - 1.6, width: 3.2, height: 3.2)
+                                context.fill(Path(ellipseIn: rect), with: .color(.white.opacity(0.32 + signal * 0.64)))
+                            }
+                        }
+                    } else if mode == .working {
+                        DoppikoCursorMark(size: 17, reducedMotion: true)
+                            .offset(x: sin(phase * 0.7) * 1.3, y: cos(phase * 0.7) * 0.8)
+                    } else {
+                        DoppikoCursorMark(size: 17, reducedMotion: true)
+                            .scaleEffect(0.98 + (sin(phase) + 1) * 0.035)
+                            .opacity(0.82 + (sin(phase) + 1) * 0.09)
+                    }
+                }
+            }
+        }
+        .frame(width: 19, height: 19)
+        .accessibilityHidden(true)
+    }
+}
+
+private struct CompanionLiquidLayer: View {
+    @ObservedObject var motion: CompanionMotionState
+    var hovering: Bool
+    var anchorHeight: CGFloat
+
+    var body: some View {
+        let p = Double(motion.sample.reveal), a = Double(motion.sample.activity)
+        let idleTop = hovering ? 0.78 : 0.70, idleBottom = hovering ? 0.54 : 0.47
+        let compactTop = idleTop + (0.25 - idleTop) * a
+        let compactBottom = idleBottom + (0.18 - idleBottom) * a
+        CompanionLiquidSurface(expansion: motion.sample.reveal, activity: motion.sample.activity,
+                               hover: hovering ? 1 : 0, anchorHeight: anchorHeight)
+            .fill(LinearGradient(colors: [Color(white: compactTop + (0.185 - compactTop) * p),
+                                          Color(white: compactBottom + (0.125 - compactBottom) * p)],
+                                 startPoint: .top, endPoint: .bottom))
+    }
+}
+
+private struct CompanionCardReveal<Content: View>: View {
+    @ObservedObject var motion: CompanionMotionState
+    let anchorHeight: CGFloat
+    let content: Content
+    init(motion: CompanionMotionState, anchorHeight: CGFloat, @ViewBuilder content: () -> Content) {
+        self.motion = motion; self.anchorHeight = anchorHeight; self.content = content()
+    }
+    var body: some View {
+        let visibility = CompanionGeometry.liquidEase((motion.sample.reveal - 0.70) / 0.28)
+        content
+            .opacity(Double(visibility))
+            .offset(y: (1 - visibility) * 5)
+            .frame(minWidth: 0, maxWidth: .infinity, minHeight: 0, maxHeight: .infinity, alignment: .top)
+            .mask(CompanionLiquidSurface(expansion: motion.sample.reveal, activity: motion.sample.activity,
+                                         hover: 0, anchorHeight: anchorHeight))
+            .allowsHitTesting(visibility > 0.85)
+            .accessibilityHidden(visibility < 0.85)
+    }
+}
+
+private struct CompanionCompactReveal<Content: View>: View {
+    @ObservedObject var motion: CompanionMotionState
+    let content: Content
+    init(motion: CompanionMotionState, @ViewBuilder content: () -> Content) {
+        self.motion = motion; self.content = content()
+    }
+    var body: some View {
+        content
+            .frame(minWidth: 0, maxWidth: .infinity, minHeight: 0, maxHeight: .infinity, alignment: .top)
+            .opacity(Double(1 - CompanionGeometry.liquidEase(motion.sample.reveal / 0.14)))
+    }
+}
+
+/// The capsule releases into a narrow neck and a rounded belly before its
+/// shoulders widen into the final panel. All stages use one closed path.
+private struct CompanionLiquidSurface: Shape {
+    var expansion: CGFloat
+    var activity: CGFloat
+    var hover: CGFloat
+    var anchorHeight: CGFloat
+    var animatableData: AnimatablePair<CGFloat, AnimatablePair<CGFloat, CGFloat>> {
+        get { AnimatablePair(expansion, AnimatablePair(activity, hover)) }
+        set { expansion = newValue.first; activity = newValue.second.first; hover = newValue.second.second }
+    }
+
+    func path(in rect: CGRect) -> Path {
+        let m = CompanionGeometry.liquidMetrics(in: rect, reveal: expansion, activity: activity,
+                                                 hover: hover, anchorHeight: anchorHeight)
+        let b = m.bounds, x = b.midX, c = m.corner, k: CGFloat = 0.55228475
+        let capR = x + m.capHalfWidth, capL = x - m.capHalfWidth
+        let neckR = x + m.neckHalfWidth, neckL = x - m.neckHalfWidth
+        let neckHeight = m.neckY - b.minY, shoulderHeight = m.bellyY - m.neckY
+        var path = Path()
+        path.move(to: CGPoint(x: capL, y: b.minY))
+        path.addLine(to: CGPoint(x: capR, y: b.minY))
+        path.addCurve(to: CGPoint(x: neckR, y: m.neckY),
+                      control1: CGPoint(x: capR + (neckR - capR) * k, y: b.minY),
+                      control2: CGPoint(x: neckR, y: m.neckY - neckHeight * k))
+        path.addCurve(to: CGPoint(x: b.maxX, y: m.bellyY),
+                      control1: CGPoint(x: neckR, y: m.neckY + shoulderHeight * 0.45),
+                      control2: CGPoint(x: b.maxX, y: m.bellyY - shoulderHeight * 0.45))
+        path.addLine(to: CGPoint(x: b.maxX, y: b.maxY - c))
+        path.addCurve(to: CGPoint(x: b.maxX - c, y: b.maxY),
+                      control1: CGPoint(x: b.maxX, y: b.maxY - c + c * k),
+                      control2: CGPoint(x: b.maxX - c + c * k, y: b.maxY))
+        path.addLine(to: CGPoint(x: b.minX + c, y: b.maxY))
+        path.addCurve(to: CGPoint(x: b.minX, y: b.maxY - c),
+                      control1: CGPoint(x: b.minX + c - c * k, y: b.maxY),
+                      control2: CGPoint(x: b.minX, y: b.maxY - c + c * k))
+        path.addLine(to: CGPoint(x: b.minX, y: m.bellyY))
+        path.addCurve(to: CGPoint(x: neckL, y: m.neckY),
+                      control1: CGPoint(x: b.minX, y: m.bellyY - shoulderHeight * 0.45),
+                      control2: CGPoint(x: neckL, y: m.neckY + shoulderHeight * 0.45))
+        path.addCurve(to: CGPoint(x: capL, y: b.minY),
+                      control1: CGPoint(x: neckL, y: m.neckY - neckHeight * k),
+                      control2: CGPoint(x: capL - (capL - neckL) * k, y: b.minY))
+        path.closeSubpath()
+        return path
     }
 }

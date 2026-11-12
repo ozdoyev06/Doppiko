@@ -92,8 +92,8 @@ final class ScreenRequestIntegrationTests: XCTestCase {
             XCTAssertTrue(ScreenFixtureProtocol.requests.isEmpty)
             XCTAssertEqual(captureCount, 0)
             let error = try XCTUnwrap(model.lastError)
-            XCTAssertTrue(error.contains("Контекст экрана отключён"))
-            XCTAssertFalse(error.contains("Разрешите запись экрана"))
+            XCTAssertTrue(error.contains("Screen context is off in Doppiko"))
+            XCTAssertTrue(error.contains("permission does not need to be granted again"))
         }
     }
 
@@ -109,7 +109,7 @@ final class ScreenRequestIntegrationTests: XCTestCase {
 
             XCTAssertGreaterThan(captureCount, 0)
             XCTAssertTrue(ScreenFixtureProtocol.requests.isEmpty)
-            XCTAssertEqual(model.lastError, DesktopError.captureFailed.localizedDescription)
+            XCTAssertEqual(model.lastError, "Could not capture the screen.")
             XCTAssertEqual(model.screenRequestMetrics["imageAttached"] as? Bool, false)
         }
     }

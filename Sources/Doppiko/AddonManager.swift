@@ -44,8 +44,9 @@ final class AddonManager: ObservableObject {
     func choosePackage() {
         guard !isBusy else { return }
         let panel = NSOpenPanel()
-        panel.title = "Установить Komek.AI"
-        panel.message = "Выберите скачанный пакет Komek.AI (.zip или .app)."
+        let language = DoppikoUserProfile.load().language
+        panel.title = language.text("Install Komek.AI", "Установить Komek.AI")
+        panel.message = language.text("Choose the downloaded Komek.AI package (.zip or .app).", "Выберите скачанный пакет Komek.AI (.zip или .app).")
         panel.allowedContentTypes = [.applicationBundle,.zip]
         panel.canChooseFiles = true; panel.canChooseDirectories = false
         panel.allowsMultipleSelection = false

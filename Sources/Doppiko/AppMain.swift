@@ -138,7 +138,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private var hoverOpenTask: Task<Void, Never>?
     private var hoverCloseTask: Task<Void, Never>?
     private var companionHovered = false
+    private var lastCompanionHoverPoint: CGPoint?
     private var companionPinned = false
+    private var companionHasEnteredSinceReveal = false
+    private var companionTargetExpanded = false
+    private let companionMotion = CompanionMotionState()
+    private var companionTransitionTimer: Timer?
+    private var companionTransitionTargetFrame: CGRect?
+    private var companionTransitionTargetSample: CompanionMotionSample?
+    private var companionContentMounted = false
+    private var companionTransitionFrameCount = 0
+    private var companionRevealID = UUID()
+    private var hoverOpenID = UUID()
+    private var hoverCloseID = UUID()
+    private weak var aboutPanel: NSWindow?
     private var addonAutomationActive = false
     private var hotkey: HotKeyController?
     private var keyMonitor: Any?
@@ -195,6 +208,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             self?.companionPinned = false
             self?.model.isConversationVisible = false
             self?.conversationPanel.orderOut(nil)
+            self?.settleCompanionTransition()
         }
         model.prepareForScreenCapture = { [weak self] in
             self?.prepareWindowsForScreenCapture()
@@ -227,7 +241,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 Task { @MainActor in self?.handleEscape() }
             }
         }
-        if startedByHotkey {
+        if model.showingOnboarding {
+            showMain()
+        } else if startedByHotkey {
             // The helper never queues a recording. Only the current physical
             // modifier state may start one after the runtime is ready.
             updatePushToTalk()
@@ -237,6 +253,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
         NotificationCenter.default.addObserver(self, selector: #selector(screenConfigurationChanged), name: NSApplication.didChangeScreenParametersNotification, object: nil)
         if !isSnapshot {
+            NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(accessibilityPresentationChanged),
+                name: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification, object: nil)
+        }
+        if !isSnapshot {
             Task { @MainActor [weak self] in self?.model.synchronizeHotkeyLauncher() }
         }
         if let index = CommandLine.arguments.firstIndex(of: "--snapshot"), CommandLine.arguments.count > index + 1 {
@@ -245,12 +265,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     private func makeMainWindow() {
-        mainWindow = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 820, height: 600), styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView], backing: .buffered, defer: false)
+        mainWindow = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 860, height: 640), styleMask: [.titled, .miniaturizable, .resizable, .fullSizeContentView], backing: .buffered, defer: false)
         mainWindow.title = "Doppiko"
         mainWindow.titlebarAppearsTransparent = true
         mainWindow.titleVisibility = .hidden
+        mainWindow.standardWindowButton(.closeButton)?.isHidden = true
         mainWindow.isReleasedWhenClosed = false
-        mainWindow.minSize = NSSize(width: 700, height: 500)
+        mainWindow.minSize = NSSize(width: 700, height: 560)
         mainWindow.backgroundColor = NSColor(white: 10.0 / 255, alpha: 1)
         mainWindow.appearance = NSAppearance(named: .darkAqua)
         mainWindow.delegate = self
@@ -259,8 +280,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         mainWindow.contentView = NSHostingView(rootView: MainView(model: model, openConversation: { [weak self] in self?.showConversation() }, showGuide: { [weak self] in self?.showGuide() }, previewVoice: { [weak self] in self?.previewVoice() }))
     }
 
-    private func interactionScreen() -> NSScreen? {
-        NSScreen.screens.first(where: { $0.frame.contains(NSEvent.mouseLocation) }) ?? NSScreen.main
+    private func interactionScreen(at suppliedPoint: CGPoint? = nil) -> NSScreen? {
+        let point = suppliedPoint ?? NSEvent.mouseLocation
+        return NSScreen.screens.first(where: { $0.frame.contains(point) })
+            ?? NSScreen.screens.first(where: { CompanionGeometry.containsInclusive(point, in: $0.frame) })
+            ?? NSScreen.main
     }
 
     private func companionFrame(expanded: Bool, mode: CompanionMode? = nil) -> NSRect {
@@ -268,14 +292,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         let frame = screen?.frame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
         return CompanionGeometry.frame(screenFrame: frame, visibleFrame: screen?.visibleFrame ?? frame,
                                        safeAreaTop: screen?.safeAreaInsets.top ?? 0,
-                                       expanded: expanded, busy: (mode ?? model.mode) != .idle)
+                                       expanded: expanded, busy: (mode ?? model.mode) != .idle,
+                                       menuBarHeight: NSStatusBar.system.thickness)
+    }
+
+    private var suppressVoicePreviewCompanion: Bool {
+        model.isPreviewingVoice && (model.showingOnboarding || model.page == .settings)
     }
 
     private func companionView(expanded: Bool? = nil) -> TopCompanionView {
         TopCompanionView(model: model, expanded: expanded ?? model.isConversationVisible, focusInput: companionPinned,
                          close: { [weak self] in self?.hideConversation() },
                          showMain: { [weak self] in self?.model.page = .settings; self?.showMain() },
-                         open: { [weak self] in self?.showConversation() })
+                         open: { [weak self] in self?.showConversation() },
+                         contentSize: companionFrame(expanded: true).size,
+                         menuBarHeight: CompanionGeometry.handleHeight(safeAreaTop: companionScreen?.safeAreaInsets.top ?? 0,
+                                                                       menuBarHeight: NSStatusBar.system.thickness),
+                         motion: companionMotion, keepsContentMounted: companionContentMounted)
     }
 
     private func makeConversationPanel() {
@@ -297,50 +330,166 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     private func updateStatusPanel(_ mode: CompanionMode) {
         if mode == .idle { visualResultKeepsWindowsHidden = false }
-        guard screenCaptureDepth == 0, !visualResultKeepsWindowsHidden else { return }
+        // Voice selection belongs to the setup/settings surface. A preview is
+        // not an assistant reply and must not order or expand another panel.
+        guard !suppressVoicePreviewCompanion, screenCaptureDepth == 0, !visualResultKeepsWindowsHidden else { return }
         renderCompanion(mode: mode)
-        if mode == .idle && !companionHovered { scheduleCompanionCollapse() }
+        if mode != .listening && !companionHovered { scheduleCompanionCollapse() }
     }
 
     private func renderCompanion(expanded requested: Bool? = nil, mode: CompanionMode? = nil, animated: Bool = true) {
-        guard screenCaptureDepth == 0, !visualResultKeepsWindowsHidden else { return }
+        // Logical bounds can change beneath a stationary pointer. Force one
+        // fresh hit test after mode, visibility, display or motion changes.
+        lastCompanionHoverPoint = nil
+        guard !suppressVoicePreviewCompanion, screenCaptureDepth == 0, !visualResultKeepsWindowsHidden else { return }
         let expanded = requested ?? model.isConversationVisible
+        if expanded != companionTargetExpanded {
+            companionTargetExpanded = expanded
+            companionRevealID = UUID()
+            if expanded {
+                // Keyboard opening is allowed to remain outside the pointer
+                // until its first real enter/leave. Hover/click reveals arm it.
+                companionHasEnteredSinceReveal = companionHovered || companionContainsPointer(NSEvent.mouseLocation, expanded: true)
+            }
+        }
         conversationPanel.acceptsKeyboard = expanded
-        companionHost.rootView = companionView(expanded: expanded)
         let target = companionFrame(expanded: expanded, mode: mode)
-        if !conversationPanel.isVisible {
-            conversationPanel.setFrame(target, display: false)
-            conversationPanel.alphaValue = 1
-            conversationPanel.orderFrontRegardless()
+        let targetSample = CompanionMotionSample(reveal: expanded ? 1 : 0, activity: (mode ?? model.mode) == .idle ? 0 : 1)
+        if companionTransitionTimer != nil, companionTransitionTargetFrame == target,
+           companionTransitionTargetSample == targetSample {
+            companionHost.rootView = companionView(expanded: expanded)
+            return
         }
-        NSAnimationContext.runAnimationGroup { context in
-            context.duration = !animated || model.reducedMotion ? 0 : (expanded ? 0.38 : 0.3)
-            context.timingFunction = CAMediaTimingFunction(controlPoints: 0.22, 0.88, 0.3, 1)
-            conversationPanel.animator().setFrame(target, display: true)
-            conversationPanel.animator().alphaValue = 1
+        stopCompanionTransition()
+        let startFrame = conversationPanel.frame, startSample = companionMotion.sample
+        let reduced = model.reducedMotion || NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        let duration = (expanded ? 0.50 : 0.36) * model.motionDurationScale
+        let animate = animated && !reduced && duration > 0 && conversationPanel.isVisible
+            && (startFrame != target || startSample != targetSample)
+        companionContentMounted = expanded || (animate && startSample.reveal > 0)
+        companionHost.rootView = companionView(expanded: expanded)
+        conversationPanel.alphaValue = 1
+        guard animate else {
+            conversationPanel.setFrame(target, display: true)
+            companionMotion.sample = targetSample
+            companionContentMounted = expanded
+            companionHost.rootView = companionView(expanded: expanded)
+            if !conversationPanel.isVisible { conversationPanel.orderFrontRegardless() }
+            return
         }
+        companionTransitionTargetFrame = target
+        companionTransitionTargetSample = targetSample
+        let started = CACurrentMediaTime()
+        // One bounded 60 Hz clock drives both native bounds and the liquid
+        // path. It is invalidated at rest, on reversal and before capture.
+        let timer = Timer(timeInterval: 1.0 / 60, repeats: true) { [weak self] timer in
+            MainActor.assumeIsolated {
+                guard let self, timer === self.companionTransitionTimer else { timer.invalidate(); return }
+                let elapsed = CACurrentMediaTime() - started
+                let raw = CGFloat(min(1, max(0, elapsed / duration)))
+                let eased = CompanionGeometry.liquidEase(raw)
+                let frame = CompanionGeometry.interpolate(startFrame, target, progress: eased)
+                self.conversationPanel.setFrame(frame, display: true)
+                self.companionMotion.sample = CompanionMotionSample(
+                    reveal: startSample.reveal + (targetSample.reveal - startSample.reveal) * eased,
+                    activity: startSample.activity + (targetSample.activity - startSample.activity) * eased)
+                self.companionTransitionFrameCount += 1
+                if raw >= 1 {
+                    self.stopCompanionTransition()
+                    self.companionContentMounted = expanded
+                    self.companionHost.rootView = self.companionView(expanded: expanded)
+                }
+            }
+        }
+        companionTransitionTimer = timer
+        RunLoop.main.add(timer, forMode: .common)
+    }
+
+    private func stopCompanionTransition() {
+        companionTransitionTimer?.invalidate()
+        companionTransitionTimer = nil
+        companionTransitionTargetFrame = nil
+        companionTransitionTargetSample = nil
+    }
+
+    private func settleCompanionTransition() {
+        stopCompanionTransition()
+        companionContentMounted = companionTargetExpanded
+        conversationPanel.setFrame(companionFrame(expanded: companionTargetExpanded), display: false)
+        companionMotion.sample = CompanionMotionSample(reveal: companionTargetExpanded ? 1 : 0,
+                                                       activity: model.mode == .idle ? 0 : 1)
+        companionHost.rootView = companionView(expanded: companionTargetExpanded)
     }
 
     private func updateCompanionHover() {
-        guard screenCaptureDepth == 0, !visualResultKeepsWindowsHidden,
+        guard !model.showingOnboarding, !suppressVoicePreviewCompanion,
+              screenCaptureDepth == 0, !visualResultKeepsWindowsHidden,
               conversationPanel.isVisible else {
             companionHovered = false
+            lastCompanionHoverPoint = nil
             hoverOpenTask?.cancel(); hoverCloseTask?.cancel()
             return
         }
-        let inside = conversationPanel.frame.contains(NSEvent.mouseLocation)
-        guard inside != companionHovered else { return }
+        let point = NSEvent.mouseLocation
+        if lastCompanionHoverPoint == point {
+            // Dragging and IME composition may have postponed a leave. Retry
+            // only that cheap eligibility check, without screen/UI queries.
+            if !companionHovered, hoverCloseTask == nil,
+               model.isConversationVisible, companionHasEnteredSinceReveal {
+                scheduleCompanionCollapse()
+            }
+            return
+        }
+        if !companionTargetExpanded, !model.isBusy, !companionPinned, let screen = interactionScreen(at: point),
+           !sameDisplay(screen, companionScreen) {
+            companionScreen = screen
+            companionHovered = false
+            renderCompanion(expanded: false, animated: false)
+        }
+        lastCompanionHoverPoint = point
+        // The target bounds prevent a shrinking window's old rectangle from
+        // immediately reopening it. The activation band includes the top edge.
+        let inside = companionContainsPointer(point, expanded: companionTargetExpanded)
+        guard inside != companionHovered else {
+            if !inside && hoverCloseTask == nil { scheduleCompanionCollapse() }
+            return
+        }
         companionHovered = inside
         companionHoverChanged(inside)
     }
 
+    private func companionContainsPointer(_ point: CGPoint, expanded: Bool) -> Bool {
+        guard let screen = companionScreen ?? interactionScreen(at: point) else { return false }
+        let frame = screen.frame, visible = screen.visibleFrame
+        let inset = screen.safeAreaInsets.top, menuHeight = NSStatusBar.system.thickness
+        let panel = CompanionGeometry.frame(screenFrame: frame, visibleFrame: visible, safeAreaTop: inset,
+                                             expanded: expanded, busy: model.mode != .idle, menuBarHeight: menuHeight)
+        return CompanionGeometry.containsPointer(point, panelFrame: panel, screenFrame: frame,
+                                                  visibleFrame: visible, safeAreaTop: inset, menuBarHeight: menuHeight)
+    }
+
+    private func sameDisplay(_ lhs: NSScreen, _ rhs: NSScreen?) -> Bool {
+        guard let rhs else { return false }
+        let key = NSDeviceDescriptionKey("NSScreenNumber")
+        return lhs.deviceDescription[key] as? NSNumber == rhs.deviceDescription[key] as? NSNumber
+    }
+
     private func companionHoverChanged(_ inside: Bool) {
         hoverOpenTask?.cancel(); hoverCloseTask?.cancel()
+        hoverOpenTask = nil; hoverCloseTask = nil
+        hoverOpenID = UUID(); hoverCloseID = UUID()
         if inside {
-            guard !model.isConversationVisible, model.mode != .listening else { return }
+            companionHasEnteredSinceReveal = true
+            guard !model.showingOnboarding, !suppressVoicePreviewCompanion,
+                  !model.isConversationVisible, model.mode != .listening else { return }
+            let openID = hoverOpenID
             hoverOpenTask = Task { @MainActor [weak self] in
-                try? await Task.sleep(for: .milliseconds(120))
-                guard !Task.isCancelled, let self, self.companionHovered,
+                try? await Task.sleep(for: .milliseconds(90))
+                guard let self else { return }
+                defer { if self.hoverOpenID == openID { self.hoverOpenTask = nil } }
+                guard !Task.isCancelled, self.hoverOpenID == openID, self.companionHovered,
+                      !self.model.showingOnboarding,
+                      !self.suppressVoicePreviewCompanion,
                       self.screenCaptureDepth == 0, !self.visualResultKeepsWindowsHidden,
                       self.model.mode != .listening else { return }
                 // Hover reveals the input without activating the app or
@@ -353,14 +502,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
     }
 
-    private func scheduleCompanionCollapse() {
+    private func canCollapseCompanion(allowUnentered: Bool = false) -> Bool {
+        guard !model.showingOnboarding, screenCaptureDepth == 0, !visualResultKeepsWindowsHidden,
+              model.isConversationVisible, !companionHovered,
+              companionHasEnteredSinceReveal || allowUnentered,
+              model.mode != .listening, model.pendingApproval == nil,
+              NSEvent.pressedMouseButtons == 0 else { return false }
+        if let editor = conversationPanel.firstResponder as? NSTextView, editor.hasMarkedText() { return false }
+        return true
+    }
+
+    private func scheduleCompanionCollapse(allowUnentered: Bool = false) {
+        guard canCollapseCompanion(allowUnentered: allowUnentered) else { return }
         hoverCloseTask?.cancel()
+        let closeID = UUID(), revealID = companionRevealID
+        hoverCloseID = closeID
         hoverCloseTask = Task { @MainActor [weak self] in
-            try? await Task.sleep(for: .milliseconds(550))
-            guard !Task.isCancelled, let self, !self.companionHovered,
-                  !self.companionPinned, !self.conversationPanel.isKeyWindow,
-                  self.model.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-                  !self.model.isBusy, self.model.pendingApproval == nil else { return }
+            try? await Task.sleep(for: .milliseconds(420))
+            guard let self else { return }
+            defer { if self.hoverCloseID == closeID { self.hoverCloseTask = nil } }
+            guard !Task.isCancelled, self.hoverCloseID == closeID, self.companionRevealID == revealID,
+                  self.canCollapseCompanion(allowUnentered: allowUnentered) else { return }
+            // A UI collapse preserves the draft, the running task and consent.
             self.hideConversation()
         }
     }
@@ -370,6 +533,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private func prepareWindowsForScreenCapture() {
         screenCaptureDepth += 1
         guard screenCaptureDepth == 1 else { return }
+        settleCompanionTransition()
         screenCaptureRestoreAllowed = true
         screenCaptureWasActive = NSApp.isActive
         hoverOpenTask?.cancel(); hoverCloseTask?.cancel()
@@ -444,6 +608,35 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             }
             self.updateStatusPanel(mode)
         }.store(in: &subscriptions)
+        model.$profile.map(\.language).removeDuplicates().dropFirst().sink { [weak self] language in
+            self?.setupApplicationMenu(language: language)
+        }.store(in: &subscriptions)
+        model.$profile.map(\.motion).removeDuplicates().dropFirst().sink { [weak self] _ in
+            // Published emits before the profile assignment; render once the
+            // new motion preference is visible, not on every name keystroke.
+            DispatchQueue.main.async { [weak self] in self?.renderCompanion(animated: false) }
+        }.store(in: &subscriptions)
+        model.$showingOnboarding.removeDuplicates().dropFirst().sink { [weak self] showing in
+            guard let self, !self.isSnapshot else { return }
+            self.pushToTalkSuppressed = true
+            self.pushToTalkHeld = false
+            self.hoverOpenTask?.cancel(); self.hoverCloseTask?.cancel()
+            if showing {
+                if self.model.mode == .listening { self.model.stop() }
+                self.showMain()
+            } else {
+                DispatchQueue.main.async { [weak self] in
+                    guard let self, !self.model.showingOnboarding else { return }
+                    self.mainWindow.orderOut(nil)
+                    self.showConversation()
+                }
+            }
+        }.store(in: &subscriptions)
+        model.$pendingApproval.removeDuplicates().dropFirst().sink { [weak self] pending in
+            if pending == nil {
+                DispatchQueue.main.async { [weak self] in self?.scheduleCompanionCollapse(allowUnentered: true) }
+            }
+        }.store(in: &subscriptions)
     }
 
     private func postKomekAutomation(_ active: Bool) {
@@ -461,12 +654,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         visualResultKeepsWindowsHidden = false
         hideConversation()
         constrain(mainWindow)
+        if mainWindow.isMiniaturized { mainWindow.deminiaturize(nil) }
         mainWindow.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
     }
 
     func showConversation() {
         guard screenCaptureDepth == 0 else { return }
+        guard !model.showingOnboarding, !suppressVoicePreviewCompanion else { showMain(); return }
         companionPinned = true
         if !model.isConversationVisible {
             // Explicit requests can move the companion to the user's screen;
@@ -480,6 +675,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     private func presentConversation() {
         guard screenCaptureDepth == 0 else { return }
+        guard !model.showingOnboarding else { showMain(); return }
+        guard !suppressVoicePreviewCompanion else { return }
         visualResultKeepsWindowsHidden = false
         renderCompanion(expanded: true)
         if companionPinned {
@@ -491,6 +688,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     func hideConversation() {
         companionPinned = false
         hoverOpenTask?.cancel(); hoverCloseTask?.cancel()
+        hoverOpenTask = nil; hoverCloseTask = nil
+        hoverOpenID = UUID(); hoverCloseID = UUID()
         if model.isConversationVisible { model.isConversationVisible = false }
         else { dismissConversation() }
     }
@@ -504,15 +703,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     func windowDidResignKey(_ notification: Notification) {
         guard screenCaptureDepth == 0, notification.object as? NSWindow === conversationPanel else { return }
         companionPinned = false
-        scheduleCompanionCollapse()
+        scheduleCompanionCollapse(allowUnentered: true)
     }
 
     func toggleConversation() {
+        guard !model.showingOnboarding, !suppressVoicePreviewCompanion else { showMain(); return }
         if model.isConversationVisible { hideConversation() } else { showConversation() }
     }
 
     func showGuide() {
-        model.page = .settings
+        model.beginSetup()
         showMain()
     }
 
@@ -548,9 +748,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         renderCompanion(animated: false)
     }
 
+    @objc private func accessibilityPresentationChanged() {
+        renderCompanion(animated: false)
+    }
+
     func windowShouldClose(_ sender: NSWindow) -> Bool {
         if sender === conversationPanel { hideConversation(); return false }
-        sender.orderOut(nil)
+        if sender.styleMask.contains(.miniaturizable) { sender.miniaturize(nil) }
+        else { sender.orderOut(nil) }
         return false
     }
 
@@ -564,6 +769,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     func applicationWillTerminate(_ notification: Notification) {
         model.stop()
+        stopCompanionTransition()
         hotkey?.setEnabled(false)
         modifierTimer?.invalidate()
         hoverTimer?.invalidate()
@@ -571,6 +777,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         if let keyMonitor { NSEvent.removeMonitor(keyMonitor) }
         if let globalKeyMonitor { NSEvent.removeMonitor(globalKeyMonitor) }
         NotificationCenter.default.removeObserver(self)
+        NSWorkspace.shared.notificationCenter.removeObserver(self)
         DistributedNotificationCenter.default().removeObserver(self)
     }
 
@@ -581,6 +788,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         // Read the hardware state, excluding keyboard events posted by tools.
         let flags = CGEventSource.flagsState(.hidSystemState)
         let modifiersHeld = flags.contains(.maskControl) && flags.contains(.maskAlternate)
+        if model.showingOnboarding {
+            // Finishing setup while keys are held must not open a late mic.
+            pushToTalkSuppressed = modifiersHeld
+            pushToTalkHeld = false
+            return
+        }
         let held = model.shortcutEnabled && modifiersHeld
         if !modifiersHeld { pushToTalkSuppressed = false }
         guard held != pushToTalkHeld else { return }
@@ -600,34 +813,54 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     @objc private func menuMain() { model.page = .home; showMain() }
     @objc private func menuHistory() { model.page = .history; showMain() }
     @objc private func menuSettings() { model.page = .settings; showMain() }
+    @objc private func menuSetup() { showGuide() }
+    @objc private func menuMinimize() {
+        if NSApp.keyWindow === conversationPanel { hideConversation(); return }
+        let target: NSWindow? = NSApp.keyWindow ?? mainWindow
+        guard let window = target else { return }
+        if window.styleMask.contains(.miniaturizable) { window.miniaturize(nil) }
+        else { window.orderOut(nil) }
+    }
+    @objc private func menuAbout() {
+        let previousWindows = Set(NSApp.windows.map(\.windowNumber))
+        NSApp.orderFrontStandardAboutPanel(nil)
+        let panel = aboutPanel ?? NSApp.windows.first(where: { !previousWindows.contains($0.windowNumber) })
+        panel?.styleMask.insert(.miniaturizable)
+        panel?.standardWindowButton(.closeButton)?.isHidden = true
+        aboutPanel = panel
+    }
     @objc private func menuQuit() { NSApp.terminate(nil) }
-    @objc private func menuNew() { model.newConversation(); showConversation() }
+    @objc private func menuNew() {
+        guard !model.showingOnboarding else { showMain(); return }
+        model.newConversation(); showConversation()
+    }
 
-    private func setupApplicationMenu() {
+    private func setupApplicationMenu(language: AppLanguage? = nil) {
+        func t(_ en: String, _ ru: String) -> String { language?.text(en, ru) ?? model.ui(en, ru) }
         let mainMenu = NSMenu()
         let appItem = NSMenuItem(); mainMenu.addItem(appItem)
         let appMenu = NSMenu(title: "Doppiko"); appItem.submenu = appMenu
-        let about = NSMenuItem(title: "О Doppiko", action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: "")
-        appMenu.addItem(about)
-        appMenu.addItem(item("Настройки…", #selector(menuSettings), ","))
+        appMenu.addItem(item(t("About Doppiko", "О Doppiko"), #selector(menuAbout), ""))
+        appMenu.addItem(item(t("Settings…", "Настройки…"), #selector(menuSettings), ","))
+        appMenu.addItem(item(t("Setup…", "Первое знакомство…"), #selector(menuSetup), ""))
         appMenu.addItem(.separator())
-        appMenu.addItem(withTitle: "Скрыть Doppiko", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
+        appMenu.addItem(withTitle: t("Hide Doppiko", "Скрыть Doppiko"), action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
         appMenu.addItem(.separator())
-        appMenu.addItem(item("Завершить Doppiko", #selector(menuQuit), "q"))
+        appMenu.addItem(item(t("Quit Doppiko", "Завершить Doppiko"), #selector(menuQuit), "q"))
         let fileItem = NSMenuItem(); mainMenu.addItem(fileItem)
-        let file = NSMenu(title: "Файл"); fileItem.submenu = file
-        file.addItem(item("Новый разговор", #selector(menuNew), "n"))
-        file.addItem(withTitle: "Закрыть окно", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
+        let file = NSMenu(title: t("File", "Файл")); fileItem.submenu = file
+        file.addItem(item(t("New chat", "Новый разговор"), #selector(menuNew), "n"))
+        file.addItem(item(t("Minimize window", "Свернуть окно"), #selector(menuMinimize), "w"))
         let editItem = NSMenuItem(); mainMenu.addItem(editItem)
-        let edit = NSMenu(title: "Правка"); editItem.submenu = edit
-        edit.addItem(withTitle: "Отменить", action: Selector(("undo:")), keyEquivalent: "z")
-        edit.addItem(withTitle: "Вырезать", action: #selector(NSText.cut(_:)), keyEquivalent: "x")
-        edit.addItem(withTitle: "Копировать", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
-        edit.addItem(withTitle: "Вставить", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
-        edit.addItem(withTitle: "Выбрать всё", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
+        let edit = NSMenu(title: t("Edit", "Правка")); editItem.submenu = edit
+        edit.addItem(withTitle: t("Undo", "Отменить"), action: Selector(("undo:")), keyEquivalent: "z")
+        edit.addItem(withTitle: t("Cut", "Вырезать"), action: #selector(NSText.cut(_:)), keyEquivalent: "x")
+        edit.addItem(withTitle: t("Copy", "Копировать"), action: #selector(NSText.copy(_:)), keyEquivalent: "c")
+        edit.addItem(withTitle: t("Paste", "Вставить"), action: #selector(NSText.paste(_:)), keyEquivalent: "v")
+        edit.addItem(withTitle: t("Select all", "Выбрать всё"), action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
         let windowItem = NSMenuItem(); mainMenu.addItem(windowItem)
-        let window = NSMenu(title: "Окно"); windowItem.submenu = window
-        window.addItem(withTitle: "Свернуть", action: #selector(NSWindow.performMiniaturize(_:)), keyEquivalent: "m")
+        let window = NSMenu(title: t("Window", "Окно")); windowItem.submenu = window
+        window.addItem(item(t("Minimize", "Свернуть"), #selector(menuMinimize), "m"))
         NSApp.windowsMenu = window
         NSApp.mainMenu = mainMenu
     }
@@ -645,12 +878,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private func takeSnapshots(to directory: URL) async {
         do {
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            // This diagnostic model has persistence disabled. Page captures
+            // must remain independent of the real user's first-run status.
+            model.showingOnboarding = false
             model.reducedMotion = true
             model.soundEnabled = false
             model.isKeyConfigured = KeychainStore.containsKey()
-            model.connectionStatus = model.isKeyConfigured ? "Ключ сохранён" : "Добавьте ключ OpenAI"
+            model.connectionStatus = model.isKeyConfigured ? model.ui("Connected", "Подключено") : model.ui("Add your OpenAI key", "Добавьте ключ OpenAI")
             model.refreshPermissions()
-            mainWindow.setContentSize(NSSize(width: 820, height: 600))
+            mainWindow.setContentSize(NSSize(width: 860, height: 640))
             for (page, name) in [(AppPage.home, "01-home"), (.settings, "02-settings"), (.history, "03-history"), (.addons, "15-addons")] {
                 model.page = page
                 try await Task.sleep(for: .milliseconds(400))
@@ -671,26 +907,31 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             try capture(conversationPanel, name: "07-top-handle", to: directory)
             // Exercise the actual hover reveal, without moving the hardware
             // pointer, recording audio, or sending a model request.
+            guard let screen = companionScreen else { throw snapshotFailure("No companion display") }
+            let exactTop = CGPoint(x: screen.frame.midX, y: screen.frame.maxY)
+            guard companionContainsPointer(exactTop, expanded: false) else {
+                throw snapshotFailure("The physical top edge did not activate the handle")
+            }
             conversationPanel.resignKey()
             companionHovered = true
             companionHoverChanged(true)
             try await Task.sleep(for: .milliseconds(280))
-            guard model.isConversationVisible, !conversationPanel.isKeyWindow else { throw CocoaError(.coderValueNotFound) }
+            guard model.isConversationVisible, !conversationPanel.isKeyWindow else { throw snapshotFailure("Hover reveal changed keyboard focus") }
             try capture(conversationPanel, name: "08-hover-expanded", to: directory)
             companionHovered = false
             companionHoverChanged(false)
             try await Task.sleep(for: .milliseconds(650))
-            guard !model.isConversationVisible else { throw CocoaError(.coderValueNotFound) }
+            guard !model.isConversationVisible else { throw snapshotFailure("Hover leave did not collapse") }
             try capture(conversationPanel, name: "09-hover-collapsed", to: directory)
             let collapsed = conversationPanel.frame
             prepareWindowsForScreenCapture()
             prepareWindowsForScreenCapture()
-            guard !conversationPanel.isVisible else { throw CocoaError(.coderValueNotFound) }
+            guard !conversationPanel.isVisible else { throw snapshotFailure("Capture did not hide the companion") }
             finishWindowsAfterScreenCapture(restore: true)
-            guard !conversationPanel.isVisible else { throw CocoaError(.coderValueNotFound) }
+            guard !conversationPanel.isVisible else { throw snapshotFailure("Nested capture restored the companion early") }
             finishWindowsAfterScreenCapture(restore: true)
             guard conversationPanel.isVisible, conversationPanel.frame == collapsed,
-                  !model.isConversationVisible else { throw CocoaError(.coderValueNotFound) }
+                  !model.isConversationVisible else { throw snapshotFailure("Nested capture lost collapsed geometry") }
             model.reducedMotion = false
             hideConversation()
             try await Task.sleep(for: .milliseconds(60))
@@ -699,23 +940,106 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             guard conversationPanel.isVisible, model.isConversationVisible, conversationPanel.alphaValue > 0.99,
                   abs(conversationPanel.frame.width - companionFrame(expanded: true).width) < 1,
                   abs(conversationPanel.frame.maxY - companionFrame(expanded: true).maxY) < 1 else {
-                throw CocoaError(.coderValueNotFound)
+                throw snapshotFailure("Rapid reopening lost visibility or its top anchor")
             }
             try capture(conversationPanel, name: "10-chat-reopened", to: directory)
             hideConversation()
             try await Task.sleep(for: .milliseconds(350))
+            let revealFramesBefore = companionTransitionFrameCount
+            let revealMotionExpected = !model.reducedMotion
             companionHovered = true
             companionHoverChanged(true)
-            try await Task.sleep(for: .milliseconds(210))
+            try await waitForSnapshotReveal(atLeast: 0.23)
+            let earlyProgress = companionMotion.sample.reveal
             try capture(conversationPanel, name: "12-reveal-early", to: directory)
-            try await Task.sleep(for: .milliseconds(100))
+            try await waitForSnapshotReveal(atLeast: 0.60)
+            let middleProgress = companionMotion.sample.reveal
             try capture(conversationPanel, name: "13-reveal-middle", to: directory)
-            try await Task.sleep(for: .milliseconds(240))
+            try await waitForSnapshotReveal(atLeast: 1)
+            let finalProgress = companionMotion.sample.reveal
             try capture(conversationPanel, name: "14-reveal-open", to: directory)
+            let revealFrameCount = companionTransitionFrameCount - revealFramesBefore
+            let earlyAlphaBounds = try snapshotAlphaBounds(name: "12-reveal-early", in: directory)
+            let middleAlphaBounds = try snapshotAlphaBounds(name: "13-reveal-middle", in: directory)
+            guard let earlyAlphaBounds, let middleAlphaBounds else {
+                throw snapshotFailure("A liquid reveal stage was entirely transparent")
+            }
+            if revealMotionExpected {
+                guard earlyProgress < middleProgress, middleProgress < finalProgress, revealFrameCount >= 5 else {
+                    throw snapshotFailure("The native liquid reveal did not produce distinct animated stages")
+                }
+                guard earlyAlphaBounds.minY > 0, middleAlphaBounds.minY > 0 else {
+                    throw snapshotFailure("The liquid cap was cropped by the live window bounds")
+                }
+            }
             model.reducedMotion = true
+
+            // A keyboard reveal outside the pointer stays usable. Once the
+            // pointer has entered, leaving collapses even a key, busy panel
+            // containing a draft; neither content nor work is discarded.
+            hideConversation()
+            companionHovered = false
+            showConversation()
+            companionHasEnteredSinceReveal = false
+            scheduleCompanionCollapse()
+            try await Task.sleep(for: .milliseconds(520))
+            guard model.isConversationVisible else { throw snapshotFailure("Keyboard reveal collapsed before the first pointer entry") }
+            let originalDraft = model.draft
+            let retainedDraft = "Keep this draft while the task runs."
+            model.draft = retainedDraft
+            model.setSnapshotState(.thinking)
+            companionHovered = true
+            companionHoverChanged(true)
+            companionHovered = false
+            companionHoverChanged(false)
+            try await Task.sleep(for: .milliseconds(540))
+            guard !model.isConversationVisible, model.draft == retainedDraft, model.mode == .thinking else {
+                throw snapshotFailure("Busy hover collapse lost the draft or the active task")
+            }
+            let logicalCollapsed = companionFrame(expanded: false)
+            let oldExpanded = companionFrame(expanded: true)
+            let oldOnlyPoint = CGPoint(x: oldExpanded.minX + 12, y: oldExpanded.minY + 12)
+            guard !CompanionGeometry.containsInclusive(oldOnlyPoint, in: logicalCollapsed),
+                  !companionContainsPointer(oldOnlyPoint, expanded: false) else {
+                throw snapshotFailure("The old expanded rectangle can reopen a collapsing panel")
+            }
+            model.draft = originalDraft
+
+            // Consent and a held recording are intentionally kept visible.
+            // Synthetic state changes never open a device or start a task.
+            showConversation()
+            companionHasEnteredSinceReveal = true
+            companionHovered = false
+            model.pendingApproval = "Native UI diagnostic consent"
+            guard !canCollapseCompanion() else { throw snapshotFailure("Consent can collapse before a decision") }
+            model.pendingApproval = nil
+            hoverCloseTask?.cancel(); hoverCloseTask = nil
+            model.setSnapshotState(.listening, microphoneReady: false)
+            guard !canCollapseCompanion() else { throw snapshotFailure("A held recording can collapse") }
+            hideConversation()
+            for (mode, name) in [(CompanionMode.thinking, "16-thinking"), (.working, "17-working"),
+                                 (.speaking, "18-speaking"), (.listening, "19-microphone-preparing")] {
+                model.setSnapshotState(mode)
+                try await Task.sleep(for: .milliseconds(180))
+                try capture(conversationPanel, name: name, to: directory)
+            }
+            model.setSnapshotState(.idle)
+
+            let setupCount = try await takeOnboardingSnapshots(to: directory)
             let checks: [String: Any] = ["passed": true, "singleCompanionWindow": true,
+                "physicalTopEdgeActivates": true, "oldExpandedBoundsDoNotReactivate": true,
                 "hoverExpanded": true, "hoverDidNotBecomeKey": true, "hoverCollapsed": true,
+                "keyboardRevealWaitsForFirstEntry": true, "keyBusyDraftCollapsed": true,
+                "draftRetained": true, "busyStateRetained": true,
+                "consentProtected": true, "heldRecordingProtected": true,
                 "collapsedRestoredAfterNestedCapture": true, "rapidReopen": true,
+                "liquidRevealProgress": [earlyProgress, middleProgress, finalProgress],
+                "liquidRevealFrameCount": revealFrameCount,
+                "liquidEarlyAlphaBounds": [earlyAlphaBounds.minX, earlyAlphaBounds.minY, earlyAlphaBounds.width, earlyAlphaBounds.height],
+                "liquidMiddleAlphaBounds": [middleAlphaBounds.minX, middleAlphaBounds.minY, middleAlphaBounds.width, middleAlphaBounds.height],
+                "liquidRevealMotionEnabled": revealMotionExpected,
+                "lowPowerMode": ProcessInfo.processInfo.isLowPowerModeEnabled,
+                "onboardingStepsRendered": setupCount, "onboardingCallbacksInvoked": 0,
                 "topAnchor": conversationPanel.frame.maxY, "screenTop": companionScreen?.frame.maxY ?? 0,
                 "hardwareMouseEvents": false, "apiUsed": false]
             try JSONSerialization.data(withJSONObject: checks, options: [.prettyPrinted, .sortedKeys])
@@ -727,6 +1051,70 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             fputs("DOPPIKO_SNAPSHOT_ERROR \(error)\n", stderr)
             NSApp.terminate(nil)
         }
+    }
+
+    private func snapshotFailure(_ description: String) -> NSError {
+        NSError(domain: "Doppiko.NativeSnapshot", code: 1,
+                userInfo: [NSLocalizedDescriptionKey: description])
+    }
+
+    private func waitForSnapshotReveal(atLeast progress: CGFloat) async throws {
+        let deadline = CACurrentMediaTime() + 1.5
+        while companionMotion.sample.reveal < progress {
+            guard CACurrentMediaTime() < deadline else { throw snapshotFailure("Timed out waiting for liquid reveal") }
+            try await Task.sleep(for: .milliseconds(5))
+        }
+    }
+
+    private func snapshotAlphaBounds(name: String, in directory: URL) throws -> CGRect? {
+        let data = try Data(contentsOf: directory.appendingPathComponent(name + ".png"))
+        guard let rep = NSBitmapImageRep(data: data), rep.hasAlpha, rep.bitsPerSample == 8,
+              let bytes = rep.bitmapData else { throw snapshotFailure("Could not inspect reveal alpha") }
+        let pixelStride = rep.bitsPerPixel / 8
+        guard pixelStride >= rep.samplesPerPixel else { throw snapshotFailure("Unexpected reveal pixel layout") }
+        var alpha = rep.bitmapFormat.contains(.alphaFirst) ? 0 : rep.samplesPerPixel - 1
+        if rep.bitmapFormat.contains(.thirtyTwoBitLittleEndian), pixelStride == 4 { alpha = 3 - alpha }
+        var minX = rep.pixelsWide, minY = rep.pixelsHigh, maxX = -1, maxY = -1
+        for y in 0..<rep.pixelsHigh {
+            let row = bytes.advanced(by: y * rep.bytesPerRow)
+            for x in 0..<rep.pixelsWide where row[x * pixelStride + alpha] > 0 {
+                minX = min(minX, x); minY = min(minY, y)
+                maxX = max(maxX, x); maxY = max(maxY, y)
+            }
+        }
+        guard maxX >= minX, maxY >= minY else { return nil }
+        return CGRect(x: CGFloat(minX), y: CGFloat(minY), width: CGFloat(maxX - minX + 1), height: CGFloat(maxY - minY + 1))
+    }
+
+    private func takeOnboardingSnapshots(to directory: URL) async throws -> Int {
+        // Every callback is inert and counted: even an accidental onAppear
+        // invocation fails this diagnostic instead of requesting access.
+        var callbackCount = 0
+        let demoProfile = DoppikoUserProfile(language: .english, displayName: "Alex",
+                                             motion: .balanced, voice: "marin")
+        let readyPermissions = SetupPermissions(microphone: true, screen: true, accessibility: true)
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 760, height: 660),
+                              styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.backgroundColor = NSColor(white: 10.0 / 255, alpha: 1)
+        window.appearance = NSAppearance(named: .darkAqua)
+        window.center()
+        defer { window.orderOut(nil) }
+        for step in OnboardingStep.allCases {
+            let view = OnboardingView(profile: .constant(demoProfile), apiKey: .constant(""),
+                                      isKeyConfigured: true, permissions: readyPermissions, initialStep: step,
+                                      onSaveKey: { callbackCount += 1 },
+                                      onPermission: { _ in callbackCount += 1 },
+                                      onPreviewVoice: { callbackCount += 1 },
+                                      onRestart: { callbackCount += 1 },
+                                      onComplete: { callbackCount += 1 })
+            window.contentView = NSHostingView(rootView: view)
+            window.orderFront(nil)
+            try await Task.sleep(for: .milliseconds(540))
+            try capture(window, name: String(format: "%02d-setup-%@", 20 + step.rawValue, String(describing: step)), to: directory)
+        }
+        guard callbackCount == 0 else { throw snapshotFailure("Rendering setup invoked a side-effect callback") }
+        return OnboardingStep.allCases.count
     }
 
 }

@@ -13,7 +13,10 @@ final class DrawingWorkspace: NSObject, NSWindowDelegate {
     private var undoButton: NSButton?
     private var clearButton: NSButton?
     private var countLabel: NSTextField?
-    private var title = "Рисунок"
+    private var saveButton: NSButton?
+    private var language: AppLanguage { DoppikoUserProfile.load().language }
+    private func t(_ en: String, _ ru: String) -> String { language.text(en, ru) }
+    private var title = "Drawing"
 
     var shapeCount: Int { document.shapes.count }
     var isVisible: Bool { window?.isVisible == true }
@@ -107,19 +110,20 @@ final class DrawingWorkspace: NSObject, NSWindowDelegate {
 
     func windowShouldClose(_ sender: NSWindow) -> Bool {
         canvas?.finishAnimation()
-        sender.orderOut(nil)
+        sender.miniaturize(nil)
         return false
     }
 
     private func makeWindowIfNeeded() {
         guard window == nil else { return }
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1000, height: 744),
-            styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
+            styleMask: [.titled, .miniaturizable, .resizable], backing: .buffered, defer: false)
         window.title = "Doppiko — " + title
         window.minSize = NSSize(width: 640, height: 492)
         window.isReleasedWhenClosed = false
         window.backgroundColor = .white
-        window.appearance = NSAppearance(named: .aqua)
+        window.appearance = NSAppearance(named: .darkAqua)
+        window.standardWindowButton(.closeButton)?.isHidden = true
         window.delegate = self
         window.identifier = NSUserInterfaceItemIdentifier("DoppikoDrawingWorkspace")
         window.setFrameAutosaveName("DoppikoDrawingWorkspace")
@@ -127,13 +131,16 @@ final class DrawingWorkspace: NSObject, NSWindowDelegate {
         let content = NSView()
         let bar = NSView()
         bar.wantsLayer = true
-        bar.layer?.backgroundColor = NSColor(calibratedWhite: 0.97, alpha: 1).cgColor
+        bar.layer?.backgroundColor = NSColor(calibratedWhite: 0.085, alpha: 1).cgColor
         let stack = NSStackView()
         stack.orientation = .horizontal; stack.spacing = 10
-        let undo = button("Отменить", action: #selector(undoAction))
-        undo.toolTip = "Отменить последний шаг рисунка"
-        let clear = button("Очистить", action: #selector(clearAction))
-        let save = button("Сохранить PNG…", action: #selector(saveAction))
+        let undo = button(t("Undo", "Отменить"), action: #selector(undoAction))
+        undo.image = NSImage(systemSymbolName: "arrow.uturn.backward", accessibilityDescription: nil); undo.imagePosition = .imageLeading
+        undo.toolTip = t("Undo last drawing step", "Отменить последний шаг рисунка")
+        let clear = button(t("Clear", "Очистить"), action: #selector(clearAction))
+        clear.image = NSImage(systemSymbolName: DoppikoIcon.trash.systemName, accessibilityDescription: nil); clear.imagePosition = .imageLeading
+        let save = button(t("Save PNG…", "Сохранить PNG…"), action: #selector(saveAction))
+        save.image = NSImage(systemSymbolName: "square.and.arrow.down", accessibilityDescription: nil); save.imagePosition = .imageLeading
         let count = NSTextField(labelWithString: "1000 × 700")
         count.font = .systemFont(ofSize: 11)
         count.textColor = .secondaryLabelColor
@@ -160,12 +167,12 @@ final class DrawingWorkspace: NSObject, NSWindowDelegate {
         window.contentView = content
         window.center()
         self.window = window; self.canvas = canvas
-        undoButton = undo; clearButton = clear; countLabel = count
+        undoButton = undo; clearButton = clear; saveButton = save; countLabel = count
     }
 
     private func button(_ title: String, action: Selector) -> NSButton {
         let button = NSButton(title: title, target: self, action: action)
-        button.bezelStyle = .rounded; button.controlSize = .small
+        button.bezelStyle = .inline; button.isBordered = false; button.controlSize = .small
         button.font = .systemFont(ofSize: 11)
         return button
     }
@@ -173,7 +180,9 @@ final class DrawingWorkspace: NSObject, NSWindowDelegate {
     private func refreshControls() {
         undoButton?.isEnabled = document.canUndo
         clearButton?.isEnabled = !document.shapes.isEmpty
-        countLabel?.stringValue = "\(document.shapes.count) объектов · 1000 × 700"
+        countLabel?.stringValue = "\(document.shapes.count) · 1000 × 700"
+        undoButton?.title = t("Undo", "Отменить"); clearButton?.title = t("Clear", "Очистить")
+        saveButton?.title = t("Save PNG…", "Сохранить PNG…")
     }
 
     private func clear() {
@@ -191,7 +200,7 @@ final class DrawingWorkspace: NSObject, NSWindowDelegate {
     @objc private func saveAction() {
         guard let window else { return }
         let panel = NSSavePanel()
-        panel.title = "Сохранить рисунок"
+        panel.title = t("Save drawing", "Сохранить рисунок")
         panel.allowedContentTypes = [.png]
         panel.canCreateDirectories = true
         panel.nameFieldStringValue = title.replacingOccurrences(of: "/", with: "-") + ".png"
@@ -203,13 +212,13 @@ final class DrawingWorkspace: NSObject, NSWindowDelegate {
     }
 
     private static func validatedTitle(_ value: Any?) throws -> String {
-        guard let value else { return "Рисунок" }
+        guard let value else { return DoppikoUserProfile.load().language.text("Drawing", "Рисунок") }
         guard let string = value as? String, string.count <= 80 else {
             throw CanvasValidationError.invalid("title must be a string of at most 80 characters.")
         }
         let title = string.unicodeScalars.filter { !CharacterSet.controlCharacters.contains($0) }
             .map(String.init).joined().trimmingCharacters(in: .whitespacesAndNewlines)
-        return title.isEmpty ? "Рисунок" : title
+        return title.isEmpty ? DoppikoUserProfile.load().language.text("Drawing", "Рисунок") : title
     }
 }
 
@@ -228,11 +237,16 @@ private final class DrawingCanvasView: NSView {
     @discardableResult func setShapes(_ shapes: [CanvasShape], animatingFrom index: Int? = nil) -> TimeInterval {
         animationTimer?.invalidate(); animationTimer = nil
         let now = ProcessInfo.processInfo.systemUptime
-        let reducedMotion = UserDefaults.standard.bool(forKey: "doppiko.reducedMotion")
+        let profile = DoppikoUserProfile.load()
+        let reducedMotion = profile.motion.reducesMotion
+            || UserDefaults.standard.bool(forKey: "doppiko.reducedMotion")
+            || NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+            || ProcessInfo.processInfo.isLowPowerModeEnabled
+        let scale = profile.motion.durationScale
         entries = shapes.enumerated().map { offset, shape in
             let animated = !reducedMotion && index.map { offset >= $0 } == true
-            let delay = animated ? min(1.8, Double(offset - (index ?? 0)) * 0.045) : 0
-            return Entry(shape: shape, startedAt: animated ? now + delay : now - 1, duration: animated ? 0.24 : 0)
+            let delay = animated ? min(1.8, Double(offset - (index ?? 0)) * 0.045) * scale : 0
+            return Entry(shape: shape, startedAt: animated ? now + delay : now - 1, duration: animated ? 0.24 * scale : 0)
         }
         let duration = max(0, (entries.map { $0.startedAt + $0.duration }.max() ?? now) - now)
         if duration > 0 {

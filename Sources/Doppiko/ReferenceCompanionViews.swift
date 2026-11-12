@@ -1,6 +1,5 @@
 // Cursor geometry adapted from farzaa/clicky. MIT license in Resources/ThirdPartyNotices.txt.
 import AppKit
-import Combine
 import SwiftUI
 
 @MainActor
@@ -15,34 +14,65 @@ struct QuickControlsView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 20) {
             HStack {
+                DoppikoCursorMark(size: 18, reducedMotion: model.reducedMotion)
                 Text("doppiko").font(DoppikoTheme.brand(15)).tracking(-0.3)
                 Spacer()
-                IconButton(symbol: "xmark", label: "Закрыть", size: 24) { close() }
             }
             VStack(alignment: .leading, spacing: 7) {
-                Text(model.statusText).font(DoppikoTheme.font(14, weight: .medium))
-                Text("Control + Option — удерживать для записи.").font(DoppikoTheme.font(11)).foregroundStyle(DoppikoTheme.secondary)
-                Text("Escape — остановить всё.").font(DoppikoTheme.font(11)).foregroundStyle(DoppikoTheme.secondary)
+                Text(status).font(DoppikoTheme.font(14, weight: .medium))
+                HStack(spacing: 7) {
+                    Text("⌃⌥").font(.system(size: 11, design: .monospaced))
+                    Text(model.ui("Talk", "Говорить"))
+                    Spacer()
+                    Text("Esc").font(.system(size: 10, design: .monospaced))
+                    Text(model.ui("Stop", "Стоп"))
+                }.font(DoppikoTheme.font(11)).foregroundStyle(DoppikoTheme.secondary)
             }
             Button(action: openConversation) {
-                HStack { Text("Открыть разговор"); Spacer(); Text("⌥ Space").font(.system(size: 10, design: .monospaced)) }
+                HStack {
+                    DoppikoSymbol(.chat, size: 13)
+                    Text(model.ui("Chat", "Чат"))
+                    Spacer()
+                    Text("⌥ Space").font(.system(size: 10, design: .monospaced))
+                }
             }.buttonStyle(DoppikoButtonStyle(primary: true))
-            Toggle("Контекст экрана", isOn: $model.screenEnabled).toggleStyle(.switch).controlSize(.small)
-            Toggle("Управление Mac", isOn: $model.computerEnabled).toggleStyle(.switch).controlSize(.small)
+            Toggle(isOn: $model.screenEnabled) {
+                Label { Text(model.ui("Screen", "Экран")) } icon: { DoppikoSymbol(.screen, size: 13) }
+            }.toggleStyle(.switch).controlSize(.small)
+            Toggle(isOn: $model.computerEnabled) {
+                Label { Text(model.ui("Control Mac", "Управлять Mac")) } icon: { DoppikoSymbol(.computer, size: 13) }
+            }.toggleStyle(.switch).controlSize(.small)
             if model.isBusy {
-                Button("Остановить") { model.stop() }.buttonStyle(DoppikoButtonStyle())
+                Button { model.stop() } label: {
+                    Label { Text(model.ui("Stop", "Остановить")) } icon: { DoppikoSymbol(.stop, size: 10) }
+                }.buttonStyle(DoppikoButtonStyle())
             }
             Divider().overlay(DoppikoTheme.line)
             HStack {
-                Text(String(format: "Расход ≈ $%.3f", model.spentUSD)).font(DoppikoTheme.font(10)).foregroundStyle(DoppikoTheme.secondary)
+                Text(String(format: "≈ $%.3f", model.spentUSD)).font(DoppikoTheme.font(10)).foregroundStyle(DoppikoTheme.secondary)
+                    .accessibilityLabel(model.ui("Estimated usage", "Примерный расход"))
                 Spacer()
-                Button(action: showSettings) { Image(systemName: "slider.horizontal.3") }.buttonStyle(.plain).help("Настройки")
-                Button(action: quit) { Image(systemName: "power") }.buttonStyle(.plain).help("Завершить Doppiko")
+                Button(action: replayOnboarding) { DoppikoSymbol(.person, size: 14) }
+                    .buttonStyle(.plain).help(model.ui("Setup", "Знакомство"))
+                    .accessibilityLabel(model.ui("Setup", "Знакомство"))
+                Button(action: showSettings) { DoppikoSymbol(.settings, size: 14) }
+                    .buttonStyle(.plain).help(model.ui("Settings", "Настройки"))
+                    .accessibilityLabel(model.ui("Settings", "Настройки"))
             }
         }.font(DoppikoTheme.font(12)).foregroundStyle(DoppikoTheme.ink)
             .padding(16).frame(width: 280).background(DoppikoTheme.paper)
             .clipShape(RoundedRectangle(cornerRadius: 10))
             .preferredColorScheme(.dark)
+    }
+
+    private var status: String {
+        switch model.mode {
+        case .idle: return model.ui("Ready", "Готов")
+        case .listening: return model.ui("Listening", "Слушаю")
+        case .thinking: return model.ui("Thinking", "Думаю")
+        case .working: return model.ui("Working", "Выполняю")
+        case .speaking: return model.ui("Speaking", "Отвечаю")
+        }
     }
 }
 
@@ -67,9 +97,9 @@ struct ReferenceTriangle: Shape {
 struct FollowingCursorView: View {
     @ObservedObject var model: AppModel
     let screenFrame: CGRect
+    @Environment(\.accessibilityReduceMotion) private var systemReducedMotion
     @State private var cursorPosition: CGPoint
     @State private var mouseIsOnScreen: Bool
-    private let trackingTimer = Timer.publish(every: 1.0 / 30.0, on: .main, in: .common).autoconnect()
 
     init(model: AppModel, screenFrame: CGRect) {
         self.model = model
@@ -83,7 +113,7 @@ struct FollowingCursorView: View {
         ZStack(alignment: .topLeading) {
             Color.clear
 
-            // Keep all three states mounted and cross-fade them in place.
+            // Pointer geometry and screen coordinates remain unchanged.
             ReferenceTriangle()
                 .fill(DoppikoTheme.ink)
                 .overlay(ReferenceTriangle().stroke(Color.black.opacity(0.65), lineWidth: 0.7))
@@ -92,13 +122,15 @@ struct FollowingCursorView: View {
                 .opacity(showCursor ? 1 : 0)
                 .position(cursorPosition)
 
-            ReferenceWaveformView(active: model.mode == .listening, reducedMotion: model.reducedMotion)
-                .opacity(isVisible && model.mode == .listening ? 1 : 0)
-                .position(cursorPosition)
+            if isVisible && model.mode == .listening {
+                ReferenceMicrophoneSignal(meter: model.microphoneMeter, reducedMotion: model.reducedMotion)
+                    .position(cursorPosition)
+            }
 
-            ReferenceSpinnerView(active: isProcessing, reducedMotion: model.reducedMotion)
-                .opacity(isVisible && isProcessing ? 1 : 0)
-                .position(cursorPosition)
+            if isVisible && isProcessing {
+                ReferenceSpinnerView(reducedMotion: model.reducedMotion)
+                    .position(cursorPosition)
+            }
 
             if isVisible && (model.mode == .speaking || model.mode == .listening) {
                 Text(bubbleText)
@@ -120,31 +152,37 @@ struct FollowingCursorView: View {
         .allowsHitTesting(false)
         .accessibilityHidden(true)
         .preferredColorScheme(.dark)
-        .animation(model.reducedMotion ? nil : .easeOut(duration: 0.08), value: cursorPosition)
-        .animation(model.reducedMotion ? nil : .easeInOut(duration: 0.18), value: model.mode)
-        .animation(model.reducedMotion ? nil : .easeOut(duration: 0.2), value: isVisible)
-        .onReceive(trackingTimer) { _ in
-            guard model.buddyVisible && model.mode != .idle else {
+        .animation(motionDisabled ? nil : .easeOut(duration: 0.08), value: cursorPosition)
+        .animation(motionDisabled ? nil : .easeInOut(duration: 0.18), value: model.mode)
+        .animation(motionDisabled ? nil : .easeOut(duration: 0.2), value: isVisible)
+        .task(id: trackingActive) { @MainActor in
+            guard trackingActive else {
                 mouseIsOnScreen = false
                 return
             }
-            let mouse = NSEvent.mouseLocation
-            mouseIsOnScreen = screenFrame.contains(mouse)
-            if mouseIsOnScreen {
-                let point = Self.position(for: mouse, in: screenFrame)
-                if point != cursorPosition { cursorPosition = point }
+            while !Task.isCancelled {
+                let mouse = NSEvent.mouseLocation
+                mouseIsOnScreen = screenFrame.contains(mouse)
+                if mouseIsOnScreen {
+                    let point = Self.position(for: mouse, in: screenFrame)
+                    if point != cursorPosition { cursorPosition = point }
+                }
+                do { try await Task.sleep(for: .milliseconds(33)) }
+                catch { break }
             }
         }
     }
 
     private var isVisible: Bool { model.buddyVisible && mouseIsOnScreen && model.mode != .idle }
+    private var trackingActive: Bool { model.buddyVisible && model.mode != .idle }
+    private var motionDisabled: Bool { model.reducedMotion || systemReducedMotion }
     private var showCursor: Bool { isVisible && (model.mode == .idle || model.mode == .speaking) }
     private var isProcessing: Bool { model.mode == .thinking || model.mode == .working }
     private var bubbleWidth: CGFloat { model.mode == .listening ? 108 : min(230, max(140, screenFrame.width - 60)) }
 
     private var bubbleText: String {
-        if model.mode == .listening { return "Слушаю…" }
-        let answer = model.messages.last(where: { $0.role == .assistant })?.text ?? "Готов помочь."
+        if model.mode == .listening { return model.ui("Listening…", "Слушаю…") }
+        let answer = model.messages.last(where: { $0.role == .assistant })?.text ?? model.ui("Ready.", "Готов помочь.")
         let compact = answer.components(separatedBy: .whitespacesAndNewlines).filter { !$0.isEmpty }.joined(separator: " ")
         return compact.count > 80 ? String(compact.prefix(80)) + "…" : compact
     }
@@ -164,45 +202,31 @@ struct FollowingCursorView: View {
     }
 }
 
-private struct ReferenceWaveformView: View {
-    let active: Bool
+private struct ReferenceMicrophoneSignal: View {
+    @ObservedObject var meter: VoiceCapture
     let reducedMotion: Bool
-    private let profile: [CGFloat] = [0.4, 0.7, 1, 0.7, 0.4]
 
     var body: some View {
-        TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: !active || reducedMotion)) { context in
-            HStack(alignment: .center, spacing: 2) {
-                ForEach(0..<5, id: \.self) { index in
-                    RoundedRectangle(cornerRadius: 1.5, style: .continuous)
-                        .fill(DoppikoTheme.ink)
-                        .frame(width: 2, height: height(index, time: context.date.timeIntervalSinceReferenceDate))
-                }
-            }
+        DoppikoCursorMark(size: 18, active: true, reducedMotion: reducedMotion,
+                          level: meter.isRecording ? meter.level : 0)
             .padding(5)
-            .background(DimensionGlass(radius: 10))
-        }
-    }
-
-    private func height(_ index: Int, time: Double) -> CGFloat {
-        guard !reducedMotion else { return 3 + 7 * profile[index] }
-        let phase = time * 7 + Double(index) * 0.7
-        return 3 + (CGFloat(sin(phase) + 1) / 2 * 10 * profile[index])
+            .background(Color(white: 0.15), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
     }
 }
 
 private struct ReferenceSpinnerView: View {
-    let active: Bool
     let reducedMotion: Bool
+    @Environment(\.accessibilityReduceMotion) private var systemReducedMotion
 
     var body: some View {
-        TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: !active || reducedMotion)) { context in
-            Circle()
-                .trim(from: 0.15, to: 0.85)
-                .stroke(DoppikoTheme.ink, style: StrokeStyle(lineWidth: 1.5, lineCap: .round))
-                .frame(width: 14, height: 14)
-                .rotationEffect(.degrees(reducedMotion ? 0 : context.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 0.8) / 0.8 * 360))
-                .padding(5)
-                .background(DimensionGlass(radius: 10))
+        Group {
+            if reducedMotion || systemReducedMotion {
+                DoppikoSymbol(.computer, size: 14)
+            } else {
+                ProgressView().controlSize(.small).tint(DoppikoTheme.ink)
+            }
         }
+        .frame(width: 16, height: 16).padding(5)
+        .background(Color(white: 0.15), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
     }
 }

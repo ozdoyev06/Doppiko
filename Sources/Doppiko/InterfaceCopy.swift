@@ -1,0 +1,59 @@
+import Foundation
+
+/// Translate application-authored status text only. User messages, model
+/// replies, document text and unknown system details remain untouched.
+@MainActor
+extension AppModel {
+    func runtimeCopy(_ value: String) -> String {
+        guard profile.language == .english else { return value }
+        let copy: [String: String] = [
+            "Готов": "Ready", "Думаю": "Thinking", "Выполняю": "Working", "Отвечаю": "Speaking",
+            "Нужна помощь": "Needs attention", "Остановлено": "Stopped",
+            "Включаю микрофон": "Starting microphone", "Распознаю речь": "Transcribing",
+            "Слушаю — говорите и показывайте курсором": "Listening",
+            "Добавьте ключ OpenAI": "Add an OpenAI key", "Ключ сохранён": "Key saved",
+            "Ключ сохранён в Keychain": "Key saved in Keychain",
+            "Доступ к Mac настроен": "Mac access is ready",
+            "Разрешите Doppiko доступ к микрофону в настройках macOS.": "Allow microphone access in macOS settings.",
+            "Не удалось включить микрофон. Проверьте выбранное устройство ввода.": "Microphone unavailable. Check the input device in macOS.",
+            "На диске недостаточно места для записи голоса. Освободите место и повторите запись.": "Not enough disk space to record. Free some space and try again.",
+            "Запись слишком короткая. Удерживайте Control + Option, пока говорите.": "Hold Control + Option while speaking.",
+            "Запись отменена.": "Recording cancelled.",
+            "Запись прервалась до отправки. Команда не отправлена; проверьте микрофон и повторите запись.": "Recording interrupted. Nothing was sent. Check the microphone and try again.",
+            "Запись ещё не успела начаться. Удерживайте ⌃⌥ до индикатора «Слушаю».": "Wait for Listening before releasing Control + Option.",
+            "Добавьте OpenAI API key в настройках.": "Add your OpenAI API key in Settings.",
+            "Проверьте формат API key.": "Check the API key format.",
+            "Не удалось открыть системный Keychain. Разрешите Doppiko доступ к ключу.": "Allow Doppiko to access its key in Keychain.",
+            "OpenAI вернул ответ в неподдерживаемом формате. Уточните запрос.": "OpenAI returned an unsupported response. Try a clearer request.",
+            "OpenAI не завершил ответ. Команды этого ответа не выполнены. Уточните следующий короткий шаг.": "OpenAI returned an incomplete response. No actions were run. Try a shorter next step.",
+            "OpenAI не завершил обработку запроса. Команды этого ответа не выполнены. Попробуйте позже.": "OpenAI could not finish the request. No actions were run. Try again later.",
+            "OpenAI остановил формирование ответа фильтром. Переформулируйте запрос.": "OpenAI stopped this response. Rephrase the request.",
+            "OpenAI вернул некорректные параметры команды. Команды этого ответа не выполнены. Попробуйте более короткий шаг.": "OpenAI returned invalid action parameters. No actions were run. Try a shorter step.",
+            "Озвучка OpenAI не завершилась. Текст ответа сохранён.": "Voice playback could not finish. The text is still available.",
+            "OpenAI не ответил вовремя. Запрос остановлен.": "OpenAI timed out. The request stopped.",
+            "Слишком большой запрос. Сократите текст или запись.": "The request is too large. Shorten the text or recording.",
+            "OpenAI отклонил API key. Проверьте его в настройках.": "OpenAI rejected the key. Check it in Settings.",
+            "У этого API key нет доступа к выбранной модели OpenAI.": "This key cannot access the selected OpenAI model.",
+            "Выбранная модель или API недоступны для этого проекта OpenAI.": "This model or API is unavailable to your OpenAI project.",
+            "OpenAI сообщает об исчерпанной квоте проекта. Проверьте billing и лимит проекта.": "Your OpenAI project has no remaining quota. Check billing and project limits.",
+            "Контекст экрана выключен.": "Screen context is off.",
+            "Контекст экрана отключён в Doppiko. Включите «Экран» в настройках приложения; повторно выдавать разрешение macOS не нужно.": "Screen context is off in Doppiko. Enable Screen in Settings; macOS permission does not need to be granted again.",
+            "Не удалось получить изображение экрана.": "Could not capture the screen.",
+            "Разрешите запись экрана для Doppiko в настройках macOS. После изменения разрешения может потребоваться перезапуск приложения.": "Allow Screen Recording for Doppiko in macOS Settings. A restart may be needed after granting access.",
+            "Разрешите Doppiko управление компьютером в разделе «Универсальный доступ».": "Allow Doppiko in Accessibility in macOS Settings.",
+            "Mac заблокирован. Разблокируйте его, чтобы Doppiko видел рабочий стол и выполнял действия. Разрешения менять не нужно.": "Unlock your Mac to use screen context and computer actions. Permissions do not need to change.",
+            "Экран Mac спит. Разбудите его и повторите запрос.": "Wake the display and try again.",
+            "Координаты действия выходят за пределы текущего снимка.": "The action is outside the current screen image.",
+            "Управление остановлено.": "Computer control stopped.",
+            "Приложение не найдено на этом Mac.": "The app was not found on this Mac.",
+            "OpenAI не вернул ответ. Попробуйте короткий запрос.": "OpenAI returned no response. Try a shorter request.",
+            "В записи не удалось разобрать речь. Проверьте выбранный микрофон и повторите фразу.": "No speech was recognized. Check the selected microphone and try again.",
+            "Разрешите Doppiko доступ к экрану в настройках macOS.": "Allow screen access in macOS settings.",
+            "Разрешите Doppiko «Универсальный доступ» в настройках macOS.": "Allow Accessibility access in macOS settings."
+        ]
+        if let translated = copy[value] { return translated }
+        if value.hasPrefix("OpenAI временно ограничил") { return "OpenAI is temporarily limiting requests. Try again after the cooldown." }
+        if value.hasPrefix("Ответ OpenAI достиг лимита длины") { return "The response reached its length limit. No actions were run. Try a shorter step." }
+        return value
+    }
+}

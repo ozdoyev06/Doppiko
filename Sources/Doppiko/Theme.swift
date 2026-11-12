@@ -128,14 +128,16 @@ extension View {
 
 struct DoppikoButtonStyle: ButtonStyle {
     var primary = false
+    @Environment(\.accessibilityReduceMotion) private var systemReducedMotion
+    @Environment(\.doppikoMotionScale) private var motionScale
     func makeBody(configuration: Configuration) -> some View {
         configuration.label.font(DoppikoTheme.font(13, weight: .medium))
             .padding(.horizontal, 14).padding(.vertical, 9)
             .foregroundStyle(primary ? DoppikoTheme.paper : DoppikoTheme.ink)
             .background(primary ? Color.white : Color.white.opacity(configuration.isPressed ? 0.095 : 0.055), in: Capsule())
-            .scaleEffect(configuration.isPressed ? 0.96 : 1)
+            .scaleEffect(configuration.isPressed && !systemReducedMotion && motionScale > 0 ? 0.97 : 1)
             .opacity(configuration.isPressed ? 0.78 : 1)
-            .animation(.easeOut(duration: 0.15), value: configuration.isPressed)
+            .animation(systemReducedMotion || motionScale == 0 ? nil : .easeOut(duration: 0.15 * motionScale), value: configuration.isPressed)
     }
 }
 
@@ -145,15 +147,18 @@ struct IconButton: View {
     var size: CGFloat = 32
     var action: () -> Void
     @State private var hovering = false
+    @Environment(\.accessibilityReduceMotion) private var systemReducedMotion
+    @Environment(\.doppikoMotionScale) private var motionScale
     var body: some View {
         Button(action: action) {
-            Image(systemName: symbol).font(.system(size: 13, weight: .regular))
+            Image(systemName: symbol).font(.system(size: 13, weight: .regular, design: .rounded))
+                .symbolRenderingMode(.monochrome)
                 .frame(width: size, height: size)
                 .background(hovering ? Color.white.opacity(0.065) : .clear, in: Circle())
                 .contentShape(Rectangle())
         }.buttonStyle(.plain).foregroundStyle(hovering ? DoppikoTheme.ink : DoppikoTheme.muted)
             .help(label).accessibilityLabel(label).onHover { hovering = $0 }
-            .animation(.easeOut(duration: 0.15), value: hovering)
+            .animation(systemReducedMotion || motionScale == 0 ? nil : .easeOut(duration: 0.15 * motionScale), value: hovering)
     }
 }
 
@@ -166,55 +171,6 @@ struct ShortcutBadge: View {
     }
 }
 
-/// A single, quiet Doppiko mark. Its small changes follow real interaction
-/// states rather than a simulated sound meter or decorative particle loop.
-struct DoppikoDropMark: View {
-    var size: CGFloat = 22
-    var active = false
-    var reducedMotion = false
-    /// A measured microphone level, supplied only by the listening capsule.
-    /// Ordinary brand marks and offline previews keep the default zero.
-    var level: Double = 0
-    @State private var hovered = false
-
-    private var signal: CGFloat {
-        guard active, !reducedMotion, level.isFinite else { return 0 }
-        return CGFloat(min(1, max(0, level)))
-    }
-
-    var body: some View {
-        DoppikoDropShape(phase: active ? 0.8 + Double(signal) * 0.45 : hovered && !reducedMotion ? -0.3 : 0)
-            .fill(LinearGradient(colors: [Color.white, Color(white: 0.79)], startPoint: .topLeading, endPoint: .bottomTrailing))
-            .frame(width: size * 0.8, height: size)
-            .rotationEffect(.degrees(active ? -8 + Double(signal) * 2 : hovered && !reducedMotion ? 5 : 0))
-            .scaleEffect(x: max(hovered && !reducedMotion ? 1.045 : 1, 1 + signal * 0.022),
-                         y: max(hovered && !reducedMotion ? 1.045 : 1, 1 + signal * 0.05))
-            .animation(reducedMotion ? nil : DoppikoTheme.spring, value: active)
-            .animation(reducedMotion ? nil : DoppikoTheme.spring, value: hovered)
-            .animation(reducedMotion ? nil : .easeOut(duration: 0.12), value: signal)
-            .onHover { hovered = $0 }
-            .accessibilityHidden(true)
-    }
-}
-
-private struct DoppikoDropShape: Shape {
-    var phase: Double
-    var animatableData: Double { get { phase } set { phase = newValue } }
-
-    func path(in rect: CGRect) -> Path {
-        let shift = CGFloat(phase) * 0.055
-        func point(_ x: CGFloat, _ y: CGFloat) -> CGPoint { CGPoint(x: rect.minX + x * rect.width, y: rect.minY + y * rect.height) }
-        var path = Path()
-        path.move(to: point(0.55 + shift, 0.02))
-        path.addCurve(to: point(0.96, 0.64), control1: point(0.56 + shift, 0.27), control2: point(0.94, 0.39))
-        path.addCurve(to: point(0.5, 0.99), control1: point(1.0, 0.85), control2: point(0.78, 0.99))
-        path.addCurve(to: point(0.04, 0.65), control1: point(0.22, 0.99), control2: point(0.01, 0.85))
-        path.addCurve(to: point(0.55 + shift, 0.02), control1: point(0.05, 0.42), control2: point(0.4 + shift, 0.27))
-        path.closeSubpath()
-        return path
-    }
-}
-
 struct SectionHeading: View {
     let title: String
     var subtitle: String? = nil
@@ -223,5 +179,71 @@ struct SectionHeading: View {
             Text(title).font(DoppikoTheme.display(36)).tracking(-1.26)
             if let subtitle { Text(subtitle).font(DoppikoTheme.font(14)).lineSpacing(5).foregroundStyle(DoppikoTheme.secondary) }
         }.foregroundStyle(DoppikoTheme.ink)
+    }
+}
+
+private struct DoppikoMotionScaleKey: EnvironmentKey { static let defaultValue: Double = 1 }
+private struct DoppikoDepthEnabledKey: EnvironmentKey { static let defaultValue = false }
+extension EnvironmentValues {
+    var doppikoDepthEnabled: Bool {
+        get { self[DoppikoDepthEnabledKey.self] }
+        set { self[DoppikoDepthEnabledKey.self] = newValue }
+    }
+    var doppikoMotionScale: Double {
+        get { self[DoppikoMotionScaleKey.self] }
+        set { self[DoppikoMotionScaleKey.self] = newValue }
+    }
+}
+
+
+/// Keep the app monochrome without removing keyboard navigation. SwiftUI
+/// focus effects are disabled; editable fields use a quiet surface change.
+/// Native field-editor accents are updated only on focus/selection events.
+private struct NeutralControls: ViewModifier {
+    func body(content: Content) -> some View {
+        content.focusEffectDisabled().tint(Color(white: 0.86)).accentColor(Color(white: 0.86))
+            .background(NeutralTextFocus().frame(width: 0, height: 0).allowsHitTesting(false).accessibilityHidden(true))
+    }
+}
+
+extension View {
+    func doppikoNeutralControls() -> some View { modifier(NeutralControls()) }
+}
+
+private struct NeutralTextFocus: NSViewRepresentable {
+    func makeNSView(context: Context) -> FocusObserver { FocusObserver() }
+    func updateNSView(_ nsView: FocusObserver, context: Context) { nsView.applyAccent() }
+
+    final class FocusObserver: NSView {
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            NotificationCenter.default.removeObserver(self)
+            guard let window else { return }
+            for name in [NSControl.textDidBeginEditingNotification, NSTextView.didChangeSelectionNotification] {
+                NotificationCenter.default.addObserver(self, selector: #selector(editingChanged(_:)), name: name, object: nil)
+            }
+            NotificationCenter.default.addObserver(self, selector: #selector(editingChanged(_:)),
+                name: NSWindow.didBecomeKeyNotification, object: window)
+            applyAccent()
+        }
+        deinit { NotificationCenter.default.removeObserver(self) }
+        @objc private func editingChanged(_ note: Notification) {
+            if let view = note.object as? NSView, view.window !== window { return }
+            if let control = note.object as? NSControl {
+                if control.focusRingType != .none { control.focusRingType = .none }
+                if let cell = control.cell, cell.focusRingType != .none { cell.focusRingType = .none }
+            }
+            DispatchQueue.main.async { [weak self] in self?.applyAccent() }
+        }
+        func applyAccent() {
+            guard let text = window?.firstResponder as? NSTextView else { return }
+            if text.focusRingType != .none { text.focusRingType = .none }
+            let caret = NSColor(white: 0.93, alpha: 1)
+            if text.insertionPointColor != caret { text.insertionPointColor = caret }
+            let background = NSColor(white: 0.31, alpha: 1)
+            if text.selectedTextAttributes[.backgroundColor] as? NSColor != background {
+                text.selectedTextAttributes = [.backgroundColor: background, .foregroundColor: NSColor(white: 0.96, alpha: 1)]
+            }
+        }
     }
 }

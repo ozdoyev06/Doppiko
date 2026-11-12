@@ -2,35 +2,82 @@
 import AppKit
 import Foundation
 
-// Original Doppiko droplet, drawn as native vector geometry at every icon size.
-// The silhouette matches DoppikoDropShape in Theme.swift. No raster artwork,
-// external fonts, stock symbols, or third-party logo geometry is required.
+// Original continuous-pointer geometry. It matches CursorBrand.swift exactly;
+// neither the mark nor this app icon uses a stock cursor or an SF Symbol.
 let fileManager = FileManager.default
-guard CommandLine.arguments.count == 2 else {
-    fputs("Usage: swift scripts/make-icon.swift /path/to/AppIcon.icns\n", stderr)
+guard (2...3).contains(CommandLine.arguments.count) else {
+    fputs("Usage: swift scripts/make-icon.swift /path/to/AppIcon.icns [preview.png]\n", stderr)
     exit(2)
 }
 let output = URL(fileURLWithPath: CommandLine.arguments[1]).standardizedFileURL
+let preview = CommandLine.arguments.count == 3 ? URL(fileURLWithPath: CommandLine.arguments[2]).standardizedFileURL : nil
 try fileManager.createDirectory(at: output.deletingLastPathComponent(), withIntermediateDirectories: true)
 let work = fileManager.temporaryDirectory.appendingPathComponent("doppiko-icon-\(UUID().uuidString)", isDirectory: true)
 let iconset = work.appendingPathComponent("AppIcon.iconset", isDirectory: true)
 try fileManager.createDirectory(at: iconset, withIntermediateDirectories: true)
 defer { try? fileManager.removeItem(at: work) }
 
+enum CursorPart { case face, fold }
+
+func cursorPath(_ part: CursorPart, in rect: CGRect) -> NSBezierPath {
+    func p(_ x: CGFloat, _ y: CGFloat) -> NSPoint {
+        NSPoint(x: rect.minX + x * rect.width, y: rect.maxY - y * rect.height)
+    }
+    let path = NSBezierPath()
+    switch part {
+    case .face:
+        path.move(to: p(0.176, 0.075))
+        path.curve(to: p(0.839, 0.548), controlPoint1: p(0.387, 0.211), controlPoint2: p(0.620, 0.383))
+        quad(path, to: p(0.831, 0.574), control: p(0.858, 0.570))
+        path.line(to: p(0.563, 0.587))
+        path.line(to: p(0.715, 0.846))
+        quad(path, to: p(0.704, 0.884), control: p(0.729, 0.870))
+        path.line(to: p(0.592, 0.946))
+        quad(path, to: p(0.552, 0.935), control: p(0.567, 0.959))
+        path.line(to: p(0.393, 0.659))
+        path.line(to: p(0.211, 0.815))
+        quad(path, to: p(0.178, 0.802), control: p(0.180, 0.842))
+        path.line(to: p(0.149, 0.093))
+        quad(path, to: p(0.176, 0.075), control: p(0.147, 0.057))
+    case .fold:
+        path.move(to: p(0.417, 0.529))
+        path.line(to: p(0.563, 0.587))
+        path.line(to: p(0.715, 0.846))
+        quad(path, to: p(0.704, 0.884), control: p(0.729, 0.870))
+        path.line(to: p(0.592, 0.946))
+        quad(path, to: p(0.552, 0.935), control: p(0.567, 0.959))
+        path.line(to: p(0.393, 0.659))
+        quad(path, to: p(0.417, 0.529), control: p(0.473, 0.620))
+    }
+    path.close()
+    return path
+}
+
+// NSBezierPath has cubic curves; convert each shared quadratic exactly.
+func quad(_ path: NSBezierPath, to end: NSPoint, control: NSPoint) {
+    let start = path.currentPoint
+    path.curve(to: end,
+               controlPoint1: NSPoint(x: start.x + (control.x - start.x) * 2 / 3,
+                                     y: start.y + (control.y - start.y) * 2 / 3),
+               controlPoint2: NSPoint(x: end.x + (control.x - end.x) * 2 / 3,
+                                     y: end.y + (control.y - end.y) * 2 / 3))
+}
+
+func metal(_ path: NSBezierPath, colors: [CGFloat], in rect: CGRect) {
+    NSGraphicsContext.saveGraphicsState()
+    path.addClip()
+    NSGradient(colors: colors.map { NSColor(calibratedWhite: $0, alpha: 1) })?
+        .draw(from: NSPoint(x: rect.minX, y: rect.maxY), to: NSPoint(x: rect.maxX, y: rect.minY),
+              options: [.drawsBeforeStartingLocation, .drawsAfterEndingLocation])
+    NSGraphicsContext.restoreGraphicsState()
+}
+
 func iconPNG(pixels: Int) throws -> Data {
-    guard let bitmap = NSBitmapImageRep(
-        bitmapDataPlanes: nil,
-        pixelsWide: pixels,
-        pixelsHigh: pixels,
-        bitsPerSample: 8,
-        samplesPerPixel: 4,
-        hasAlpha: true,
-        isPlanar: false,
-        colorSpaceName: .deviceRGB,
-        bytesPerRow: 0,
-        bitsPerPixel: 0
-    ), let context = NSGraphicsContext(bitmapImageRep: bitmap) else {
-        throw NSError(domain: "DoppikoIcon", code: 1, userInfo: [NSLocalizedDescriptionKey: "Could not create icon bitmap"])
+    guard let bitmap = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: pixels, pixelsHigh: pixels,
+        bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
+        colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0),
+        let context = NSGraphicsContext(bitmapImageRep: bitmap) else {
+        throw NSError(domain: "DoppikoIcon", code: 1)
     }
     NSGraphicsContext.saveGraphicsState()
     NSGraphicsContext.current = context
@@ -40,63 +87,43 @@ func iconPNG(pixels: Int) throws -> Data {
     transform.scale(by: CGFloat(pixels) / 1024)
     transform.concat()
 
-    // The macOS icon keeps its own quiet black silhouette against either a
-    // light or dark Dock. Depth comes from broad tonal changes, not an outline.
     let tileRect = NSRect(x: 74, y: 74, width: 876, height: 876)
     let tile = NSBezierPath(roundedRect: tileRect, xRadius: 196, yRadius: 196)
     NSGraphicsContext.saveGraphicsState()
     let ambient = NSShadow()
-    ambient.shadowColor = NSColor.black.withAlphaComponent(0.28)
-    ambient.shadowBlurRadius = 24
+    ambient.shadowColor = NSColor.black.withAlphaComponent(0.24)
+    ambient.shadowBlurRadius = 28
     ambient.shadowOffset = NSSize(width: 0, height: -12)
     ambient.set()
-    NSColor(calibratedWhite: 0.055, alpha: 1).setFill()
+    NSColor(calibratedWhite: 0.10, alpha: 1).setFill()
     tile.fill()
     NSGraphicsContext.restoreGraphicsState()
-    NSGradient(colors: [
-        NSColor(calibratedWhite: 0.12, alpha: 1),
-        NSColor(calibratedWhite: 0.075, alpha: 1),
-        NSColor(calibratedWhite: 0.035, alpha: 1)
-    ])?.draw(in: tile, angle: -70)
+    NSGradient(colors: [NSColor(calibratedWhite: 0.19, alpha: 1),
+                        NSColor(calibratedWhite: 0.09, alpha: 1),
+                        NSColor(calibratedWhite: 0.045, alpha: 1)])?.draw(in: tile, angle: -75)
 
-    // Convert the UI mark's top-left unit coordinates to AppKit's bottom-left
-    // drawing space. The slightly asymmetric apex is Doppiko's own signature.
-    let dropRect = NSRect(x: 320, y: 276, width: 384, height: 500)
-    func point(_ x: CGFloat, _ y: CGFloat) -> NSPoint {
-        NSPoint(x: dropRect.minX + x * dropRect.width,
-                y: dropRect.maxY - y * dropRect.height)
-    }
-    let drop = NSBezierPath()
-    drop.move(to: point(0.55, 0.02))
-    drop.curve(to: point(0.96, 0.64), controlPoint1: point(0.56, 0.27), controlPoint2: point(0.94, 0.39))
-    drop.curve(to: point(0.5, 0.99), controlPoint1: point(1.0, 0.85), controlPoint2: point(0.78, 0.99))
-    drop.curve(to: point(0.04, 0.65), controlPoint1: point(0.22, 0.99), controlPoint2: point(0.01, 0.85))
-    drop.curve(to: point(0.55, 0.02), controlPoint1: point(0.05, 0.42), controlPoint2: point(0.4, 0.27))
-    drop.close()
+    let markRect = CGRect(x: 208, y: 226, width: 608, height: 608)
+    let face = cursorPath(.face, in: markRect)
+    let fold = cursorPath(.fold, in: markRect)
 
+    // A shallow extrusion is part of the static icon; the live UI uses the
+    // two vector faces without a blur or expensive offscreen shadow pass.
     NSGraphicsContext.saveGraphicsState()
     let lift = NSShadow()
-    lift.shadowColor = NSColor.black.withAlphaComponent(0.24)
-    lift.shadowBlurRadius = 18
-    lift.shadowOffset = NSSize(width: 0, height: -10)
+    lift.shadowColor = NSColor.black.withAlphaComponent(0.30)
+    lift.shadowBlurRadius = 20
+    lift.shadowOffset = NSSize(width: 0, height: -11)
     lift.set()
-    NSColor(calibratedWhite: 0.91, alpha: 1).setFill()
-    drop.fill()
+    NSColor(calibratedWhite: 0.54, alpha: 1).setFill()
+    face.fill()
     NSGraphicsContext.restoreGraphicsState()
 
-    NSGraphicsContext.saveGraphicsState()
-    drop.addClip()
-    NSGradient(colors: [
-        NSColor(calibratedWhite: 0.995, alpha: 1),
-        NSColor(calibratedWhite: 0.94, alpha: 1),
-        NSColor(calibratedWhite: 0.77, alpha: 1)
-    ])?.draw(from: NSPoint(x: dropRect.minX, y: dropRect.maxY),
-             to: NSPoint(x: dropRect.maxX, y: dropRect.minY), options: [.drawsBeforeStartingLocation, .drawsAfterEndingLocation])
-    NSGraphicsContext.restoreGraphicsState()
-    NSGraphicsContext.restoreGraphicsState()
+    metal(face, colors: [1, 0.97, 0.89], in: markRect)
+    metal(fold, colors: [0.94, 0.87, 0.76], in: markRect)
 
+    NSGraphicsContext.restoreGraphicsState()
     guard let data = bitmap.representation(using: .png, properties: [:]) else {
-        throw NSError(domain: "DoppikoIcon", code: 3, userInfo: [NSLocalizedDescriptionKey: "Could not encode icon PNG"])
+        throw NSError(domain: "DoppikoIcon", code: 3)
     }
     return data
 }
@@ -117,4 +144,8 @@ converter.arguments = ["--convert", "icns", "--output", output.path, iconset.pat
 try converter.run()
 converter.waitUntilExit()
 guard converter.terminationStatus == 0 else { exit(converter.terminationStatus) }
+if let preview {
+    try fileManager.createDirectory(at: preview.deletingLastPathComponent(), withIntermediateDirectories: true)
+    try iconPNG(pixels: 1024).write(to: preview)
+}
 print("Icon: \(output.path)")

@@ -979,11 +979,12 @@ final class OpenAIClient {
     /// One bounded text-to-audio response, with no microphone sent. An optional
     /// prepared transport is consumed once and closed after this response.
     /// Returns a mono 24kHz PCM WAV playable by AVAudioPlayer.
-    func speech(text: String, onPCM: (@MainActor (Data) -> Void)? = nil) async throws -> Data {
+    func speech(text: String, voice: String = "marin", onPCM: (@MainActor (Data) -> Void)? = nil) async throws -> Data {
         let spoken = String(text.trimmingCharacters(in: .whitespacesAndNewlines).prefix(450))
         guard !spoken.isEmpty else { throw OpenAIError.voiceUnavailable }
+        let voiceID = DoppikoVoiceOption.normalizedID(voice)
         UserDefaults.standard.set(false, forKey: "doppiko.lastSpeechUsedPreparation")
-        let hash = SHA256.hash(data: Data((Self.voiceModel + "|marin|" + spoken).utf8)).map { String(format: "%02x", $0) }.joined()
+        let hash = SHA256.hash(data: Data((Self.voiceModel + "|" + voiceID + "|" + spoken).utf8)).map { String(format: "%02x", $0) }.joined()
         if let cached = speechCache[hash] {
             try Task.checkCancellation()
             cancelPreparedSpeech()
@@ -1001,7 +1002,7 @@ final class OpenAIClient {
             defer { socket.close() }
             let remaining = max(0.01, 35 - (ProcessInfo.processInfo.systemUptime - startedAt))
             let result: VoiceResult = try await withThrowingTaskGroup(of: VoiceResult.self) { group in
-                group.addTask { [self] in try await self.receiveVoice(socket: socket, ready: connection.ready, spoken: spoken, generation: generation, onPCM: onPCM) }
+                group.addTask { [self] in try await self.receiveVoice(socket: socket, ready: connection.ready, spoken: spoken, voice: voiceID, generation: generation, onPCM: onPCM) }
                 group.addTask {
                     try await Task.sleep(nanoseconds: UInt64(remaining * 1_000_000_000))
                     socket.close()
@@ -1048,25 +1049,25 @@ final class OpenAIClient {
     /// Per-response overrides are documented for Realtime response.create.
     /// Inline text and audio settings remove the session.update acknowledgement
     /// round trip and avoid adding a separate conversation item.
-    static func speechResponseEvent(for spoken: String) -> [String:Any] {
+    static func speechResponseEvent(for spoken: String, voice: String = "marin") -> [String:Any] {
         ["type":"response.create", "response":[
             "conversation":"none",
             "input":[["type":"message", "role":"user", "content":[["type":"input_text", "text":spoken]]]],
             "output_modalities":["audio"], "max_output_tokens":speechOutputTokenLimit(for: spoken),
             "instructions":speechInstructions,
             "tools":[],
-            "audio":["output":["format":["type":"audio/pcm", "rate":24000], "voice":"marin"]]
+            "audio":["output":["format":["type":"audio/pcm", "rate":24000], "voice":DoppikoVoiceOption.normalizedID(voice)]]
         ]]
     }
 
-    private func receiveVoice(socket: any SpeechSocket, ready: Bool, spoken: String, generation: SpeechGenerationAttempt,
+    private func receiveVoice(socket: any SpeechSocket, ready: Bool, spoken: String, voice: String, generation: SpeechGenerationAttempt,
                               onPCM: (@MainActor (Data) -> Void)?) async throws -> VoiceResult {
         try await withTaskCancellationHandler(operation: {
             try Task.checkCancellation()
             var requested = ready; var pcm = Data()
             if ready {
                 generation.started = true
-                try await send(Self.speechResponseEvent(for: spoken), socket: socket)
+                try await send(Self.speechResponseEvent(for: spoken, voice: voice), socket: socket)
             }
             while true {
                 try Task.checkCancellation()
@@ -1082,7 +1083,7 @@ final class OpenAIClient {
                     try Task.checkCancellation()
                     requested = true
                     generation.started = true
-                    try await send(Self.speechResponseEvent(for: spoken), socket: socket)
+                    try await send(Self.speechResponseEvent(for: spoken, voice: voice), socket: socket)
                 }
                 if type == "response.output_audio.delta" || type == "response.audio.delta",
                    let delta = event["delta"] as? String, let bytes = Data(base64Encoded: delta) {

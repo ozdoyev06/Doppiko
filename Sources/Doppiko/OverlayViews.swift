@@ -9,12 +9,11 @@ struct ConversationView: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: 9) {
-                DoppikoDropMark(size: 18, active: model.isBusy, reducedMotion: model.reducedMotion)
+                DoppikoCursorMark(size: 18, active: model.isBusy, reducedMotion: model.reducedMotion)
                 Text("doppiko").font(DoppikoTheme.brand(15)).tracking(-0.4)
                 WindowDragArea().frame(maxWidth: .infinity).frame(height: 28)
-                IconButton(symbol: "square.and.pencil", label: "Новый разговор", size: 28) { model.newConversation() }
-                IconButton(symbol: "slider.horizontal.3", label: "Настройки", size: 28) { model.page = .settings; showMain() }
-                IconButton(symbol: "xmark", label: "Скрыть окно", size: 28) { close() }
+                IconButton(symbol: DoppikoIcon.compose.systemName, label: model.ui("New chat", "Новый чат"), size: 28) { model.newConversation() }
+                IconButton(symbol: DoppikoIcon.settings.systemName, label: model.ui("Settings", "Настройки"), size: 28) { model.page = .settings; showMain() }
             }
             .padding(.horizontal, 20).padding(.top, 16).padding(.bottom, 8)
             ChatTranscript(model: model) { model.page = .settings; showMain() }
@@ -25,6 +24,7 @@ struct ConversationView: View {
         .clipShape(RoundedRectangle(cornerRadius: 28, style: .continuous))
         .shadow(color: .black.opacity(0.22), radius: 12, y: 5)
         .padding(8).preferredColorScheme(.dark).tint(DoppikoTheme.ink)
+        .environment(\.doppikoMotionScale, model.motionDurationScale)
     }
 }
 
@@ -36,8 +36,8 @@ struct ChatTranscript: View {
         Array(model.messages.drop(while: { $0.role != .user }))
     }
     private var emptyTitle: String {
-        if model.mode == .listening { return model.microphoneReady ? "Слушаю вас" : "Включаю микрофон" }
-        return model.isBusy ? model.statusText : "Что сделаем?"
+        if model.mode == .listening { return model.microphoneReady ? model.ui("Listening", "Слушаю") : model.ui("Microphone…", "Микрофон…") }
+        return model.isBusy ? model.statusText : (model.profile.displayName.isEmpty ? model.ui("What’s next?", "Что сделаем?") : model.ui("Hello, ", "Здравствуйте, ") + DoppikoUserProfile.cleanName(model.profile.displayName) + ".")
     }
 
     var body: some View {
@@ -66,26 +66,27 @@ struct ChatTranscript: View {
                 }
             }
         }
-        .animation(model.reducedMotion ? nil : .easeOut(duration: 0.24), value: visibleMessages.count)
+        .animation(model.reducedMotion ? nil : .easeOut(duration: 0.24 * model.motionDurationScale), value: visibleMessages.count)
     }
 
     private var emptyState: some View {
         VStack(spacing: 15) {
             Spacer(minLength: 22)
-            DoppikoDropMark(size: 39, active: model.mode == .listening, reducedMotion: model.reducedMotion)
+            DoppikoCursorMark(size: 39, active: model.mode == .listening, reducedMotion: model.reducedMotion)
                 .padding(.bottom, 8)
-            Text(emptyTitle)
-                .font(DoppikoTheme.display(26)).tracking(-0.75)
-                .contentTransition(.opacity)
-            Text(model.mode == .listening ? "Отпустите ⌃⌥, когда закончите." : model.isBusy ? model.taskDetail : "Спросите, покажите или поручите дело.")
+            HStack(spacing: 11) {
+                Text(emptyTitle).font(DoppikoTheme.display(26)).tracking(-0.75).contentTransition(.opacity)
+                if model.isBusy && !model.reducedMotion { ProgressView().controlSize(.small) }
+            }
+            Text(model.mode == .listening ? model.ui("Release ⌃⌥ to send", "Отпустите ⌃⌥ для отправки") : model.isBusy ? "" : "⌃⌥")
                 .font(DoppikoTheme.font(12)).foregroundStyle(DoppikoTheme.muted)
                 .multilineTextAlignment(.center)
             if !model.isBusy {
                 if !model.isKeyConfigured {
-                    Button("Подключить OpenAI") { openSettings() }
+                    Button(model.ui("Connect OpenAI", "Подключить OpenAI")) { openSettings() }
                         .buttonStyle(DoppikoButtonStyle()).padding(.top, 8)
                 } else if !model.permissionsReady {
-                    Button("Настроить доступ к Mac") { openSettings() }
+                    Button(model.ui("Mac access", "Доступ к Mac")) { openSettings() }
                         .buttonStyle(DoppikoButtonStyle()).padding(.top, 8)
                 }
             }
@@ -98,7 +99,7 @@ struct ChatTranscript: View {
     }
 
     private func scrollToBottom(_ proxy: ScrollViewProxy) {
-        withAnimation(model.reducedMotion ? nil : .easeOut(duration: 0.18)) {
+        withAnimation(model.reducedMotion ? nil : .easeOut(duration: 0.18 * model.motionDurationScale)) {
             proxy.scrollTo("bottom", anchor: .bottom)
         }
     }
@@ -114,7 +115,7 @@ struct ChatComposer: View {
     var body: some View {
         VStack(spacing: 10) {
             VStack(alignment: .leading, spacing: 11) {
-                TextField("Сообщение Doppiko", text: $model.draft, axis: .vertical)
+                TextField(model.ui("Ask Doppiko", "Сообщение Doppiko"), text: $model.draft, axis: .vertical)
                     .font(DoppikoTheme.font(14)).textFieldStyle(.plain).lineLimit(1...6)
                     .padding(.horizontal, 5).padding(.top, 4)
                     .focused($inputFocused)
@@ -129,32 +130,32 @@ struct ChatComposer: View {
                             .foregroundStyle(model.mode == .listening ? DoppikoTheme.ink : DoppikoTheme.muted)
                             .frame(width: 32, height: 32)
                             .background(model.mode == .listening ? Color.white.opacity(0.10) : .clear, in: Circle())
-                            .contentTransition(.symbolEffect(.replace))
+                            .contentTransition(model.reducedMotion ? .opacity : .symbolEffect(.replace))
                     }
                     .buttonStyle(.plain)
-                    .help(model.mode == .listening ? "Закончить запись и отправить" : "Начать запись")
-                    .accessibilityLabel(model.mode == .listening ? "Закончить запись и отправить" : "Начать запись")
-                    Text("⌃⌥ — говорить").font(DoppikoTheme.font(10)).foregroundStyle(DoppikoTheme.tertiary)
+                    .help(model.mode == .listening ? model.ui("Send recording", "Отправить запись") : model.ui("Start recording", "Начать запись"))
+                    .accessibilityLabel(model.mode == .listening ? model.ui("Send recording", "Отправить запись") : model.ui("Start recording", "Начать запись"))
+                    Text("⌃⌥").font(DoppikoTheme.font(10)).foregroundStyle(DoppikoTheme.tertiary)
                     Spacer(minLength: 8)
                     Button { stopAction ? model.stop() : model.send() } label: {
                         Image(systemName: stopAction ? "stop.fill" : "arrow.up")
                             .font(.system(size: stopAction ? 11 : 14, weight: .semibold)).foregroundStyle(.black)
                             .frame(width: 32, height: 32).background(.white, in: Circle())
-                            .contentTransition(.symbolEffect(.replace))
+                            .contentTransition(model.reducedMotion ? .opacity : .symbolEffect(.replace))
                     }
                     .buttonStyle(.plain).disabled(!model.isBusy && !model.canSend)
                     .opacity(model.isBusy || model.canSend ? 1 : 0.22)
-                    .accessibilityLabel(stopAction ? "Остановить" : "Отправить")
+                    .accessibilityLabel(stopAction ? model.ui("Stop", "Остановить") : model.ui("Send", "Отправить"))
                 }
             }
             .padding(12)
             .background(Color(hex: inputFocused ? 0x252525 : 0x222222), in: RoundedRectangle(cornerRadius: 23, style: .continuous))
-            .animation(model.reducedMotion ? nil : .easeOut(duration: 0.18), value: model.mode)
-            .animation(model.reducedMotion ? nil : .easeOut(duration: 0.18), value: inputFocused)
+            .animation(model.reducedMotion ? nil : .easeOut(duration: 0.18 * model.motionDurationScale), value: model.mode)
+            .animation(model.reducedMotion ? nil : .easeOut(duration: 0.18 * model.motionDurationScale), value: inputFocused)
             HStack {
-                Text(compact ? "⌥Пробел — окно" : "⌥Пробел — компактное окно")
+                Text("⌥Space").help(model.ui("Compact view", "Компактное окно"))
                 Spacer()
-                Text("Esc — стоп")
+                Text("Esc").help(model.ui("Stop", "Остановить"))
             }.font(DoppikoTheme.font(10)).foregroundStyle(DoppikoTheme.tertiary)
         }
         .padding(.horizontal, compact ? 20 : 26).padding(.top, 8).padding(.bottom, compact ? 17 : 19)
@@ -180,7 +181,7 @@ struct MessageBubble: View {
             } else {
                 VStack(alignment: .leading, spacing: 11) {
                     HStack(spacing: 7) {
-                        DoppikoDropMark(size: 12)
+                        DoppikoCursorMark(size: 12)
                         Text("Doppiko").font(DoppikoTheme.font(11, weight: .medium)).foregroundStyle(DoppikoTheme.muted)
                     }
                     Text(message.text).font(DoppikoTheme.font(14)).lineSpacing(5)
