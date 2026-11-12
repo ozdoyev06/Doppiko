@@ -25,16 +25,17 @@ enum CompanionGeometry {
     static func liquidMetrics(in rect: CGRect, reveal: CGFloat, activity: CGFloat,
                               hover: CGFloat = 0, anchorHeight: CGFloat = 24) -> CompanionLiquidMetrics {
         let p = min(1, max(0, reveal)), a = min(1, max(0, activity))
-        let handleWidth = min(82 + 6 * min(1, max(0, hover)), max(1, rect.width - 20))
-        let handle = CGRect(x: rect.midX - handleWidth / 2, y: max(0, anchorHeight / 2 - 2.5),
-                            width: handleWidth, height: 5)
+        let handleWidth = min(104 + 4 * min(1, max(0, hover)), max(1, rect.width - 16))
+        let handleHeight = min(18, max(10, anchorHeight - 6))
+        let handle = CGRect(x: rect.midX - handleWidth / 2, y: max(0, (anchorHeight - handleHeight) / 2),
+                            width: handleWidth, height: handleHeight)
         let busy = CGRect(x: 8, y: 4, width: max(1, rect.width - 16), height: max(1, rect.height - 8))
         let base = interpolate(handle, busy, progress: a)
         let bounds = interpolate(base, rect, progress: p)
         let release = liquidEase((p - 0.65) / 0.35)
         let swell = sin(.pi * p)
         let corner = min(bounds.width / 2, bounds.height / 2,
-                         base.height / 2 * (1 - p) + 26 * p + swell * min(56, bounds.height * 0.32))
+                         base.height / 2 * (1 - p) + 34 * p + swell * min(56, bounds.height * 0.32))
         let baseCap = max(0, base.width / 2 - base.height / 2)
         let cap = baseCap + (max(0, bounds.width / 2 - corner) - baseCap) * release
         let neck = base.width / 2 + (bounds.width / 2 - base.width / 2) * release

@@ -1,5 +1,11 @@
 import SwiftUI
 
+enum CompanionInteractionPolicy {
+    static func allowsInteraction(visibility: CGFloat, requiresReadableConsent: Bool) -> Bool {
+        visibility.isFinite && visibility >= (requiresReadableConsent ? 0.85 : 0.03)
+    }
+}
+
 struct CompanionMotionSample: Equatable {
     var reveal: CGFloat = 0
     var activity: CGFloat = 0
@@ -12,7 +18,7 @@ struct CompanionMotionSample: Equatable {
 }
 
 /// The window is positioned by AppDelegate. A single lightweight surface
-/// morphs from the silver handle into the card; chat keeps a stable layout
+/// morphs from the compact black island into the card; chat keeps a stable layout
 /// while the native window reveals it, avoiding a transcript reflow per frame.
 struct TopCompanionView: View {
     @ObservedObject var model: AppModel
@@ -35,9 +41,10 @@ struct TopCompanionView: View {
         return scale.isFinite ? min(2, max(0.25, scale)) : 1
     }
     private var presentedMode: CompanionMode {
-        model.isPreviewingVoice && (model.showingOnboarding || model.page == .settings) ? .idle : model.mode
+        if model.isPreviewingVoice && (model.showingOnboarding || model.page == .settings) { return .idle }
+        return model.speechIsPlaying ? .speaking : model.mode
     }
-    private var showsActivity: Bool { presentedMode != .idle }
+    private var showsActivity: Bool { presentedMode != .idle || model.pendingApproval != nil }
     private var status: String {
         if model.pendingApproval != nil { return model.ui("Confirm", "Подтвердить") }
         switch presentedMode {
@@ -60,7 +67,8 @@ struct TopCompanionView: View {
                     .frame(width: proxy.size.width, height: proxy.size.height)
                     .allowsHitTesting(false)
                 if expanded || keepsContentMounted {
-                    CompanionCardReveal(motion: motion, anchorHeight: menuBarHeight) {
+                    CompanionCardReveal(motion: motion, anchorHeight: menuBarHeight,
+                                        requiresReadableConsent: model.pendingApproval != nil) {
                         miniChat.frame(width: cardSize.width, height: cardSize.height, alignment: .top)
                     }
                     .allowsHitTesting(expanded)
@@ -89,7 +97,14 @@ struct TopCompanionView: View {
 
     private var idleBar: some View {
         Button(action: open) {
-            Color.clear.frame(maxWidth: .infinity, maxHeight: .infinity).contentShape(Rectangle())
+            HStack(spacing: 5) {
+                DoppikoCursorMark(size: 9, reducedMotion: true).opacity(0.86)
+                Text("Doppiko").font(DoppikoTheme.font(9.5, weight: .medium)).tracking(-0.1)
+                    .foregroundStyle(Color.white.opacity(hovering ? 0.94 : 0.76))
+            }
+            .frame(width: 104, height: min(18, max(10, menuBarHeight - 6)))
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .accessibilityLabel(model.ui("Open Doppiko", "Открыть Doppiko"))
@@ -123,7 +138,10 @@ struct TopCompanionView: View {
     }
 
     @ViewBuilder private var activityMark: some View {
-        if presentedMode == .listening && model.microphoneReady && !reducedMotion {
+        if model.speechIsPlaying {
+            Image(systemName: "speaker.wave.2.fill").font(.system(size: 13, weight: .medium))
+                .frame(width: 19, height: 19).accessibilityHidden(true)
+        } else if presentedMode == .listening && model.microphoneReady && !reducedMotion {
             TopMicrophoneMark(meter: model.microphoneMeter, durationScale: durationScale)
         } else {
             CompanionActivityMark(mode: presentedMode, reducedMotion: reducedMotion || lowPowerMode, durationScale: durationScale)
@@ -133,12 +151,22 @@ struct TopCompanionView: View {
     private var miniChat: some View {
         VStack(spacing: 0) {
             HStack(spacing: 8) {
-                DoppikoCursorMark(size: 17, reducedMotion: reducedMotion)
-                Text("Doppiko").font(DoppikoTheme.font(13, weight: .medium)).tracking(-0.2)
+                DoppikoCursorMark(size: 16, reducedMotion: reducedMotion)
+                Text("Doppiko").font(DoppikoTheme.font(13, weight: .medium)).tracking(-0.25)
+                if showsActivity {
+                    if model.speechIsPlaying {
+                        Image(systemName: "speaker.wave.2").font(.system(size: 10, weight: .medium))
+                            .foregroundStyle(DoppikoTheme.muted).accessibilityHidden(true)
+                    }
+                    Text(status).font(DoppikoTheme.font(10.5)).foregroundStyle(DoppikoTheme.muted).lineLimit(1)
+                }
                 Spacer(minLength: 12)
+                IconButton(symbol: "arrow.up.left.and.arrow.down.right", label: model.ui("Open main window", "Открыть главное окно"), size: 28) {
+                    model.page = .home; showMain()
+                }
                 IconButton(symbol: "gearshape", label: model.ui("Settings", "Настройки"), size: 28) { openSettings() }
             }
-            .padding(.horizontal, 18).padding(.top, 12).padding(.bottom, 3)
+            .padding(.horizontal, 20).padding(.top, 12).padding(.bottom, 5)
             if hasConversation {
                 ChatTranscript(model: model) { openSettings() }
             } else {
@@ -147,27 +175,28 @@ struct TopCompanionView: View {
             ChatComposer(model: model, compact: true, autofocus: focusInput)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-        .clipShape(RoundedRectangle(cornerRadius: 26, style: .continuous))
+        .clipShape(RoundedRectangle(cornerRadius: 34, style: .continuous))
     }
 
     private var compactEmptyState: some View {
-        VStack(spacing: 12) {
+        VStack(spacing: 11) {
             Spacer(minLength: 8)
-            DoppikoCursorMark(size: 32, reducedMotion: reducedMotion)
             if showsActivity {
                 HStack(spacing: 8) {
                     activityMark
-                    Text(status).font(DoppikoTheme.font(13)).foregroundStyle(DoppikoTheme.muted)
+                    Text(status).font(DoppikoTheme.font(19, weight: .medium)).tracking(-0.45)
                 }
             } else {
-                Text(model.ui("Talk or type", "Скажите или напишите")).font(DoppikoTheme.font(12))
+                Text(model.ui("What’s next?", "Что сделаем?")).font(DoppikoTheme.font(21, weight: .medium)).tracking(-0.55)
+                Text(model.ui("Hold ", "Удерживайте ") + model.activationChord.displayName + model.ui(" to talk", " для записи"))
+                    .font(DoppikoTheme.font(11))
                     .foregroundStyle(DoppikoTheme.muted)
                 if !model.isKeyConfigured {
                     Button(model.ui("Connect OpenAI", "Подключить OpenAI")) { openSettings() }
-                        .buttonStyle(DoppikoButtonStyle())
+                        .buttonStyle(DoppikoButtonStyle(primary: true))
                 } else if !model.permissionsReady {
                     Button(model.ui("Mac access", "Доступ к Mac")) { openSettings() }
-                        .buttonStyle(DoppikoButtonStyle())
+                        .buttonStyle(DoppikoButtonStyle(primary: true))
                 }
             }
             Spacer(minLength: 8)
@@ -243,13 +272,13 @@ private struct CompanionLiquidLayer: View {
 
     var body: some View {
         let p = Double(motion.sample.reveal), a = Double(motion.sample.activity)
-        let idleTop = hovering ? 0.66 : 0.60, idleBottom = hovering ? 0.60 : 0.54
-        let compactTop = idleTop + (0.25 - idleTop) * a
-        let compactBottom = idleBottom + (0.18 - idleBottom) * a
+        let idleTop = hovering ? 0.055 : 0.035, idleBottom = hovering ? 0.035 : 0.02
+        let compactTop = idleTop + (0.045 - idleTop) * a
+        let compactBottom = idleBottom + (0.02 - idleBottom) * a
         CompanionLiquidSurface(expansion: motion.sample.reveal, activity: motion.sample.activity,
                                hover: hovering ? 1 : 0, anchorHeight: anchorHeight)
-            .fill(LinearGradient(colors: [Color(white: compactTop + (0.185 - compactTop) * p),
-                                          Color(white: compactBottom + (0.125 - compactBottom) * p)],
+            .fill(LinearGradient(colors: [Color(white: compactTop + (0.065 - compactTop) * p),
+                                          Color(white: compactBottom + (0.035 - compactBottom) * p)],
                                  startPoint: .top, endPoint: .bottom))
     }
 }
@@ -257,20 +286,25 @@ private struct CompanionLiquidLayer: View {
 private struct CompanionCardReveal<Content: View>: View {
     @ObservedObject var motion: CompanionMotionState
     let anchorHeight: CGFloat
+    let requiresReadableConsent: Bool
     let content: Content
-    init(motion: CompanionMotionState, anchorHeight: CGFloat, @ViewBuilder content: () -> Content) {
-        self.motion = motion; self.anchorHeight = anchorHeight; self.content = content()
+    init(motion: CompanionMotionState, anchorHeight: CGFloat, requiresReadableConsent: Bool,
+         @ViewBuilder content: () -> Content) {
+        self.motion = motion; self.anchorHeight = anchorHeight
+        self.requiresReadableConsent = requiresReadableConsent; self.content = content()
     }
     var body: some View {
         let visibility = CompanionGeometry.liquidEase((motion.sample.reveal - 0.70) / 0.28)
+        let interactive = CompanionInteractionPolicy.allowsInteraction(visibility: visibility,
+                                                                        requiresReadableConsent: requiresReadableConsent)
         content
             .opacity(Double(visibility))
             .offset(y: (1 - visibility) * 5)
             .frame(minWidth: 0, maxWidth: .infinity, minHeight: 0, maxHeight: .infinity, alignment: .top)
             .mask(CompanionLiquidSurface(expansion: motion.sample.reveal, activity: motion.sample.activity,
                                          hover: 0, anchorHeight: anchorHeight))
-            .allowsHitTesting(visibility > 0.85)
-            .accessibilityHidden(visibility < 0.85)
+            .allowsHitTesting(interactive)
+            .accessibilityHidden(!interactive)
     }
 }
 

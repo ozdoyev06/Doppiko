@@ -27,10 +27,21 @@ final class CompanionGeometryTests: XCTestCase {
         let final = CompanionGeometry.liquidMetrics(in: finalRect, reveal: 1, activity: 0)
         XCTAssertEqual(final.bounds, finalRect)
         XCTAssertEqual(final.neckHalfWidth, 220)
-        XCTAssertEqual(final.capHalfWidth, 194, accuracy: 0.001)
-        XCTAssertEqual(final.corner, 26, accuracy: 0.001)
+        XCTAssertEqual(final.capHalfWidth, 186, accuracy: 0.001)
+        XCTAssertEqual(final.corner, 34, accuracy: 0.001)
         let idle = CompanionGeometry.liquidMetrics(in: CGRect(x: 0, y: 0, width: 124, height: 24), reveal: 0, activity: 0)
-        XCTAssertEqual(idle.bounds, CGRect(x: 21, y: 9.5, width: 82, height: 5))
+        XCTAssertEqual(idle.bounds, CGRect(x: 10, y: 3, width: 104, height: 18))
+    }
+
+    func testCompactIslandPillStaysCentredInsideDifferentMenuBarHeights() {
+        for height in [CGFloat(18), 22, 24, 32, 48] {
+            let metrics = CompanionGeometry.liquidMetrics(in: CGRect(x: 0, y: 0, width: 124, height: height),
+                                                           reveal: 0, activity: 0, anchorHeight: height)
+            XCTAssertEqual(metrics.bounds.midX, 62, accuracy: 0.001)
+            XCTAssertEqual(metrics.bounds.midY, height / 2, accuracy: 0.001)
+            XCTAssertGreaterThan(metrics.bounds.minY, 0)
+            XCTAssertLessThan(metrics.bounds.maxY, height)
+        }
     }
 
     func testAllStatesKeepOneCenterAndTopAnchorOnANormalDisplay() {

@@ -75,6 +75,10 @@ struct DoppikoCursorMark: View {
                                      startPoint: .topLeading, endPoint: .bottomTrailing))
         }
         .frame(width: max(1, size), height: max(1, size))
+        // The arrow's bounding box is balanced, but its triangular face is
+        // left-heavy. Centre its visible mass without changing the shared
+        // pointer paths or the live desktop cursor's exact click hotspot.
+        .offset(x: max(1, size) * 0.082, y: -max(1, size) * 0.018)
         .rotationEffect(.degrees(motionDisabled ? 0 : active ? -4 - Double(signal) * 1.5 : hovered ? -2 : 0))
         .rotation3DEffect(.degrees(motionDisabled || !depthEnabled ? 0 : hovered ? 8 : active ? 4 : 0),
                           axis: (x: 0.25, y: -0.75, z: 0), perspective: 0.35)

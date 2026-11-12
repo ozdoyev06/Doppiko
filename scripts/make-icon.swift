@@ -102,7 +102,9 @@ func iconPNG(pixels: Int) throws -> Data {
                         NSColor(calibratedWhite: 0.09, alpha: 1),
                         NSColor(calibratedWhite: 0.045, alpha: 1)])?.draw(in: tile, angle: -75)
 
-    let markRect = CGRect(x: 208, y: 226, width: 608, height: 608)
+    // Same optical correction as DoppikoCursorMark. AppKit's y axis points
+    // upward, so the live mark's -.018 offset becomes +.018 here.
+    let markRect = CGRect(x: 208 + 608 * 0.082, y: 208 + 608 * 0.018, width: 608, height: 608)
     let face = cursorPath(.face, in: markRect)
     let fold = cursorPath(.fold, in: markRect)
 

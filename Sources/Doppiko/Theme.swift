@@ -2,6 +2,13 @@ import AppKit
 import CoreText
 import SwiftUI
 
+/// Inactive windows and nonactivating panels must deliver the first click to
+/// their SwiftUI controls. AppKit still performs ordinary hit testing; no
+/// synthetic event is posted and disabled controls remain disabled.
+final class FirstMouseHostingView<Content: View>: NSHostingView<Content> {
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+}
+
 /// Quiet monochrome native controls. Legacy tokens stay available to older
 /// internal views; the working interface uses matte surfaces and simple text.
 enum DoppikoTheme {
