@@ -45,6 +45,21 @@ enum MultiGestureCaptureSmoke {
             fields["stage"] = "screen_permission_or_session"
             return report(fields)
         }
+        let instanceGuard: GUIInstanceGuard
+        do {
+            guard let acquired = try GUIInstanceGuard.acquire() else {
+                fields["stage"] = "ordinary_gui_already_running"
+                fields["inconclusive"] = true
+                return report(fields)
+            }
+            instanceGuard = acquired
+        } catch {
+            fields["stage"] = "instance_guard_unavailable"
+            fields["inconclusive"] = true
+            return report(fields)
+        }
+        defer { withExtendedLifetime(instanceGuard) {} }
+        NSApp.setActivationPolicy(.accessory)
         let previous = NSWorkspace.shared.frontmostApplication
         let display = CGMainDisplayID()
         let displayBounds = CGDisplayBounds(display)
@@ -59,11 +74,14 @@ enum MultiGestureCaptureSmoke {
         let window = NSWindow(contentRect: frame, styleMask: [.titled], backing: .buffered, defer: false)
         window.title = "Doppiko · Two-object gesture check"
         window.isReleasedWhenClosed = false
+        window.level = .floating
+        window.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
         let fixture = FixtureView(frame: CGRect(origin: .zero, size: frame.size))
         window.contentView = fixture
         window.setFrameTopLeftPoint(CGPoint(x: available.minX, y: available.maxY))
         window.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
+        window.orderFrontRegardless()
         func global(_ local: CGPoint) -> CGPoint {
             let base = fixture.convert(local, to: nil)
             let appKit = window.convertPoint(toScreen: base)
@@ -84,15 +102,29 @@ enum MultiGestureCaptureSmoke {
         desktop.reducedMotion = true
         defer {
             desktop.stop()
+            let restorePrevious = NSWorkspace.shared.frontmostApplication?.processIdentifier == ProcessInfo.processInfo.processIdentifier
             window.orderOut(nil)
             window.close()
-            if let previous, previous.processIdentifier != ProcessInfo.processInfo.processIdentifier {
+            if restorePrevious, let previous, previous.processIdentifier != ProcessInfo.processInfo.processIdentifier {
                 _ = previous.activate(options: [])
             }
         }
         var stage = "fixture_present"
         do {
-            try await Task.sleep(nanoseconds: 180_000_000)
+            let focusDeadline = ProcessInfo.processInfo.systemUptime + 1.2
+            while ProcessInfo.processInfo.systemUptime < focusDeadline {
+                if NSWorkspace.shared.frontmostApplication?.processIdentifier == ProcessInfo.processInfo.processIdentifier,
+                   window.isKeyWindow { break }
+                try await Task.sleep(nanoseconds: 20_000_000)
+            }
+            guard NSWorkspace.shared.frontmostApplication?.processIdentifier == ProcessInfo.processInfo.processIdentifier,
+                  window.isKeyWindow else {
+                fields["stage"] = "fixture_not_frontmost"
+                fields["inconclusive"] = true
+                return report(fields)
+            }
+            fixture.displayIfNeeded()
+            try await Task.sleep(nanoseconds: 100_000_000)
             desktop.beginPointing()
             stage = "two_circles"
             for object in 0..<2 {
@@ -106,6 +138,12 @@ enum MultiGestureCaptureSmoke {
             }
             desktop.endPointing()
             stage = "production_capture"
+            guard NSWorkspace.shared.frontmostApplication?.processIdentifier == ProcessInfo.processInfo.processIdentifier,
+                  window.isKeyWindow else {
+                fields["stage"] = "fixture_lost_foreground"
+                fields["inconclusive"] = true
+                return report(fields)
+            }
             let snapshot = try desktop.capture(includePointing: true)
             fields["capturePerformed"] = true
             fields["regionCount"] = snapshot.gestureRegions.count
@@ -194,6 +232,7 @@ enum MultiGestureCaptureSmoke {
         } catch { fields["diagnosticWriteFailed"] = true }
         if let data = try? JSONSerialization.data(withJSONObject: fields, options: [.sortedKeys]),
            let text = String(data: data, encoding: .utf8) { print("MULTI_GESTURE_CHECK " + text) }
-        return fields["passed"] as? Bool == true ? 0 : 1
+        if fields["passed"] as? Bool == true { return 0 }
+        return fields["inconclusive"] as? Bool == true ? 2 : 1
     }
 }

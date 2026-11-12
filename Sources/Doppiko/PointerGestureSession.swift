@@ -36,6 +36,16 @@ struct PointerGestureSession {
         guard let range = geometry.closedLoopEnding(at: samples.count - 1) else { return }
         let contour = Array(samples[range])
         guard let bounds = PointerGestureGeometry.boundingBox(contour.map { CGPoint(x: $0.x, y: $0.y) }) else { return }
+        // A completed object's contour must not become the approach stroke
+        // of another object. Otherwise the large combined bounding diagonal
+        // relaxes closure tolerance and invents a bridge between two circles.
+        // Reusing the old contour is valid only to refine that same object;
+        // a genuinely new larger gesture starts after the completed frontier.
+        if let frontier = regions.map(\.endedAt).max(),
+           let start = contour.first?.elapsed, start <= frontier,
+           !regions.contains(where: { Self.sameObject($0.bounds, bounds) }) {
+            return
+        }
         let region = PointerGestureRegion(bounds: bounds, samples: Self.compact(contour, maximum: 24),
             startedAt: contour.first?.elapsed ?? sample.elapsed, endedAt: sample.elapsed)
         if let index = regions.firstIndex(where: { Self.sameObject($0.bounds, bounds) }) {

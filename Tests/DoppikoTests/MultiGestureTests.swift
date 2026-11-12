@@ -14,6 +14,42 @@ final class MultiGestureTests: XCTestCase {
         }
     }
 
+    private func topCircle(x: Double, y: Double, radius: Double, start: Double) -> [PointerSample] {
+        (0...40).map { index in
+            let fraction = Double(index) / 40
+            let angle = -.pi / 2 + fraction * .pi * 2
+            return PointerSample(x: x + cos(angle) * radius, y: y + sin(angle) * radius,
+                                 elapsed: start + fraction * 2)
+        }
+    }
+
+    func testTwoLargeTopStartedCirclesNeverInventABridgeAcrossTheirTransition() {
+        let first = topCircle(x: 400, y: 300, radius: 176, start: 0)
+        let second = topCircle(x: 1072, y: 300, radius: 176, start: 3)
+        let held = session(first + second)
+        XCTAssertEqual(held.regions.count, 2, "Travel between completed contours is not a third indicated object")
+        guard held.regions.count == 2 else { return }
+        for (region, center) in zip(held.regions, [400.0, 1072.0]) {
+            XCTAssertEqual(region.bounds.midX, center, accuracy: 10)
+            XCTAssertEqual(region.bounds.midY, 300, accuracy: 10)
+            XCTAssertLessThan(region.bounds.width, 400, "A region must not stretch across both circles")
+        }
+        var image = snapshot(trail: held.samples)
+        image.gestureRegions = held.regions
+        XCTAssertTrue(image.gestureDescription.contains("ALREADY indicated 2 distinct objects"))
+        XCTAssertFalse(image.gestureDescription.contains("Object 3:"))
+    }
+
+    func testANewLargeDeliberateContourAfterAnEarlierObjectIsStillAllowed() {
+        let held = session(circle(x: 110, y: 140, start: 0)
+            + topCircle(x: 650, y: 500, radius: 500, start: 4))
+        XCTAssertEqual(held.regions.count, 2, "The frontier must reject old bridge strokes, not new large gestures")
+        guard held.regions.count == 2 else { return }
+        XCTAssertEqual(held.regions[0].bounds.midX, 110, accuracy: 3)
+        XCTAssertEqual(held.regions[1].bounds.midX, 650, accuracy: 20)
+        XCTAssertGreaterThan(held.regions[1].bounds.width, 900)
+    }
+
     private func twoObjects() -> [PointerSample] {
         circle(x: 110, y: 140, start: 0)
             + [PointerSample(x: 210, y: 190, elapsed: 3)]
