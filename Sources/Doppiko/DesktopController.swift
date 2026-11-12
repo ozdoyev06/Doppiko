@@ -197,9 +197,64 @@ final class DesktopController: ObservableObject {
     private let gestureFeedback = DesktopGestureFeedback()
     private var pointerPresentationDepth = 0
     private let pointerProvider: () -> CGPoint
+    private let textObservationProvider: () -> DesktopTextObservation?
+    var willEditText: ((DesktopTextObservation, String?) throws -> UUID?)?
+    var didEditText: ((UUID, DesktopTextObservation?) -> Void)?
+    private var keyboardTargetValidator: (() throws -> Void)?
 
-    init(pointerProvider: (() -> CGPoint)? = nil) {
+    init(pointerProvider: (() -> CGPoint)? = nil,
+         textObservationProvider: (() -> DesktopTextObservation?)? = nil) {
         self.pointerProvider = pointerProvider ?? { CGEvent(source: nil)?.location ?? .zero }
+        self.textObservationProvider = textObservationProvider ?? { DesktopTextObserver.focused() }
+    }
+
+    func focusedText() -> DesktopTextObservation? { textObservationProvider() }
+
+    /// Restore only the already-validated focused field. Revalidate after
+    /// every suspension and before each Unicode chunk, not just once per batch.
+    func restoreText(_ text: String, target: DesktopTextObservation, snapshot: DesktopSnapshot) async throws {
+        let previous = keyboardTargetValidator
+        keyboardTargetValidator = { [weak self] in
+            guard let self, TextRestoreGuard.sameField(target, self.focusedText()) else {
+                throw DesktopError.invalidAction("Фокус сменился во время восстановления. Ввод остановлен; исходный текст сохранён в истории.")
+            }
+        }
+        defer { keyboardTargetValidator = previous }
+        try keyboardTargetValidator?()
+        guard let current = focusedText(), current.value.utf8.elementsEqual(target.value.utf8) else {
+            throw DesktopError.invalidAction("Поле изменилось перед восстановлением. Сначала проверьте новое содержимое.")
+        }
+        _ = try await perform(["action":"key", "keys":["CMD","A"]], snapshot:snapshot)
+        try keyboardTargetValidator?()
+        guard focusedText()?.value.utf8.elementsEqual(target.value.utf8) == true else {
+            throw DesktopError.invalidAction("Содержимое изменилось после выделения. Восстановление остановлено.")
+        }
+        _ = try await perform(["action":"key", "keys":["BACKSPACE"]], snapshot:snapshot)
+        try keyboardTargetValidator?()
+        guard focusedText()?.value.isEmpty == true else {
+            throw DesktopError.invalidAction("Поле не очистилось. Восстановление остановлено до ввода текста.")
+        }
+        if !text.isEmpty { _ = try await perform(["action":"type", "text":text], snapshot:snapshot) }
+    }
+
+    /// Observe only operations that can change text. Pointer travel, selection,
+    /// copying and ordinary navigation must not create history checkpoints.
+    static func mayEditText(_ action: [String: Any]) -> Bool {
+        let kind = ((action["type"] ?? action["action"]) as? String ?? "").lowercased()
+        if ["type", "typing", "type_text"].contains(kind) { return true }
+        guard ["key", "keypress"].contains(kind) else { return false }
+        let keys = ((action["keys"] as? [String]) ?? (action["key"] as? String).map { [$0] } ?? [])
+            .map { $0.uppercased() }
+        let modifiers: Set<String> = ["CMD", "COMMAND", "META", "CTRL", "CONTROL", "ALT", "OPTION", "SHIFT"]
+        let base = keys.filter { !modifiers.contains($0) }
+        if base.contains(where: { ["BACKSPACE", "DELETE", "FORWARDDELETE", "FORWARD_DELETE", "RETURN", "ENTER", "SPACE"].contains($0) }) { return true }
+        if keys.contains(where: { ["CMD", "COMMAND", "META"].contains($0) }) {
+            return base.contains(where: { ["V", "X", "Z"].contains($0) })
+        }
+        if keys.contains(where: { ["CTRL", "CONTROL"].contains($0) }) {
+            return base.contains(where: { ["H", "D", "K", "Y"].contains($0) })
+        }
+        return base.contains(where: { $0.count == 1 })
     }
     var hasLiveGesture: Bool { gestureFeedback.isVisible }
     var hasAICursor: Bool { aiPointer.isVisible }
@@ -394,6 +449,17 @@ final class DesktopController: ObservableObject {
             return "Opened application: \(name)."
         }
         guard DesktopPermissions.accessibilityGranted else { throw DesktopError.accessibilityPermission }
+        // This lives inside each leaf call, after any earlier click/selection
+        // in a batch, so the value belongs to the field actually being edited.
+        let textCheckpoint: UUID?
+        if Self.mayEditText(action), let before = focusedText() {
+            textCheckpoint = try willEditText?(before, action["text"] as? String)
+        } else { textCheckpoint = nil }
+        defer {
+            // Even a partially interrupted edit retains its pre-edit value.
+            // The owner checks the task ID before accepting this observation.
+            if let textCheckpoint { didEditText?(textCheckpoint, focusedText()) }
+        }
         switch kind {
         case "click", "double_click", "doubleclick":
             let point = try actionPoint(action, snapshot: snapshot)
@@ -427,6 +493,7 @@ final class DesktopController: ObservableObject {
             CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 2, wheel1: Int32(-dy), wheel2: Int32(-dx), wheel3: 0)?.post(tap: .cghidEventTap)
             lastAction = "Прокрутка"
         case "key", "keypress":
+            try keyboardTargetValidator?()
             let keys = (action["keys"] as? [String]) ?? (action["key"] as? String).map { [$0] } ?? []
             try pressKeys(keys)
             lastAction = "Клавиши: \(keys.joined(separator: "+"))"
@@ -438,6 +505,7 @@ final class DesktopController: ObservableObject {
                 let codes = try Self.calculatorKeyCodes(for: text)
                 for code in codes {
                     try checkStopped()
+                    try keyboardTargetValidator?()
                     let down = CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: true)
                     let up = CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: false)
                     down?.flags = .maskNumericPad
@@ -454,6 +522,7 @@ final class DesktopController: ObservableObject {
                 let chunks = text.utf16.count <= 32 ? text.unicodeScalars.map { String($0) } : textChunks(text, count: 20)
                 for chunk in chunks {
                     try checkStopped()
+                    try keyboardTargetValidator?()
                     let units = Array(chunk.utf16)
                     let down = CGEvent(keyboardEventSource: nil, virtualKey: 0, keyDown: true)
                     let up = CGEvent(keyboardEventSource: nil, virtualKey: 0, keyDown: false)

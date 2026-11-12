@@ -68,11 +68,16 @@ final class ConversationMemoryTests: XCTestCase {
             var memory = ConversationMemory()
             memory.rememberRequest("Открой Safari")
             memory.rememberAction(tool:"desktop_action", arguments:["action":"open_app", "name":"com.apple.Safari"], result:"Completed")
+            let editID = try XCTUnwrap(memory.beginEdit(.init(appBundleID:"com.apple.Safari", appName:"Safari",
+                elementID:"title", before:"  Original title\n", source:"accessibility")))
+            memory.finishEdit(id:editID,after:"Changed title",verified:true)
             let active = Conversation(title:"Browser", messages:[.init(role:.user,text:"Открой Safari"),.init(role:.assistant,text:"Открыт браузер")], memory:memory)
             let encoder = JSONEncoder(); encoder.dateEncodingStrategy = .iso8601
             try encoder.encode(HistoryFixture(sessions:[active], activeConversationID:active.id)).write(to:url)
             let model = AppModel(storageURL:url,userDefaults:defaults,networkEnabled:false)
             XCTAssertEqual(model.currentConversationID,active.id)
+            XCTAssertEqual(model.sessions.first?.memory.edit(id:editID)?.before,"  Original title\n")
+            XCTAssertTrue(model.sessions.first?.memory.edit(id:editID)?.hasVerifiedAfter == true)
             XCTAssertEqual(model.messages.map(\.text),active.messages.map(\.text))
             XCTAssertTrue(try XCTUnwrap(model.sessions.first).memory.prompt.contains("com.apple.Safari"))
             model.newConversation()

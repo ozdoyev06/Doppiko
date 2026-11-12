@@ -252,6 +252,48 @@ final class ScreenRequestIntegrationTests: XCTestCase {
         }
     }
 
+    @MainActor
+    func testVisualCheckpointRecallReturnsFullOriginalBeyondTheActionLogLimit() async throws {
+        let snapshot = try makeSnapshot()
+        let original = "  Original heading\n" + String(repeating:"Important detail; ",count:90) + "\nFinal line\t  "
+        let remember: [String:Any] = ["id":"memory_fixture", "status":"completed",
+            "usage":["input_tokens":100,"output_tokens":10], "output":[["type":"function_call", "status":"completed",
+            "name":"edit_memory", "call_id":"remember_fixture", "arguments":String(decoding:try JSONSerialization.data(withJSONObject:
+                ["action":"remember","target":"Document heading","before":original,"intended_after":"New title","before_is_complete":true]),as:UTF8.self)]]]
+        try await withModel(replies:[readScreenCall(),remember,answer("Saved checkpoint")],capture:{ _ in snapshot }) { model in
+            model.computerEnabled = true
+            model.send("Поменяй заголовок",showConversation:false)
+            await finish(model)
+            XCTAssertEqual(ScreenFixtureProtocol.requests.count,3)
+            let request = try XCTUnwrap(ScreenFixtureProtocol.requests.last)
+            let data = try JSONSerialization.data(withJSONObject:request)
+            let text = String(decoding:data,as:UTF8.self)
+            let pattern = "[A-Fa-f0-9]{8}-[A-Fa-f0-9]{4}-[A-Fa-f0-9]{4}-[A-Fa-f0-9]{4}-[A-Fa-f0-9]{12}"
+            let range = try XCTUnwrap(text.range(of:pattern,options:.regularExpression))
+            let checkpointID = String(text[range])
+            let recall: [String:Any] = ["id":"memory_fixture", "status":"completed",
+                "usage":["input_tokens":100,"output_tokens":10], "output":[["type":"function_call","status":"completed",
+                "name":"edit_memory","call_id":"recall_fixture","arguments":"{\"action\":\"recall\",\"checkpoint_id\":\"" + checkpointID + "\"}"]]]
+            ScreenFixtureProtocol.configure([recall,answer("Previous value found")])
+            model.send("Верни прежний текст",showConversation:false)
+            await finish(model)
+            XCTAssertEqual(ScreenFixtureProtocol.requests.count,2)
+            let recalledRequest = try XCTUnwrap(ScreenFixtureProtocol.requests.last)
+            func strings(_ value: Any) -> [String] {
+                if let value = value as? String { return [value] }
+                if let value = value as? [Any] { return value.flatMap(strings) }
+                if let value = value as? [String:Any] { return value.values.flatMap(strings) }
+                return []
+            }
+            let originals = strings(recalledRequest).compactMap { value -> String? in
+                guard let object = try? JSONSerialization.jsonObject(with:Data(value.utf8)) as? [String:Any] else { return nil }
+                return object["before"] as? String
+            }
+            XCTAssertTrue(originals.contains { $0.utf8.elementsEqual(original.utf8) },"Recall must survive the 400-character action log truncation")
+            XCTAssertNil(model.lastError)
+        }
+    }
+
     /// Opt in explicitly: this exercises real elapsed time, without a real
     /// network, microphone, screen capture, or artificial production clock.
     @MainActor
