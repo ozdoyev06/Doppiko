@@ -28,13 +28,18 @@ struct ConversationView: View {
     }
 }
 
+@MainActor
 struct ChatTranscript: View {
     @ObservedObject var model: AppModel
     var showCooldown = true
     var openSettings: () -> Void
-    @State private var followsLatest = true
+    @StateObject private var scrollState = TranscriptScrollState()
     private var visibleMessages: [ChatMessage] {
         Array(model.messages.drop(while: { $0.role != .user }))
+    }
+    private var showsTaskStatus: Bool {
+        model.isBusy || !model.transcriptPreview.isEmpty || model.pendingApproval != nil || model.lastError != nil
+            || (showCooldown && (model.apiCooldownUntil.map { $0 > Date() } ?? false))
     }
     private var emptyTitle: String {
         if model.mode == .listening { return model.microphoneReady ? model.ui("Listening", "Слушаю") : model.ui("Microphone…", "Микрофон…") }
@@ -57,42 +62,38 @@ struct ChatTranscript: View {
                                 StreamingAssistantRow(text: model.streamingReply)
                                     .id("streaming-assistant")
                             }
-                            LiveTaskStatus(model: model, showCooldown: showCooldown)
+                            if showsTaskStatus { LiveTaskStatus(model: model, showCooldown: showCooldown) }
                             Color.clear.frame(height: 1).padding(.bottom, 16).id("bottom")
                         }
                         .padding(.horizontal, 27).padding(.top, 24)
                         .frame(maxWidth: 730).frame(maxWidth: .infinity)
-                        .background(TranscriptScrollInteraction(followsLatest: followsLatest) { followsLatest = $0 }
+                        .background(TranscriptScrollInteraction(state: scrollState)
                             .frame(width: 0, height: 0).allowsHitTesting(false).accessibilityHidden(true))
                     }
                     .scrollIndicators(.hidden)
-                    // A default anchor also governs content-size changes on
-                    // macOS 14. Remove it while reading older messages so a
-                    // growing streamed row cannot pull the viewport down.
-                    .defaultScrollAnchor(followsLatest ? .bottom : nil)
                     .task(id: [model.currentConversationID, visibleMessages.first?.id]) {
                         // Handles the first layout and a different chat with
                         // exactly the same number of messages.
-                        followsLatest = true
+                        scrollState.resumeFollowing()
                         scrollToBottom(proxy, animated: false)
                         await Task.yield()
-                        guard !Task.isCancelled, followsLatest else { return }
+                        guard !Task.isCancelled, scrollState.followsLatest else { return }
                         scrollToBottom(proxy, animated: false)
                     }
                     .onChange(of: model.isConversationVisible) { _, visible in
-                        if visible { followsLatest = true; scrollToBottom(proxy, animated: false) }
+                        if visible { scrollState.resumeFollowing(); scrollToBottom(proxy, animated: false) }
                     }
                     .onChange(of: model.messages.last?.id) { _, _ in
                         // Sending a new command opts back into its reply;
                         // incoming text respects a reader who scrolled away.
-                        if model.messages.last?.role == .user { followsLatest = true }
-                        if followsLatest { scrollToBottom(proxy) }
+                        if model.messages.last?.role == .user { scrollState.resumeFollowing() }
+                        if scrollState.followsLatest { scrollToBottom(proxy) }
                     }
-                    .onChange(of: model.taskDetail) { _, _ in if followsLatest { scrollToBottom(proxy, animated: false) } }
-                    .onChange(of: model.transcriptPreview) { _, _ in if followsLatest { scrollToBottom(proxy, animated: false) } }
-                    .onChange(of: model.pendingApproval) { _, _ in if followsLatest { scrollToBottom(proxy, animated: false) } }
+                    .onChange(of: model.taskDetail) { _, _ in if scrollState.followsLatest { scrollToBottom(proxy, animated: false) } }
+                    .onChange(of: model.transcriptPreview) { _, _ in if scrollState.followsLatest { scrollToBottom(proxy, animated: false) } }
+                    .onChange(of: model.pendingApproval) { _, _ in if scrollState.followsLatest { scrollToBottom(proxy, animated: false) } }
                     .onChange(of: model.streamingReply) { _, reply in
-                        if !reply.isEmpty && followsLatest {
+                        if !reply.isEmpty && scrollState.followsLatest {
                             // Deltas update an existing row, without starting
                             // another scrolling/fading animation per token.
                             var transaction = Transaction(); transaction.animation = nil
@@ -100,9 +101,9 @@ struct ChatTranscript: View {
                         }
                     }
                     .overlay(alignment: .bottom) {
-                        if !followsLatest {
+                        if !scrollState.followsLatest {
                             Button {
-                                followsLatest = true
+                                scrollState.resumeFollowing()
                                 scrollToBottom(proxy)
                             } label: {
                                 Label(model.ui("Latest", "К последнему"), systemImage: "arrow.down")

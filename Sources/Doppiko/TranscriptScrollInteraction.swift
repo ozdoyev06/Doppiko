@@ -14,23 +14,51 @@ enum TranscriptScrollPolicy {
     }
 }
 
+@MainActor
+final class TranscriptScrollState: ObservableObject {
+    @Published private(set) var followsLatest = true
+    private(set) var intentRevision: UInt64 = 0
+    private weak var viewport: TranscriptScrollInteractionView?
+
+    func resumeFollowing() {
+        intentRevision &+= 1
+        if !followsLatest { followsLatest = true }
+        viewport?.positionAtLatest(revision: intentRevision)
+    }
+
+    func userScrolled(remainingDistance: CGFloat) {
+        intentRevision &+= 1
+        let next = TranscriptScrollPolicy.followsLatest(remainingDistance: remainingDistance)
+        if followsLatest != next { followsLatest = next }
+    }
+
+    fileprivate func attach(_ view: TranscriptScrollInteractionView) {
+        guard viewport !== view else { return }
+        viewport = view
+        if followsLatest { view.positionAtLatest(revision: intentRevision) }
+    }
+    fileprivate func detach(_ view: TranscriptScrollInteractionView) {
+        if viewport === view { viewport = nil }
+    }
+}
+
 /// Reads native scroll intent, not content growth. Streaming text and window
 /// resizing therefore cannot accidentally turn off following or yank a reader
 /// back down. The monitor observes only this scroll view and returns every
 /// event unchanged; it has no timer or global input observer.
 struct TranscriptScrollInteraction: NSViewRepresentable {
-    var followsLatest: Bool
-    var onFollowLatestChanged: (Bool) -> Void
+    let state: TranscriptScrollState
 
     func makeNSView(context: Context) -> TranscriptScrollInteractionView {
         let view = TranscriptScrollInteractionView()
-        view.configuredFollowsLatest = followsLatest
-        view.onFollowLatestChanged = onFollowLatestChanged
+        view.scrollState = state
         return view
     }
     func updateNSView(_ nsView: TranscriptScrollInteractionView, context: Context) {
-        nsView.configuredFollowsLatest = followsLatest
-        nsView.onFollowLatestChanged = onFollowLatestChanged
+        if nsView.scrollState !== state {
+            nsView.detach()
+            nsView.scrollState = state
+        }
         nsView.attachIfNeeded()
     }
     static func dismantleNSView(_ nsView: TranscriptScrollInteractionView, coordinator: ()) {
@@ -39,11 +67,11 @@ struct TranscriptScrollInteraction: NSViewRepresentable {
 }
 
 final class TranscriptScrollInteractionView: NSView {
-    var configuredFollowsLatest = true
+    var scrollState: TranscriptScrollState?
     private(set) var lastReportedFollowsLatest: Bool?
-    var onFollowLatestChanged: ((Bool) -> Void)?
     private var eventMonitor: Any?
     private weak var observedScrollView: NSScrollView?
+    private var positionTask: Task<Void, Never>?
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
@@ -74,9 +102,12 @@ final class TranscriptScrollInteractionView: NSView {
             DispatchQueue.main.async { [weak self] in self?.reportUserScrollPosition() }
             return event
         }
+        scrollState?.attach(self)
     }
 
     func detach() {
+        positionTask?.cancel(); positionTask = nil
+        scrollState?.detach(self)
         if let eventMonitor { NSEvent.removeMonitor(eventMonitor) }
         eventMonitor = nil
         observedScrollView = nil
@@ -89,6 +120,29 @@ final class TranscriptScrollInteractionView: NSView {
                   visibleRect: scrollView.documentVisibleRect, isFlipped: document.isFlipped) else { return }
         let follows = TranscriptScrollPolicy.followsLatest(remainingDistance: distance)
         lastReportedFollowsLatest = follows
-        onFollowLatestChanged?(follows)
+        scrollState?.userScrolled(remainingDistance: distance)
+    }
+
+    /// Initial/reopen positioning is a bounded request, never a persistent
+    /// content-size anchor. Any subsequent user scroll invalidates every pass
+    /// synchronously, even if an offscreen representable update is deferred.
+    fileprivate func positionAtLatest(revision: UInt64) {
+        positionTask?.cancel()
+        guard let state = scrollState else { return }
+        positionTask = Task { @MainActor [weak self, weak state] in
+            for pass in 0..<4 {
+                if pass > 0 { try? await Task.sleep(for: .milliseconds(16)) }
+                guard !Task.isCancelled, let self, let state,
+                      self.scrollState === state, state.followsLatest, state.intentRevision == revision,
+                      let scroll = self.observedScrollView, let document = scroll.documentView else { return }
+                scroll.layoutSubtreeIfNeeded()
+                document.layoutSubtreeIfNeeded()
+                let visible = scroll.documentVisibleRect
+                guard document.bounds.height > 0, visible.height > 0 else { continue }
+                let y = document.isFlipped ? max(document.bounds.minY, document.bounds.maxY - visible.height) : document.bounds.minY
+                scroll.contentView.scroll(to: CGPoint(x: scroll.contentView.bounds.minX, y: y))
+                scroll.reflectScrolledClipView(scroll.contentView)
+            }
+        }
     }
 }

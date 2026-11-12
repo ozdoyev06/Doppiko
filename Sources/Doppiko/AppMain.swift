@@ -1415,8 +1415,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         try await Task.sleep(for: .milliseconds(80))
         let before = scroll.documentVisibleRect.minY
         let documentHeightBefore = document.bounds.height
-        guard probe.lastReportedFollowsLatest == false, !probe.configuredFollowsLatest else {
-            throw snapshotFailure("History reading did not disable following: reported=\(String(describing: probe.lastReportedFollowsLatest)), configured=\(probe.configuredFollowsLatest)")
+        guard probe.lastReportedFollowsLatest == false, probe.scrollState?.followsLatest == false else {
+            throw snapshotFailure("History reading did not disable following: reported=\(String(describing: probe.lastReportedFollowsLatest)), actual=\(String(describing: probe.scrollState?.followsLatest))")
         }
         guard abs(before - historyY) <= 3 else {
             throw snapshotFailure("Opting out of following moved the reader: requested=\(historyY), actual=\(before), documentHeight=\(documentHeightBefore)")
@@ -1424,7 +1424,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         model.setSnapshotStreamingReply(String(repeating: "A new response arrives while the earlier conversation is being read. ", count: 15))
         try await Task.sleep(for: .milliseconds(180))
         guard abs(scroll.documentVisibleRect.minY - before) <= 3 else {
-            throw snapshotFailure("Streaming pulled a reader away from the earlier conversation: before=\(before), after=\(scroll.documentVisibleRect.minY), documentBefore=\(documentHeightBefore), documentAfter=\(document.bounds.height), follows=\(probe.configuredFollowsLatest)")
+            throw snapshotFailure("Streaming pulled a reader away from the earlier conversation: before=\(before), after=\(scroll.documentVisibleRect.minY), documentBefore=\(documentHeightBefore), documentAfter=\(document.bounds.height), follows=\(String(describing: probe.scrollState?.followsLatest))")
         }
         try capture(conversationPanel, name: "32-chat-reading-history", to: directory)
         model.setSnapshotStreamingReply("")

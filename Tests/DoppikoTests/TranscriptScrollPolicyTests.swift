@@ -3,6 +3,28 @@ import XCTest
 @testable import Doppiko
 
 final class TranscriptScrollPolicyTests: XCTestCase {
+    @MainActor func testManualHistoryReadingInvalidatesPendingRevealUntilExplicitResume() {
+        let state = TranscriptScrollState()
+        state.resumeFollowing()
+        let revealRevision = state.intentRevision
+        state.userScrolled(remainingDistance: 1_300)
+        XCTAssertFalse(state.followsLatest)
+        XCTAssertNotEqual(state.intentRevision, revealRevision, "An earlier delayed reveal must no longer reposition this reader")
+        let readingRevision = state.intentRevision
+        state.resumeFollowing()
+        XCTAssertTrue(state.followsLatest)
+        XCTAssertNotEqual(state.intentRevision, readingRevision)
+    }
+
+    @MainActor func testManualReturnToLatestResumesFollowingAndInvalidatesOlderPositioning() {
+        let state = TranscriptScrollState()
+        state.userScrolled(remainingDistance: 1_300)
+        let readingRevision = state.intentRevision
+        state.userScrolled(remainingDistance: 12)
+        XCTAssertTrue(state.followsLatest)
+        XCTAssertNotEqual(state.intentRevision, readingRevision)
+    }
+
     func testFlippedNativeTranscriptFollowsOnlyNearItsLatestMessages() {
         let document = CGRect(x: 0, y: 0, width: 440, height: 2_000)
         let latest = CGRect(x: 0, y: 1_700, width: 440, height: 300)
