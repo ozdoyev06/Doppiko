@@ -5,15 +5,24 @@ import Speech
 
 enum WakeWordListeningState: String { case stopped, armed, listening, unavailable }
 enum WakeWordRecognitionBackend: String { case onDeviceSpeech, systemCommands }
+enum WakeWordSpeechAuthorizationPlan: Equatable { case systemCommands, request, onDevice, denied }
 
 enum WakeWordError: LocalizedError {
-    case microphonePermission, localRecognitionUnavailable, audioUnavailable, audioInterrupted, inputLimit
+    case microphonePermission, recognitionPermission, localRecognitionUnavailable, audioUnavailable, audioInterrupted, audioNoData, inputLimit
+    var isRetryable: Bool {
+        switch self {
+        case .audioUnavailable, .audioInterrupted, .audioNoData: return true
+        default: return false
+        }
+    }
     var errorDescription: String? {
         switch self {
         case .microphonePermission: return "Allow microphone access before enabling voice activation."
+        case .recognitionPermission: return "Allow Speech Recognition for Doppiko in macOS Privacy & Security, then retry voice activation."
         case .localRecognitionUnavailable: return "Local voice activation is unavailable on this Mac. Use the keyboard shortcut."
         case .audioUnavailable: return "Voice activation could not start the selected microphone."
         case .audioInterrupted: return "Voice activation stopped because the audio input changed or was interrupted."
+        case .audioNoData: return "The microphone opened but supplied no audio for voice activation. Check the input device and try again."
         case .inputLimit: return "The voice command reached the 8 MB audio limit. Try a shorter command."
         }
     }
@@ -34,6 +43,16 @@ final class WakeWordListener: NSObject, ObservableObject, NSSpeechRecognizerDele
     var onCommand: ((VoiceRecording) -> Void)?
     var onSilence: (() -> Void)?
     var onFailure: ((String) -> Void)?
+    var onAudioReady: (() -> Void)?
+    private(set) var lastFailure: WakeWordError?
+    private var diagnostics: [String: Any] = [:]
+    var diagnosticValues: [String: Any] {
+        var result = diagnostics
+        result["state"] = state.rawValue
+        result["activeBackend"] = backend?.rawValue ?? "none"
+        result["retryable"] = lastFailure?.isRetryable ?? false
+        return result
+    }
 
     private var engine: AVAudioEngine?
     private var legacy: NSSpeechRecognizer?
@@ -47,30 +66,109 @@ final class WakeWordListener: NSObject, ObservableObject, NSSpeechRecognizerDele
     private var commandPCM = Data()
     private var commandStartedAt: TimeInterval = 0
     private var lastSFWordEnd: TimeInterval = 0
+    private var startupWatchdog: Task<Void, Never>?
+    private var receivedAudio = false
+    private static var authorizationRequest: Task<SFSpeechRecognizerAuthorizationStatus, Never>?
+
+    /// Region variants such as ru-KZ must use an actually supported same-language
+    /// locale, rather than silently falling back to a different dictation language.
+    nonisolated static func recognitionLocale(_ requested: String, supported: [String]) -> String {
+        func normalized(_ value: String) -> String { value.replacingOccurrences(of: "_", with: "-").lowercased() }
+        let canonical = normalized(requested)
+        if let exact = supported.first(where: { normalized($0) == canonical }) { return exact }
+        let language = canonical.split(separator: "-").first.map(String.init) ?? canonical
+        let standard = language == "ru" ? "ru-ru" : (language == "en" ? "en-us" : "")
+        if let preferred = supported.first(where: { normalized($0) == standard }) { return preferred }
+        return supported.sorted().first(where: { normalized($0).split(separator: "-").first.map(String.init) == language }) ?? requested
+    }
 
     /// Metadata only. This does not request permission, capture audio, start
     /// recognition, or download assets.
     static func supportsOnDeviceRecognition(locale: Locale) -> Bool {
-        guard let recognizer = SFSpeechRecognizer(locale: locale) else { return false }
+        let resolved = recognitionLocale(locale.identifier, supported: SFSpeechRecognizer.supportedLocales().map(\.identifier))
+        guard let recognizer = SFSpeechRecognizer(locale: Locale(identifier: resolved)) else { return false }
         return recognizer.isAvailable && recognizer.supportsOnDeviceRecognition
+    }
+
+    nonisolated static func isInputInterruption(running: Bool, oldRate: Double, oldChannels: UInt32,
+                                               newRate: Double, newChannels: UInt32) -> Bool {
+        !running || !newRate.isFinite || newRate <= 0 || newChannels == 0
+            || oldRate != newRate || oldChannels != newChannels
+    }
+
+    nonisolated static func speechAuthorizationPlan(onDeviceSupported: Bool,
+                                                    status: SFSpeechRecognizerAuthorizationStatus) -> WakeWordSpeechAuthorizationPlan {
+        guard onDeviceSupported else { return .systemCommands }
+        switch status {
+        case .notDetermined: return .request
+        case .authorized: return .onDevice
+        case .denied, .restricted: return .denied
+        @unknown default: return .denied
+        }
+    }
+
+    private static func requestSpeechAuthorization() async -> SFSpeechRecognizerAuthorizationStatus {
+        if let pending = authorizationRequest { return await pending.value }
+        // A disable/re-enable while the system prompt is open shares one
+        // request. Cancelling a listener never starts another permission prompt.
+        let pending = Task<SFSpeechRecognizerAuthorizationStatus, Never> { @MainActor in
+            await withCheckedContinuation { continuation in
+                SFSpeechRecognizer.requestAuthorization { result in continuation.resume(returning: result) }
+            }
+        }
+        authorizationRequest = pending
+        let result = await pending.value
+        authorizationRequest = nil
+        return result
     }
 
     func start(locale: Locale) async throws {
         stop()
-        guard AVCaptureDevice.authorizationStatus(for: .audio) == .authorized else { throw WakeWordError.microphonePermission }
+        lastFailure = nil
+        receivedAudio = false
+        let resolved = Self.recognitionLocale(locale.identifier, supported: SFSpeechRecognizer.supportedLocales().map(\.identifier))
+        diagnostics = ["stage": "microphone_permission", "requestedLocale": locale.identifier,
+                       "recognitionLocale": resolved, "bufferCount": 0, "wakeCount": 0]
+        guard AVCaptureDevice.authorizationStatus(for: .audio) == .authorized else {
+            throw record(.microphonePermission, stage: "microphone_permission")
+        }
         try Task.checkCancellation()
         let token = generation
         policy = .init(); ring = .init(); commandPCM = Data(); lastSFWordEnd = 0
+
+        let localRecognizer = SFSpeechRecognizer(locale: Locale(identifier: resolved))
+        let onDeviceSupported = localRecognizer?.supportsOnDeviceRecognition ?? false
+        diagnostics["onDeviceSupported"] = onDeviceSupported
+        diagnostics["speechAvailable"] = localRecognizer?.isAvailable ?? false
+        var authorization = SFSpeechRecognizer.authorizationStatus()
+        diagnostics["speechAuthorization"] = authorization.rawValue
+        if Self.speechAuthorizationPlan(onDeviceSupported: onDeviceSupported, status: authorization) == .request {
+            diagnostics["stage"] = "speech_permission"
+            authorization = await Self.requestSpeechAuthorization()
+            try Task.checkCancellation()
+            guard generation == token else { throw CancellationError() }
+            diagnostics["speechAuthorization"] = authorization.rawValue
+        }
+        if Self.speechAuthorizationPlan(onDeviceSupported: onDeviceSupported, status: authorization) == .denied {
+            throw record(.recognitionPermission, stage: "speech_permission")
+        }
+        if onDeviceSupported, localRecognizer?.isAvailable != true {
+            throw record(.localRecognitionUnavailable, stage: "local_recognizer")
+        }
+        // Permission is settled before constructing any microphone graph.
         let audio = AVAudioEngine()
         let node = audio.inputNode
         let format = node.outputFormat(forBus: 0)
+        diagnostics["inputSampleRate"] = format.sampleRate
+        diagnostics["inputChannels"] = format.channelCount
         guard format.sampleRate > 0, format.channelCount > 0,
               let output = AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: Double(WakeWordPolicy.sampleRate), channels: 1, interleaved: true),
-              let converter = AVAudioConverter(from: format, to: output) else { throw WakeWordError.audioUnavailable }
+              let converter = AVAudioConverter(from: format, to: output) else {
+            throw record(.audioUnavailable, stage: "input_format")
+        }
 
         // Never clear requiresOnDeviceRecognition to work around missing assets.
-        if let recognizer = SFSpeechRecognizer(locale: locale), recognizer.isAvailable,
-           recognizer.supportsOnDeviceRecognition, SFSpeechRecognizer.authorizationStatus() == .authorized {
+        if let recognizer = localRecognizer, onDeviceSupported, authorization == .authorized {
             let request = SFSpeechAudioBufferRecognitionRequest()
             request.requiresOnDeviceRecognition = true
             request.shouldReportPartialResults = true
@@ -80,11 +178,16 @@ final class WakeWordListener: NSObject, ObservableObject, NSSpeechRecognizerDele
                 Task { @MainActor [weak self] in
                     guard let self, self.generation == token else { return }
                     if let result { self.receive(result, token: token) }
-                    if error != nil, self.generation == token { self.fail(.localRecognitionUnavailable) }
+                    if let error, self.generation == token {
+                        self.recordUnderlying(error)
+                        self.fail(.localRecognitionUnavailable)
+                    }
                 }
             }
         } else {
-            guard let recognizer = NSSpeechRecognizer() else { throw WakeWordError.localRecognitionUnavailable }
+            guard let recognizer = NSSpeechRecognizer() else {
+                throw record(.localRecognitionUnavailable, stage: "local_recognizer")
+            }
             recognizer.commands = WakeWordPolicy.names
             recognizer.listensInForegroundOnly = false
             recognizer.blocksOtherRecognizers = false
@@ -126,22 +229,41 @@ final class WakeWordListener: NSObject, ObservableObject, NSSpeechRecognizerDele
             }
         }
         engine = audio
+        diagnostics["selectedBackend"] = backend?.rawValue ?? "none"
+        diagnostics["stage"] = "audio_start"
         do {
             audio.prepare()
             try audio.start()
             try Task.checkCancellation()
             guard generation == token else { throw CancellationError() }
             state = .armed
-            status = backend == .onDeviceSpeech ? "Listening for Doppiko on this Mac" : "Say Doppiko, then your request"
+            diagnostics["stage"] = "waiting_for_audio"
+            status = "Say Doppiko to check voice activation"
             legacy?.startListening()
+            startupWatchdog = Task { @MainActor [weak self] in
+                do { try await Task.sleep(for: .milliseconds(1500)) } catch { return }
+                guard let self, self.generation == token, !self.receivedAudio else { return }
+                self.fail(.audioNoData)
+            }
             configurationObserver = NotificationCenter.default.addObserver(forName: .AVAudioEngineConfigurationChange,
                 object: audio, queue: .main) { [weak self] _ in
-                    MainActor.assumeIsolated { guard let self, self.generation == token else { return }; self.fail(.audioInterrupted) }
+                    MainActor.assumeIsolated {
+                        guard let self, self.generation == token else { return }
+                        // A benign startup notification must not permanently
+                        // disable a still-running, unchanged microphone graph.
+                        if audio.isRunning {
+                            let current = audio.inputNode.outputFormat(forBus: 0)
+                            if !Self.isInputInterruption(running: true, oldRate: format.sampleRate, oldChannels: format.channelCount,
+                                                         newRate: current.sampleRate, newChannels: current.channelCount) { return }
+                        }
+                        self.fail(.audioInterrupted)
+                    }
                 }
         } catch {
+            recordUnderlying(error)
             stop()
             if error is CancellationError { throw error }
-            throw WakeWordError.audioUnavailable
+            throw record(.audioUnavailable, stage: "audio_start")
         }
     }
 
@@ -149,6 +271,7 @@ final class WakeWordListener: NSObject, ObservableObject, NSSpeechRecognizerDele
     /// PTT, generated speech, lock/sleep, task work, or changing preferences.
     func stop() {
         generation = UUID()
+        startupWatchdog?.cancel(); startupWatchdog = nil
         legacy?.delegate = nil; legacy?.stopListening(); legacy = nil
         speechTask?.cancel(); speechTask = nil
         speechRequest?.endAudio(); speechRequest = nil; speechRecognizer = nil
@@ -191,6 +314,9 @@ final class WakeWordListener: NSObject, ObservableObject, NSSpeechRecognizerDele
 
     private func beginCommand(wakeEnd: TimeInterval, legacy isLegacy: Bool) {
         guard isArmed else { return }
+        diagnostics["wakeCount"] = (diagnostics["wakeCount"] as? Int ?? 0) + 1
+        diagnostics["wakeVerified"] = true
+        diagnostics["stage"] = "command_capture"
         let now = ring.endTime
         // Legacy recognizers expose no timestamps; retain a short pre-roll but
         // require new speech after their callback to reject a wake-only call.
@@ -217,6 +343,15 @@ final class WakeWordListener: NSObject, ObservableObject, NSSpeechRecognizerDele
 
     private func receive(_ chunk: WakeAudioChunk) {
         guard state == .armed || state == .listening else { return }
+        diagnostics["bufferCount"] = min(1_000_000, (diagnostics["bufferCount"] as? Int ?? 0) + 1)
+        if !receivedAudio {
+            receivedAudio = true
+            startupWatchdog?.cancel(); startupWatchdog = nil
+            diagnostics["stage"] = "waiting_for_name"
+            let token = generation
+            onAudioReady?()
+            guard generation == token, state == .armed || state == .listening else { return }
+        }
         ring.append(chunk)
         if isRecordingCommand { commandPCM.append(chunk.pcm) }
         let nextLevel = min(1, max(0, (chunk.dbFS + 55) / 55))
@@ -242,8 +377,22 @@ final class WakeWordListener: NSObject, ObservableObject, NSSpeechRecognizerDele
     }
 
     private func fail(_ error: WakeWordError) {
-        stop(); state = .unavailable; status = error.localizedDescription
+        stop(); _ = record(error, stage: diagnostics["stage"] as? String ?? "recognition")
+        state = .unavailable; status = error.localizedDescription
         onFailure?(error.localizedDescription)
+    }
+
+    @discardableResult private func record(_ error: WakeWordError, stage: String) -> WakeWordError {
+        lastFailure = error
+        diagnostics["stage"] = stage
+        diagnostics["failure"] = String(describing: error)
+        return error
+    }
+
+    private func recordUnderlying(_ error: Error) {
+        let value = error as NSError
+        diagnostics["errorDomain"] = value.domain
+        diagnostics["errorCode"] = value.code
     }
 }
 

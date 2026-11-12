@@ -21,8 +21,8 @@ private class DesktopFeedbackPanel: NSPanel {
     override var canBecomeMain: Bool { false }
 }
 
-/// An independent visual pointer. It never hides, polls or moves the system
-/// mouse. Input dispatch belongs to DesktopController, not this presentation.
+/// An independent visual pointer. Idle mouse events may move this tiny
+/// companion window; input dispatch never moves or hides the user's pointer.
 @MainActor
 final class DesktopAIPointer {
     private var panel: DesktopFeedbackPanel?
@@ -32,6 +32,15 @@ final class DesktopAIPointer {
     private var captionTimer: Timer?
     private var captionGeneration = UUID()
     private var active = false
+    private var ownership = AICursorCompanionOwnership()
+    private var followTarget: CGPoint?
+    private var lastAnimationTime: TimeInterval = 0
+    private var mouseMonitors: [Any] = []
+    private var workspaceObservers: [NSObjectProtocol] = []
+    private var lockObservers: [NSObjectProtocol] = []
+    private var screenObserver: NSObjectProtocol?
+    private var asleep = false
+    private var locked = false
     private var reducedMotion = false
     private var phase: DesktopCursorPhase = .idle
     private var preferences = AICursorPreferences()
@@ -42,7 +51,45 @@ final class DesktopAIPointer {
     var isVisible: Bool { active && panel?.isVisible == true }
     var hardwareCursorRestored: Bool { true }
 
-    deinit { animationTimer?.invalidate(); captionTimer?.invalidate() }
+    deinit {
+        animationTimer?.invalidate(); captionTimer?.invalidate()
+        for monitor in mouseMonitors { NSEvent.removeMonitor(monitor) }
+        for observer in workspaceObservers { NSWorkspace.shared.notificationCenter.removeObserver(observer) }
+        for observer in lockObservers { DistributedNotificationCenter.default().removeObserver(observer) }
+        if let screenObserver { NotificationCenter.default.removeObserver(screenObserver) }
+    }
+
+    func setCompanionEnabled(_ enabled: Bool, reducedMotion: Bool = false) {
+        self.reducedMotion = reducedMotion
+        pointerView?.setReducedMotion(reducedMotion)
+        ownership.enabled = enabled
+        if enabled {
+            installLifecycleObservers()
+            installMouseMonitors()
+            if !ownership.actionOwned { returnToCompanion() }
+        } else {
+            for monitor in mouseMonitors { NSEvent.removeMonitor(monitor) }
+            mouseMonitors.removeAll()
+            followTarget = nil
+            if !ownership.actionOwned { hide(immediate: true) }
+        }
+    }
+
+    func setReducedMotion(_ value: Bool) {
+        guard reducedMotion != value else { return }
+        reducedMotion = value
+        pointerView?.setReducedMotion(value)
+        if value { animationTimer?.invalidate(); animationTimer = nil }
+        if ownership.followsHardware { followHardwarePointer() }
+        applyVisibility()
+    }
+
+    func setUserPointing(_ pointing: Bool) {
+        ownership.userPointing = pointing
+        if pointing { applyVisibility() }
+        else if !ownership.actionOwned, ownership.enabled { returnToCompanion() }
+        else { applyVisibility() }
+    }
 
     func configure(preferences: AICursorPreferences, language: AppLanguage = .english) {
         guard self.preferences != preferences || self.language != language else { return }
@@ -50,13 +97,24 @@ final class DesktopAIPointer {
         self.language = language
         pointerView?.configure(preferences: preferences)
         updateLayout()
+        if ownership.followsHardware { followHardwarePointer() }
     }
 
     func begin(at point: CGPoint, reducedMotion: Bool = false) {
-        end()
-        active = true
+        ownership.actionOwned = true
+        followTarget = nil
         self.reducedMotion = reducedMotion
+        installLifecycleObservers()
         phase = .idle
+        ensurePanel(at: position ?? point)
+        pointerView?.setReducedMotion(reducedMotion)
+        pointerView?.setPhase(.idle)
+        applyVisibility()
+    }
+
+    private func ensurePanel(at point: CGPoint) {
+        guard panel == nil else { active = true; return }
+        active = true
         refreshDisplays()
         let view = AIPointerView(frame: CGRect(x: 0, y: 0, width: 54, height: 58))
         view.configure(preferences: preferences)
@@ -66,8 +124,8 @@ final class DesktopAIPointer {
         panel = window
         pointerView = view
         // A later action starts from the AI's last position, not the user's.
-        move(to: position ?? point)
-        window.orderFrontRegardless()
+        move(to: point)
+        applyVisibility()
         startAnimationIfNeeded()
     }
 
@@ -147,15 +205,27 @@ final class DesktopAIPointer {
     }
 
     func suspend() {
+        ownership.suspensionDepth += 1
         let wasVisible = panel?.isVisible == true || departingPanel?.isVisible == true
         panel?.orderOut(nil)
         departingPanel?.orderOut(nil)
         if wasVisible { CATransaction.flush() }
     }
-    func resume() { if active { panel?.orderFrontRegardless() } }
+    func resume() {
+        ownership.suspensionDepth = max(0, ownership.suspensionDepth - 1)
+        if ownership.followsHardware { followHardwarePointer() }
+        applyVisibility()
+    }
 
     func end(immediate: Bool = true) {
+        ownership.actionOwned = false
+        if ownership.enabled { returnToCompanion(); return }
+        hide(immediate: immediate)
+    }
+
+    private func hide(immediate: Bool) {
         active = false
+        followTarget = nil
         phase = .idle
         animationTimer?.invalidate(); animationTimer = nil
         captionTimer?.invalidate(); captionTimer = nil
@@ -181,11 +251,23 @@ final class DesktopAIPointer {
     }
 
     private func startAnimationIfNeeded() {
-        guard active, !reducedMotion, animationTimer == nil else { return }
+        guard active, ownership.mayPresent, !reducedMotion, animationTimer == nil else { return }
+        lastAnimationTime = ProcessInfo.processInfo.systemUptime
         let timer = Timer(timeInterval: 1.0 / 60, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated {
                 guard let self else { return }
-                guard self.active, self.pointerView?.advance(now: ProcessInfo.processInfo.systemUptime) == true else {
+                let now = ProcessInfo.processInfo.systemUptime
+                var following = false
+                if self.ownership.followsHardware, let target = self.followTarget, let position = self.position {
+                    let next = AICursorCompanionPolicy.step(from: position, toward: target,
+                        elapsed: now - self.lastAnimationTime, reducedMotion: self.reducedMotion)
+                    self.move(to: next.position)
+                    following = !next.settled
+                    if next.settled { self.followTarget = nil; self.setPhase(.idle) }
+                }
+                self.lastAnimationTime = now
+                let posing = self.pointerView?.advance(now: now) == true
+                guard self.active, self.ownership.mayPresent, following || posing else {
                     self.animationTimer?.invalidate(); self.animationTimer = nil
                     return
                 }
@@ -193,6 +275,90 @@ final class DesktopAIPointer {
         }
         animationTimer = timer
         RunLoop.main.add(timer, forMode: .common)
+    }
+
+    private func returnToCompanion() {
+        captionTimer?.invalidate(); captionTimer = nil
+        captionGeneration = UUID()
+        caption = ""
+        setPhase(.idle)
+        followHardwarePointer()
+        updateLayout()
+        applyVisibility()
+    }
+
+    private func followHardwarePointer() {
+        guard ownership.followsHardware else { return }
+        let mouse = NSEvent.mouseLocation
+        let point = CGPoint(x: mouse.x, y: CGDisplayBounds(CGMainDisplayID()).height - mouse.y)
+        if !displayBounds.contains(where: { $0.contains(point) }) { refreshDisplays() }
+        guard let display = displayBounds.first(where: { $0.contains(point) }) else { return }
+        let target = AICursorCompanionPolicy.target(for: point, display: display, scale: preferences.size.scale)
+        let needsInitialPosition = panel == nil || (position.map { !display.contains($0) } ?? true)
+        ensurePanel(at: target)
+        if reducedMotion || needsInitialPosition { followTarget = nil; move(to: target); setPhase(.idle) }
+        else if position != target { followTarget = target; setPhase(.moving); startAnimationIfNeeded() }
+        applyVisibility()
+    }
+
+    private func applyVisibility() {
+        guard active, ownership.mayPresent else {
+            panel?.orderOut(nil); departingPanel?.orderOut(nil)
+            animationTimer?.invalidate(); animationTimer = nil
+            return
+        }
+        if panel?.isVisible != true { panel?.orderFrontRegardless() }
+        startAnimationIfNeeded()
+    }
+
+    private func installMouseMonitors() {
+        guard mouseMonitors.isEmpty else { return }
+        let mask: NSEvent.EventTypeMask = [.mouseMoved, .leftMouseDragged, .rightMouseDragged, .otherMouseDragged]
+        if let monitor = NSEvent.addGlobalMonitorForEvents(matching: mask, handler: { [weak self] _ in
+            MainActor.assumeIsolated { self?.followHardwarePointer() }
+        }) { mouseMonitors.append(monitor) }
+        if let monitor = NSEvent.addLocalMonitorForEvents(matching: mask, handler: { [weak self] event in
+            MainActor.assumeIsolated { self?.followHardwarePointer() }
+            return event
+        }) { mouseMonitors.append(monitor) }
+    }
+
+    private func installLifecycleObservers() {
+        guard workspaceObservers.isEmpty else { return }
+        locked = DesktopPermissions.screenLocked
+        let center = NSWorkspace.shared.notificationCenter
+        for name in [NSWorkspace.willSleepNotification, NSWorkspace.screensDidSleepNotification,
+                     NSWorkspace.sessionDidResignActiveNotification] {
+            workspaceObservers.append(center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.asleep = true; self?.updateEnvironment() }
+            })
+        }
+        for name in [NSWorkspace.didWakeNotification, NSWorkspace.screensDidWakeNotification,
+                     NSWorkspace.sessionDidBecomeActiveNotification] {
+            workspaceObservers.append(center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    self?.asleep = false; self?.locked = DesktopPermissions.screenLocked
+                    self?.refreshDisplays(); self?.updateEnvironment()
+                }
+            })
+        }
+        for (name, locked) in [("com.apple.screenIsLocked", true), ("com.apple.screenIsUnlocked", false)] {
+            lockObservers.append(DistributedNotificationCenter.default().addObserver(
+                forName: Notification.Name(name), object: nil, queue: .main) { [weak self] _ in
+                    MainActor.assumeIsolated { self?.locked = locked; self?.updateEnvironment() }
+                })
+        }
+        screenObserver = NotificationCenter.default.addObserver(forName: NSApplication.didChangeScreenParametersNotification,
+            object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.refreshDisplays(); self?.followHardwarePointer() }
+            }
+        updateEnvironment()
+    }
+
+    private func updateEnvironment() {
+        ownership.environmentAvailable = !asleep && !locked
+        if ownership.followsHardware { followHardwarePointer() }
+        applyVisibility()
     }
 
     private func refreshDisplays() {
@@ -258,6 +424,16 @@ private final class AIPointerView: NSView {
         visibility = reducedMotion ? 1 : 0
         scale = reducedMotion ? 1 : 0.94
         lean = 0
+        needsDisplay = true
+    }
+    func setReducedMotion(_ value: Bool) {
+        guard reducedMotion != value else { return }
+        reducedMotion = value
+        if value {
+            scale = 1; lean = 0; targetLean = 0; visibility = 1
+            captionOpacity = captionTargetOpacity
+            indicationStartedAt = nil
+        }
         needsDisplay = true
     }
     func revealCaption() {

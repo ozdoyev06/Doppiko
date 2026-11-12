@@ -5,6 +5,16 @@ import Foundation
 @MainActor
 extension AppModel {
     func runtimeCopy(_ value: String) -> String {
+        if profile.language == .russian {
+            let voiceCopy = [
+                "Say Doppiko to check voice activation": "Скажите «Доппико», чтобы проверить голосовой вызов",
+                "Allow Speech Recognition for Doppiko in macOS Privacy & Security, then retry voice activation.": "Разрешите Doppiko распознавание речи в «Конфиденциальность и безопасность» macOS, затем нажмите «Повторить».",
+                "Voice activation stopped because the audio input changed or was interrupted.": "Голосовой вызов приостановлен из-за смены или сбоя микрофона.",
+                "The microphone opened but supplied no audio for voice activation. Check the input device and try again.": "Микрофон включён, но звук не поступает. Проверьте устройство ввода и нажмите «Повторить».",
+                "Local voice activation is unavailable on this Mac. Use the keyboard shortcut.": "Локальное распознавание обращения недоступно на этом Mac. Используйте сочетание клавиш."
+            ]
+            return voiceCopy[value] ?? value
+        }
         guard profile.language == .english else { return value }
         let copy: [String: String] = [
             "Готов": "Ready", "Думаю": "Thinking", "Выполняю": "Working", "Отвечаю": "Speaking",

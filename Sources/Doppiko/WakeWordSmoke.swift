@@ -78,6 +78,7 @@ enum WakeWordSmoke {
                 ? t("Name detected. Stay quiet…", "Имя распознано. Помолчите…")
                 : t("Listening. Say your test phrase, then pause.", "Слушаю. Скажите тестовую фразу и помолчите.")
         }
+        listener.onAudioReady = { report["microphoneReady"] = true }
         listener.onSilence = {
             quietCount += 1
             guard phase == "wake_only" || phase == "command" else { return }
@@ -92,7 +93,10 @@ enum WakeWordSmoke {
                     report["backend"] = listener.backend?.rawValue ?? "none"
                     instructionForPhase()
                 } catch is CancellationError { }
-                catch { failed = true; report["reason"] = "local_restart_failed" }
+                catch {
+                    failed = true; report["reason"] = "local_restart_failed"
+                    report["failure"] = error.localizedDescription
+                }
             }
         }
         listener.onCommand = { recording in
@@ -106,7 +110,10 @@ enum WakeWordSmoke {
                 instruction.stringValue = t("Both local checks passed.", "Обе локальные проверки пройдены.")
             } else { failed = true; report["reason"] = "invalid_command_wav" }
         }
-        listener.onFailure = { _ in failed = true; report["reason"] = "local_audio_or_recognition_failed" }
+        listener.onFailure = { message in
+            failed = true; report["reason"] = "local_audio_or_recognition_failed"
+            report["failure"] = message
+        }
         panel.center(); panel.orderFrontRegardless()
         let started = ProcessInfo.processInfo.systemUptime
         do {
@@ -118,7 +125,11 @@ enum WakeWordSmoke {
                 try await Task.sleep(for: .milliseconds(100))
             }
         } catch is CancellationError { cancelled = true }
-        catch { failed = true; report["reason"] = "local_start_failed" }
+        catch {
+            failed = true; report["reason"] = "local_start_failed"
+            report["failure"] = error.localizedDescription
+        }
+        report["listener"] = listener.diagnosticValues
         restart?.cancel(); listener.stop()
         let passed = !cancelled && !failed && phase == "complete" && quietCount >= 1 && commandCount == 1
         report["passed"] = passed; report["phase"] = phase
@@ -126,6 +137,7 @@ enum WakeWordSmoke {
         report["recordings"] = wavMetadata
         report["elapsedSeconds"] = ProcessInfo.processInfo.systemUptime - started
         report["semanticTranscriptionChecked"] = false
+        report["recognitionVerified"] = wakeCount > 0
         if report["reason"] == nil { report["reason"] = passed ? "passed" : (cancelled ? "cancelled" : "user_check_timeout") }
         return finish(report)
     }
