@@ -200,6 +200,97 @@ final class ScreenRequestIntegrationTests: XCTestCase {
     }
 
     @MainActor
+    func testToolWorkflowCanContinuePastTwelveResponseRounds() async throws {
+        let snapshot = try makeSnapshot()
+        var captureCount = 0
+        let replies = (0..<14).map { _ in readScreenCall() } + [answer("Finished after fourteen tool rounds")]
+        try await withModel(replies: replies, capture: { _ in
+            captureCount += 1
+            return snapshot
+        }) { model in
+            model.send("Продолжай проверку до результата", showConversation: false)
+            await finish(model)
+
+            XCTAssertEqual(ScreenFixtureProtocol.requests.count, 15)
+            XCTAssertEqual(captureCount, 14)
+            XCTAssertNil(model.lastError)
+            XCTAssertEqual(model.messages.last?.text, "Finished after fourteen tool rounds")
+            XCTAssertEqual(model.screenRequestMetrics["onDemandCaptureCount"] as? Int, 14)
+        }
+    }
+
+    /// Opt in explicitly: this exercises real elapsed time, without a real
+    /// network, microphone, screen capture, or artificial production clock.
+    @MainActor
+    func testHeldResponseCanFinishAfterTheFormerSeventyFiveSecondDeadline() async throws {
+        guard ProcessInfo.processInfo.environment["DOPPIKO_LONG_TASK_TEST"] == "1" else {
+            throw XCTSkip("Set DOPPIKO_LONG_TASK_TEST=1 to run the 80-second transport regression")
+        }
+        var captureCount = 0
+        try await withModel(replies: [answer("Completed after eighty seconds")], capture: { _ in
+            captureCount += 1
+            throw DesktopError.captureFailed
+        }) { model in
+            let responseHeld = expectation(description: "API response held before checking the old deadline")
+            ScreenFixtureProtocol.holdNextResponse { responseHeld.fulfill() }
+            model.send("Привет", showConversation: false)
+            await fulfillment(of: [responseHeld], timeout: 2)
+            XCTAssertEqual(model.mode, .thinking)
+
+            try await Task.sleep(nanoseconds: 80_000_000_000)
+
+            XCTAssertEqual(model.mode, .thinking, "An active request must not be stopped by the former 75-second task deadline")
+            XCTAssertNil(model.lastError)
+            XCTAssertEqual(ScreenFixtureProtocol.requests.count, 1)
+            XCTAssertEqual(captureCount, 0)
+            ScreenFixtureProtocol.releaseHeldResponse()
+            await finish(model)
+
+            XCTAssertNil(model.lastError)
+            XCTAssertEqual(model.messages.last?.text, "Completed after eighty seconds")
+            XCTAssertEqual(captureCount, 0)
+        }
+    }
+
+    @MainActor
+    func testApprovalWaitRequiresExplicitApprovalAndCanBeStopped() async throws {
+        for approve in [true, false] {
+            try await withModel(replies: [approvalCall(), answer("Continued after approval")], capture: { _ in
+                throw DesktopError.captureFailed
+            }) { model in
+                model.send("Подготовь демонстрацию", showConversation: false)
+                let deadline = Date().addingTimeInterval(2)
+                while model.pendingApproval == nil && model.isBusy && Date() < deadline {
+                    try? await Task.sleep(nanoseconds: 10_000_000)
+                }
+                XCTAssertEqual(try XCTUnwrap(model.pendingApproval), "Approve the synthetic test action?")
+                XCTAssertTrue(model.isBusy)
+                XCTAssertEqual(ScreenFixtureProtocol.requests.count, 1)
+                await Task.yield()
+                XCTAssertNotNil(model.pendingApproval, "Waiting must not implicitly approve the action")
+
+                if approve {
+                    model.approvePendingAction()
+                    await finish(model)
+                    XCTAssertNil(model.pendingApproval)
+                    XCTAssertNil(model.lastError)
+                    XCTAssertEqual(ScreenFixtureProtocol.requests.count, 2)
+                    XCTAssertEqual(model.messages.last?.text, "Continued after approval")
+                } else {
+                    model.stop()
+                    XCTAssertNil(model.pendingApproval)
+                    XCTAssertFalse(model.isBusy)
+                    model.approvePendingAction() // A late approval must not revive stopped work.
+                    await Task.yield()
+                    await finish(model)
+                    XCTAssertEqual(ScreenFixtureProtocol.requests.count, 1)
+                    XCTAssertFalse(model.messages.contains { $0.text == "Continued after approval" })
+                }
+            }
+        }
+    }
+
+    @MainActor
     private func withModel(replies: [[String:Any]], capture: @escaping (Bool) throws -> DesktopSnapshot,
                            body: @MainActor (AppModel) async throws -> Void) async throws {
         let suite = "ScreenRequestIntegrationTests.\(UUID())"
@@ -211,6 +302,8 @@ final class ScreenRequestIntegrationTests: XCTestCase {
         for key in metadataKeys { saved[key] = UserDefaults.standard.object(forKey: key) }
         ScreenFixtureProtocol.configure(replies)
         let config = URLSessionConfiguration.ephemeral
+        config.timeoutIntervalForRequest = 300
+        config.timeoutIntervalForResource = 1800
         config.protocolClasses = [ScreenFixtureProtocol.self]
         let session = URLSession(configuration: config)
         let client = OpenAIClient(ledger: ledger, rateLimitGate: APIRateLimitGate(defaults: defaults),
@@ -274,6 +367,13 @@ final class ScreenRequestIntegrationTests: XCTestCase {
          "usage":["input_tokens":100, "output_tokens":10],
          "output":[["type":"function_call", "status":"completed", "name":"read_screen",
                     "call_id":"call_screen_fixture", "arguments":"{}"]]]
+    }
+
+    private func approvalCall() -> [String:Any] {
+        ["id":"response_approval_fixture", "status":"completed",
+         "usage":["input_tokens":100, "output_tokens":10],
+         "output":[["type":"function_call", "status":"completed", "name":"request_confirmation",
+                    "call_id":"call_approval_fixture", "arguments":"{\"reason\":\"Approve the synthetic test action?\"}"]]]
     }
 
     private func imageURLs(_ request: [String:Any]) -> [String] {

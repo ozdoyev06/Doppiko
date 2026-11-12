@@ -49,6 +49,7 @@ final class OpenAIClientTests: XCTestCase {
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
         let ledger = BudgetLedger(defaults: defaults)
+        ledger.taskLimitEnabled = true
         ledger.beginTask()
         _ = try ledger.reserve(0.04)
         XCTAssertThrowsError(try ledger.reserve(0.02))

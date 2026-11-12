@@ -82,6 +82,7 @@ final class ResponseTransportRetryTests: XCTestCase {
     @MainActor
     func testRetryCannotExceedTheUnchangedTaskBudget() async throws {
         try await withClient(steps: [.failure(.networkConnectionLost), .json(Self.completed)]) { client, ledger in
+            ledger.taskLimitEnabled = true
             let estimate = OpenAIClient.reservationEstimate(input: Self.input, tools: [], instructions: "")
             let previous = try ledger.reserve(0.05 - estimate * 1.5)
             ledger.settle(previous, actual: previous.amount)
@@ -158,6 +159,7 @@ final class ResponseTransportRetryTests: XCTestCase {
     @MainActor
     func testLongRecordingsStillRespectTheTaskBudgetBeforeUploading() async throws {
         try await withClient(steps: []) { client, ledger in
+            ledger.taskLimitEnabled = true
             do {
                 _ = try await client.transcribe(data: Data([0, 1, 2]), durationSeconds: 1000)
                 XCTFail("An expensive recording must not bypass the task budget")

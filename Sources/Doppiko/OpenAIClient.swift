@@ -327,6 +327,9 @@ final class BudgetLedger: ObservableObject {
     @Published private(set) var taskSpent: Double = 0
     @Published var totalLimit: Double { didSet { persistLimits() } }
     @Published var taskLimit: Double { didSet { persistLimits() } }
+    /// Optional cap for explicitly bounded diagnostics. Ordinary user tasks
+    /// use the overall remaining budget instead of a hidden five-cent stop.
+    @Published var taskLimitEnabled: Bool { didSet { persistLimits() } }
     private let defaults: UserDefaults
     private var day: String
     private var taskID = UUID()
@@ -350,19 +353,22 @@ final class BudgetLedger: ObservableObject {
         // cap; that setting must never block speech or model requests again.
         defaults.removeObject(forKey: "doppiko.budget.dailyLimit")
         taskLimit = limit("doppiko.budget.taskLimit", 0.05)
+        taskLimitEnabled = defaults.object(forKey: "doppiko.budget.taskLimitEnabled") as? Bool ?? false
     }
     var remaining: Double { max(0, totalLimit - estimatedSpent) }
-    var taskRemaining: Double { max(0, taskLimit - taskSpent) }
+    var taskRemaining: Double { taskLimitEnabled ? min(remaining, max(0, taskLimit - taskSpent)) : remaining }
     var limit: Double { get { totalLimit } set { totalLimit = newValue } }
     func beginTask() { rollover(); taskID = UUID(); taskSpent = 0 }
 
     func reserve(_ amount: Double) throws -> Reservation {
         rollover()
         guard amount.isFinite, amount >= 0 else { throw OpenAIError.inputLimit }
-        let limits = [totalLimit, taskLimit]
+        let limits = [totalLimit] + (taskLimitEnabled ? [taskLimit] : [])
         guard limits.allSatisfy({ $0.isFinite && $0 >= 0 && $0 <= 10 }) else { throw OpenAIError.budget("Лимиты должны быть от $0 до $10. Проверьте настройки расходов.") }
         guard estimatedSpent + amount <= totalLimit + 0.0000001 else { throw OpenAIError.budget("Достигнут общий лимит расходов Doppiko. Проверьте бюджет в настройках.") }
-        guard taskSpent + amount <= taskLimit + 0.0000001 else { throw OpenAIError.budget("Достигнут лимит этой задачи. Остановлено, чтобы сохранить бюджет.") }
+        if taskLimitEnabled {
+            guard taskSpent + amount <= taskLimit + 0.0000001 else { throw OpenAIError.budget("Достигнут явно включённый лимит этой задачи.") }
+        }
         let r = Reservation(id: UUID(), amount: amount, day: day, taskID: taskID)
         reservations[r.id] = r
         estimatedSpent += amount; dailySpent += amount; taskSpent += amount
@@ -394,6 +400,7 @@ final class BudgetLedger: ObservableObject {
     private func persistLimits() {
         defaults.set(totalLimit.isFinite ? min(10, max(0, totalLimit)) : 9, forKey: "doppiko.budget.totalLimit")
         defaults.set(taskLimit.isFinite ? min(10, max(0, taskLimit)) : 0.05, forKey: "doppiko.budget.taskLimit")
+        defaults.set(taskLimitEnabled, forKey: "doppiko.budget.taskLimitEnabled")
     }
 }
 
@@ -601,8 +608,10 @@ final class OpenAIClient {
         self.speechSocketFactory = speechSocketFactory
         self.speechPreparationPolicy = speechPreparationPolicy
         let config = URLSessionConfiguration.ephemeral
-        config.timeoutIntervalForRequest = 45
-        config.timeoutIntervalForResource = 65
+        // These protect a stalled individual connection, not the duration of
+        // the user's multi-step task or time spent considering an approval.
+        config.timeoutIntervalForRequest = 300
+        config.timeoutIntervalForResource = 1800
         config.httpCookieStorage = nil; config.urlCache = nil
         self.session = session ?? URLSession(configuration: config)
     }
@@ -763,6 +772,7 @@ final class OpenAIClient {
                                      onDiagnostic: @MainActor ([String: Any]) -> Void) async throws -> String {
         try Task.checkCancellation()
         var request = URLRequest(url: URL(string: "https://api.openai.com/v1/audio/transcriptions")!)
+        request.timeoutInterval = 300
         request.httpMethod = "POST"; request.httpBody = body
         request.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
         request.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
@@ -1134,6 +1144,7 @@ final class OpenAIClient {
                           onHTTPResponse: (@MainActor (HTTPURLResponse) -> Void)? = nil) async throws -> Data {
         try Task.checkCancellation()
         var request = URLRequest(url: URL(string: "https://api.openai.com/v1/\(endpoint)")!)
+        request.timeoutInterval = 300
         request.httpMethod = "POST"; request.httpBody = body
         request.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
         request.setValue(contentType, forHTTPHeaderField: "Content-Type")

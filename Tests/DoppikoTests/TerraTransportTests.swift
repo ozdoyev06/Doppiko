@@ -68,6 +68,7 @@ final class TerraTransportTests: XCTestCase {
         let defaults = try XCTUnwrap(UserDefaults(suiteName:suite))
         defer { defaults.removePersistentDomain(forName:suite) }
         let ledger = BudgetLedger(defaults:defaults)
+        ledger.taskLimitEnabled = true
         ledger.beginTask()
         XCTAssertNoThrow(try ledger.reserve(cost))
         XCTAssertEqual(ledger.taskLimit,0.05)

@@ -20,6 +20,8 @@ enum LiveAPISmoke {
         guard !NSScreen.screens.isEmpty else { print("VISION_SMOKE FAIL display_unavailable"); return 1 }
         let front = NSWorkspace.shared.frontmostApplication
         let previousTaskLimit = ledger.taskLimit
+        let previousTaskLimitEnabled = ledger.taskLimitEnabled
+        ledger.taskLimitEnabled = true
         // Each isolated AppModel task is capped below half the whole check's
         // allowance, including the existing transport retry reservations.
         ledger.taskLimit = min(previousTaskLimit, 0.02)
@@ -40,6 +42,7 @@ enum LiveAPISmoke {
         defer {
             fixtures.forEach { $0.orderOut(nil); $0.close() }
             ledger.taskLimit = previousTaskLimit
+            ledger.taskLimitEnabled = previousTaskLimitEnabled
             if let front, !front.isTerminated { front.activate(options: [.activateAllWindows]) }
         }
         var allPassed = true
@@ -136,6 +139,9 @@ enum LiveAPISmoke {
     @MainActor
     static func runCanvas() async -> Int32 {
         let ledger = BudgetLedger.shared, started = Date(), cost = BudgetLedger.shared.estimatedSpent
+        let previousCap = ledger.taskLimit, previousCapEnabled = ledger.taskLimitEnabled
+        ledger.taskLimit = min(previousCap, 0.05); ledger.taskLimitEnabled = true
+        defer { ledger.taskLimit = previousCap; ledger.taskLimitEnabled = previousCapEnabled }
         let model = AppModel(persistenceEnabled:false,networkEnabled:true)
         model.isKeyConfigured = KeychainStore.containsKey()
         model.screenEnabled = false; model.computerEnabled = true
@@ -173,6 +179,9 @@ enum LiveAPISmoke {
     @MainActor
     static func runModel() async -> Int32 {
         let ledger = BudgetLedger.shared
+        let previousCap = ledger.taskLimit, previousCapEnabled = ledger.taskLimitEnabled
+        ledger.taskLimit = min(previousCap, 0.05); ledger.taskLimitEnabled = true
+        defer { ledger.taskLimit = previousCap; ledger.taskLimitEnabled = previousCapEnabled }
         let start = ledger.estimatedSpent
         let model = AppModel(persistenceEnabled:false, networkEnabled:true)
         // Live QA disables history, but uses configured-key state so speech
@@ -205,6 +214,9 @@ enum LiveAPISmoke {
     @MainActor
     static func run(audioOnly: Bool = false) async -> Int32 {
         let ledger = BudgetLedger.shared
+        let previousCap = ledger.taskLimit, previousCapEnabled = ledger.taskLimitEnabled
+        ledger.taskLimit = min(previousCap, 0.05); ledger.taskLimitEnabled = true
+        defer { ledger.taskLimit = previousCap; ledger.taskLimitEnabled = previousCapEnabled }
         let start = ledger.estimatedSpent
         let client = OpenAIClient(ledger: ledger)
         let started = Date()

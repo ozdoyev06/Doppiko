@@ -28,6 +28,9 @@ enum DesktopIntegrationSmoke {
     @MainActor
     static func runWallpaper() async -> Int32 {
         let ledger = BudgetLedger.shared, started = Date()
+        let previousCap = ledger.taskLimit, previousCapEnabled = ledger.taskLimitEnabled
+        ledger.taskLimit = min(previousCap, 0.05); ledger.taskLimitEnabled = true
+        defer { ledger.taskLimit = previousCap; ledger.taskLimitEnabled = previousCapEnabled }
         let cost = ledger.estimatedSpent
         let model = AppModel(persistenceEnabled:false,networkEnabled:true)
         model.isKeyConfigured = KeychainStore.containsKey()
@@ -75,8 +78,10 @@ enum DesktopIntegrationSmoke {
         let startingCost = ledger.estimatedSpent
         let started = Date()
         let previousTaskLimit = ledger.taskLimit
+        let previousTaskLimitEnabled = ledger.taskLimitEnabled
+        ledger.taskLimitEnabled = true
         ledger.taskLimit = min(previousTaskLimit, 0.05)
-        defer { ledger.taskLimit = previousTaskLimit }
+        defer { ledger.taskLimit = previousTaskLimit; ledger.taskLimitEnabled = previousTaskLimitEnabled }
         guard DesktopPermissions.screenGranted else { return report("gesture", passed: false, reason: "screen_permission", start: started, cost: startingCost) }
         guard DesktopPermissions.accessibilityGranted else { return report("gesture", passed: false, reason: "accessibility_permission", start: started, cost: startingCost) }
         if !offline {
@@ -262,8 +267,10 @@ enum DesktopIntegrationSmoke {
         let startingCost = ledger.estimatedSpent
         let started = Date()
         let previousTaskLimit = ledger.taskLimit
+        let previousTaskLimitEnabled = ledger.taskLimitEnabled
+        ledger.taskLimitEnabled = true
         ledger.taskLimit = min(previousTaskLimit, 0.05)
-        defer { ledger.taskLimit = previousTaskLimit }
+        defer { ledger.taskLimit = previousTaskLimit; ledger.taskLimitEnabled = previousTaskLimitEnabled }
         guard DesktopPermissions.screenGranted else { return report("desktop", passed: false, reason: "screen_permission", start: started, cost: startingCost) }
         guard DesktopPermissions.accessibilityGranted else { return report("desktop", passed: false, reason: "accessibility_permission", start: started, cost: startingCost) }
         guard KeychainStore.read() != nil else { return report("desktop", passed: false, reason: "missing_key", start: started, cost: startingCost) }
