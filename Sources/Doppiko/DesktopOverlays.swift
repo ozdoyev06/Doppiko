@@ -305,75 +305,217 @@ private final class AIPointerPreviewSheet: NSView {
     }
 }
 
-/// Immediate local ink while the user holds the microphone shortcut. Its
-/// coordinates are also retained separately for the next clean screen request.
+/// Short, compositor-faded strokes. Geometry is deliberately independent of
+/// the dense gesture record sent to the model: visual ink can disappear while
+/// a completed circle remains available as pointing context.
 @MainActor
 final class DesktopGestureFeedback {
     private var panel: DesktopFeedbackPanel?
-    private var view: GestureInkView?
+    private var renderer: GestureTrailRenderer?
+    private var trail = GestureTrail()
+    private var cleanupTimer: Timer?
+    private var screenFrame = CGRect.zero
     private var active = false
+    private var reducedMotion = false
+    private var suspensionDepth = 0
     var isVisible: Bool { panel?.isVisible == true }
 
-    func begin() {
+    deinit { cleanupTimer?.invalidate() }
+
+    func begin(reducedMotion: Bool = false) {
         end()
         let screens = NSScreen.screens.map(\.frame)
         guard let first = screens.first else { return }
-        let frame = screens.dropFirst().reduce(first) { $0.union($1) }
-        let ink = GestureInkView(frame: CGRect(origin: .zero, size: frame.size))
-        ink.screenFrame = frame
-        let window = DesktopFeedbackPanel(frame: frame)
-        window.contentView = ink
+        screenFrame = screens.dropFirst().reduce(first) { $0.union($1) }
+        self.reducedMotion = reducedMotion
+        let host = GestureTrailHostView(frame: CGRect(origin: .zero, size: screenFrame.size))
+        let nextRenderer = GestureTrailRenderer()
+        nextRenderer.layer.frame = host.bounds
+        host.layer?.addSublayer(nextRenderer.layer)
+        let window = DesktopFeedbackPanel(frame: screenFrame)
+        window.contentView = host
         panel = window
-        view = ink
+        renderer = nextRenderer
         active = true
         window.orderFrontRegardless()
+        let timer = Timer(timeInterval: 0.10, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.refresh(at: ProcessInfo.processInfo.systemUptime) }
+        }
+        cleanupTimer = timer
+        RunLoop.main.add(timer, forMode: .common)
     }
-    func update(points: [CGPoint]) {
+
+    func update(point: CGPoint, at time: TimeInterval = ProcessInfo.processInfo.systemUptime) {
         guard active else { return }
-        let next = Array(points.suffix(768))
-        if view?.points.count == next.count && view?.points.last == next.last { return }
-        view?.points = next
-        view?.needsDisplay = true
+        let mainHeight = CGDisplayBounds(CGMainDisplayID()).height
+        let local = CGPoint(x: point.x - screenFrame.minX,
+                            y: mainHeight - point.y - screenFrame.minY)
+        if trail.append(point: local, at: time) { refresh(at: time) }
     }
-    func suspend() { panel?.orderOut(nil); CATransaction.flush() }
-    func resume() { if active { panel?.orderFrontRegardless() } }
-    func end() {
+
+    /// Normal key release lets each stroke finish its own remaining fade.
+    func finish() {
         active = false
+        refresh(at: ProcessInfo.processInfo.systemUptime)
+    }
+
+    /// Balanced capture suspension includes a tail which is already fading.
+    func suspend() {
+        suspensionDepth += 1
         panel?.orderOut(nil)
         CATransaction.flush()
-        panel = nil
-        view = nil
+    }
+    func resume() {
+        suspensionDepth = max(0, suspensionDepth - 1)
+        guard suspensionDepth == 0 else { return }
+        refresh(at: ProcessInfo.processInfo.systemUptime)
+        if active || !trail.chunks(at: ProcessInfo.processInfo.systemUptime).isEmpty {
+            panel?.orderFrontRegardless()
+        }
+    }
+
+    /// Esc, cancellation, a new hold and application exit clear immediately.
+    func end() {
+        active = false
+        cleanupTimer?.invalidate(); cleanupTimer = nil
+        panel?.orderOut(nil)
+        renderer?.clear()
+        CATransaction.flush()
+        panel = nil; renderer = nil
+        trail.clear()
+        suspensionDepth = 0
+    }
+
+    private func refresh(at now: TimeInterval) {
+        trail.prune(at: now)
+        let chunks = trail.chunks(at: now)
+        guard active || !chunks.isEmpty else { end(); return }
+        renderer?.update(chunks: chunks, at: now, reducedMotion: reducedMotion)
     }
 }
 
 @MainActor
-private final class GestureInkView: NSView {
-    var screenFrame = CGRect.zero
-    var points: [CGPoint] = []
-    override var isFlipped: Bool { true }
-    override func draw(_ dirtyRect: NSRect) {
-        guard points.count > 1 else { return }
-        let mainHeight = CGDisplayBounds(CGMainDisplayID()).height
-        let local = points.map { CGPoint(x: $0.x - screenFrame.minX,
-                                         y: $0.y - mainHeight + screenFrame.maxY) }
-        let path = NSBezierPath()
-        path.move(to: local[0])
-        // Midpoint quadratic interpolation removes the sampled polygon feel
-        // without moving the recorded model coordinates away from the hand.
-        for index in 1..<local.count {
-            let a = local[index - 1], b = local[index]
-            let midpoint = CGPoint(x: (a.x + b.x) / 2, y: (a.y + b.y) / 2)
-            path.curve(to: midpoint, controlPoint1: a, controlPoint2: a)
+private final class GestureTrailHostView: NSView {
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+        layer?.backgroundColor = NSColor.clear.cgColor
+    }
+    required init?(coder: NSCoder) { nil }
+}
+
+/// Pooled, small Core Animation surfaces give the trail a 60 Hz fade without
+/// redrawing a display-sized bitmap or reblurring the whole path every frame.
+/// Static previews use this exact renderer, with age-driven model opacity.
+@MainActor
+final class GestureTrailRenderer {
+    let layer = CALayer()
+    private final class Stroke {
+        let container = CALayer()
+        let contrast = CAShapeLayer()
+        let core = CAShapeLayer()
+        var curves: [GestureTrailCurve] = []
+        var animated = false
+        init() {
+            container.addSublayer(contrast)
+            container.addSublayer(core)
+            for shape in [contrast, core] {
+                shape.fillColor = nil
+                shape.lineCap = .round
+                shape.lineJoin = .round
+                shape.allowsEdgeAntialiasing = true
+            }
         }
-        if let last = local.last { path.line(to: last) }
-        path.lineCapStyle = .round
-        path.lineJoinStyle = .round
-        NSColor.black.withAlphaComponent(0.42).setStroke()
-        path.lineWidth = 2.6
-        path.stroke()
-        NSColor(white: 0.97, alpha: 0.9).setStroke()
-        path.lineWidth = 1.4
-        path.stroke()
+    }
+    private var strokes: [Int64: Stroke] = [:]
+    private var recycled: [Stroke] = []
+    var layerCount: Int { strokes.count }
+
+    func update(chunks: [GestureTrailChunk], at now: TimeInterval,
+                animated: Bool = true, reducedMotion: Bool = false) {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        defer { CATransaction.commit() }
+        let visible = chunks.filter { !$0.curves.isEmpty && GestureTrail.opacity(age: now - $0.born) > 0 }
+        let ids = Set(visible.map(\.id))
+        for id in Array(strokes.keys) where !ids.contains(id) {
+            if let stroke = strokes.removeValue(forKey: id) {
+                stroke.container.removeFromSuperlayer()
+                stroke.container.removeAllAnimations()
+                stroke.curves = []
+                stroke.animated = false
+                if recycled.count < 8 { recycled.append(stroke) }
+            }
+        }
+        for chunk in visible {
+            let fresh = strokes[chunk.id] == nil
+            let stroke = strokes[chunk.id] ?? recycled.popLast() ?? Stroke()
+            if fresh {
+                strokes[chunk.id] = stroke
+                layer.addSublayer(stroke.container)
+            }
+            if fresh || stroke.curves != chunk.curves {
+                stroke.curves = chunk.curves
+                let globalPath = CGMutablePath()
+                for (index, curve) in chunk.curves.enumerated() {
+                    if index == 0 || globalPath.currentPoint != curve.start { globalPath.move(to: curve.start) }
+                    globalPath.addQuadCurve(to: curve.end, control: curve.control)
+                }
+                let box = globalPath.boundingBoxOfPath.insetBy(dx: -14, dy: -14)
+                guard !box.isNull, !box.isInfinite, box.width > 0, box.height > 0 else { continue }
+                stroke.container.frame = box
+                var offset = CGAffineTransform(translationX: -box.minX, y: -box.minY)
+                let localPath = globalPath.copy(using: &offset)
+                let scale = NSScreen.main?.backingScaleFactor ?? 2
+                stroke.container.shouldRasterize = true
+                stroke.container.rasterizationScale = scale
+                for shape in [stroke.contrast, stroke.core] {
+                    shape.frame = stroke.container.bounds
+                    shape.contentsScale = scale
+                    shape.path = localPath
+                }
+                stroke.contrast.strokeColor = NSColor.black.withAlphaComponent(0.22).cgColor
+                stroke.contrast.lineWidth = 2.9
+                stroke.contrast.shadowColor = NSColor.black.cgColor
+                stroke.contrast.shadowOpacity = 0.15
+                stroke.contrast.shadowRadius = 1.25
+                stroke.contrast.shadowOffset = CGSize(width: 0, height: 0.5)
+                stroke.contrast.shadowPath = localPath?.copy(strokingWithWidth: 2.9, lineCap: .round, lineJoin: .round, miterLimit: 1)
+                stroke.core.strokeColor = NSColor(white: 0.98, alpha: 1).cgColor
+                stroke.core.lineWidth = 1.8
+                stroke.core.shadowColor = NSColor.white.cgColor
+                stroke.core.shadowRadius = 3.5
+                stroke.core.shadowOffset = .zero
+                stroke.core.shadowPath = localPath?.copy(strokingWithWidth: 1.8, lineCap: .round, lineJoin: .round, miterLimit: 1)
+            }
+            let glowOpacity: Float = reducedMotion ? 0 : 0.30
+            if stroke.core.shadowOpacity != glowOpacity { stroke.core.shadowOpacity = glowOpacity }
+            if animated {
+                if fresh || !stroke.animated {
+                    stroke.container.opacity = 0
+                    let animation = CAKeyframeAnimation(keyPath: "opacity")
+                    animation.values = [1, 1, 0]
+                    animation.keyTimes = [0, NSNumber(value: GestureTrail.linger / GestureTrail.lifetime), 1]
+                    animation.duration = GestureTrail.lifetime
+                    animation.beginTime = stroke.container.convertTime(CACurrentMediaTime(), from: nil) - max(0, now - chunk.born)
+                    animation.timingFunctions = [.init(name: .linear), .init(controlPoints: Float(1.0 / 3), 0, Float(2.0 / 3), 1)]
+                    animation.fillMode = .backwards
+                    stroke.container.add(animation, forKey: "trail-fade")
+                }
+            } else {
+                stroke.container.removeAnimation(forKey: "trail-fade")
+                stroke.container.opacity = Float(GestureTrail.opacity(age: now - chunk.born))
+            }
+            stroke.animated = animated
+        }
+    }
+
+    func clear() {
+        CATransaction.begin(); CATransaction.setDisableActions(true)
+        strokes.values.forEach { $0.container.removeFromSuperlayer() }
+        strokes.removeAll()
+        recycled.removeAll()
+        CATransaction.commit()
     }
 }
 

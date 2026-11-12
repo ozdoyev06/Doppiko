@@ -28,4 +28,10 @@ final class CommandLineTests: XCTestCase {
         XCTAssertNotNil(DoppikoCommandLine.validationError(arguments: ["Doppiko", "--vision-smoke", "--model-smoke"]))
         XCTAssertNotNil(DoppikoCommandLine.validationError(arguments: ["Doppiko", "--vision-smoke", "--hotkey-launch"]))
     }
+    func testTrailSmokeIsExplicitAndCannotMixWithAnotherMode() {
+        XCTAssertNil(DoppikoCommandLine.validationError(arguments: ["Doppiko", "--trail-smoke"]))
+        XCTAssertTrue(DoppikoCommandLine.diagnosticModes.contains("--trail-smoke"))
+        XCTAssertNotNil(DoppikoCommandLine.validationError(arguments: ["Doppiko", "--trail-smoke", "--model-smoke"]))
+        XCTAssertNotNil(DoppikoCommandLine.validationError(arguments: ["Doppiko", "--trail-smoke", "--hotkey-launch"]))
+    }
 }

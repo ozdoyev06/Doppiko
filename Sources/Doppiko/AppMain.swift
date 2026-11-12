@@ -18,6 +18,14 @@ struct DoppikoMain {
             exit(64)
         }
         let app = NSApplication.shared
+        if arguments.contains("--trail-capture-smoke") {
+            Task { @MainActor in let code = await GestureTrailCaptureSmoke.run(); exit(code) }
+            app.run(); return
+        }
+        if arguments.contains("--trail-smoke") {
+            Task { @MainActor in let code = await GestureTrailSmoke.run(); exit(code) }
+            app.run(); return
+        }
         if arguments.contains("--vision-smoke") {
             Task { @MainActor in let code = await LiveAPISmoke.runVision(); exit(code) }
             app.run(); return

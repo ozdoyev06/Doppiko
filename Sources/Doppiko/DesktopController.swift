@@ -196,6 +196,11 @@ final class DesktopController: ObservableObject {
     private let aiPointer = DesktopAIPointer()
     private let gestureFeedback = DesktopGestureFeedback()
     private var pointerPresentationDepth = 0
+    private let pointerProvider: () -> CGPoint
+
+    init(pointerProvider: (() -> CGPoint)? = nil) {
+        self.pointerProvider = pointerProvider ?? { CGEvent(source: nil)?.location ?? .zero }
+    }
     var hasLiveGesture: Bool { gestureFeedback.isVisible }
     var hasAICursor: Bool { aiPointer.isVisible }
     var isSystemCursorRestored: Bool { aiPointer.hardwareCursorRestored }
@@ -234,7 +239,7 @@ final class DesktopController: ObservableObject {
         pointerTrail = []
         frozenPointer = nil
         isPointing = true
-        gestureFeedback.begin()
+        gestureFeedback.begin(reducedMotion: reducedMotion)
         samplePointer(force: true)
         pointerTimer = Timer.scheduledTimer(withTimeInterval: 1.0 / 60, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.samplePointer() }
@@ -248,7 +253,7 @@ final class DesktopController: ObservableObject {
         pointerTimer?.invalidate()
         pointerTimer = nil
         isPointing = false
-        gestureFeedback.end()
+        gestureFeedback.finish()
     }
 
     func stop(restoreDesktop: Bool = true) {
@@ -271,12 +276,11 @@ final class DesktopController: ObservableObject {
     func capture(includePointing: Bool = true) throws -> DesktopSnapshot {
         // Feedback is strictly local. Never let its ink or branded cursor
         // become evidence the model could mistake for application content.
-        let restoreGesture = gestureFeedback.isVisible
         let restorePointer = aiPointer.isVisible
         gestureFeedback.suspend()
         aiPointer.suspend()
         defer {
-            if restoreGesture && isPointing { gestureFeedback.resume() }
+            gestureFeedback.resume()
             if restorePointer { aiPointer.resume() }
         }
         guard DesktopPermissions.screenGranted else { throw DesktopError.screenPermission }
@@ -619,7 +623,7 @@ final class DesktopController: ObservableObject {
         try await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
         try checkStopped()
     }
-    private func currentPointer() -> CGPoint { CGEvent(source: nil)?.location ?? .zero }
+    private func currentPointer() -> CGPoint { pointerProvider() }
     private func display(at point: CGPoint) -> (CGDirectDisplayID, CGRect) {
         var ids = [CGDirectDisplayID](repeating: 0, count: 16)
         var count: UInt32 = 0
@@ -631,17 +635,16 @@ final class DesktopController: ObservableObject {
     private func samplePointer(force: Bool = false) {
         let point = currentPointer()
         let time = ProcessInfo.processInfo.systemUptime
+        gestureFeedback.update(point: point, at: time)
         if !force, let last = globalTrail.last {
             if hypot(point.x - last.point.x, point.y - last.point.y) < 2 || time - last.time < 0.04 {
-                // The display follows the hand at 60 Hz; the bounded record
-                // stays below 25 Hz so a whole 30-second hold is retained.
-                gestureFeedback.update(points: globalTrail.map(\.point) + [point])
+                // Visual samples follow the hand at 60 Hz independently;
+                // the bounded model record stays below 25 Hz.
                 return
             }
         }
         globalTrail.append((point, time))
         if globalTrail.count > 768 { globalTrail.removeFirst(globalTrail.count - 768) }
-        gestureFeedback.update(points: globalTrail.map(\.point))
     }
     private func downsample<T>(_ points: [T], maximum: Int) -> [T] {
         guard points.count > maximum else { return points }

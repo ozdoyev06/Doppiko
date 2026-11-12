@@ -205,7 +205,10 @@ enum DesktopIntegrationSmoke {
             let liveGestureShown = desktop.hasLiveGesture
             _ = try await desktop.perform(["action":"move", "x":Double(screen.width) * 0.25, "y":Double(screen.height) * 0.35],snapshot:screen)
             desktop.endPointing()
+            let liveGestureFading = desktop.hasLiveGesture
+            desktop.stop()
             let liveGestureCleared = !desktop.hasLiveGesture
+            desktop.beginTask()
             let imageWidth = Double(screen.width), imageHeight = Double(screen.height)
             let drawingWidth = min(40, imageWidth / 8), drawingHeight = min(40, imageHeight / 8)
             let firstX = min(80, (imageWidth - drawingWidth) / 4)
@@ -248,7 +251,7 @@ enum DesktopIntegrationSmoke {
             let stopDrawingStarted = desktop.hasActiveDrawings
             desktop.stop()
             let drawingClearedAfterStop = stopDrawingStarted && !desktop.hasActiveDrawings
-            let passed = typed && keyed && aiCursorObserved && cursorRestoredAfterMove && cursorRestoredAfterStop && liveGestureShown && liveGestureCleared && cursorObservedDuringDrawing && completedDrawingTraces == 2 && drawingPersistedPast7Seconds && drawingClearedAfterFinish && drawingClearedAfterStop
+            let passed = typed && keyed && aiCursorObserved && cursorRestoredAfterMove && cursorRestoredAfterStop && liveGestureShown && liveGestureFading && liveGestureCleared && cursorObservedDuringDrawing && completedDrawingTraces == 2 && drawingPersistedPast7Seconds && drawingClearedAfterFinish && drawingClearedAfterStop
             return report("driver", passed: passed, reason: "native_actions_executed_display_review_required",
                           start: started, cost: cost, fields: ["typedPreviewSaved": typed, "keyedPreviewSaved": keyed,
                                                              "cursorObservedDuringDrawing":cursorObservedDuringDrawing,"completedDrawingTraces":completedDrawingTraces,
@@ -256,7 +259,7 @@ enum DesktopIntegrationSmoke {
                                                              "drawingClearedAfterFinish": drawingClearedAfterFinish,
                                                              "drawingClearedAfterStop": drawingClearedAfterStop,
                                                              "aiCursorObserved":aiCursorObserved, "cursorRestoredAfterMove":cursorRestoredAfterMove,
-                                                             "cursorRestoredAfterStop":cursorRestoredAfterStop, "liveGestureShown":liveGestureShown, "liveGestureCleared":liveGestureCleared,
+                                                             "cursorRestoredAfterStop":cursorRestoredAfterStop, "liveGestureShown":liveGestureShown, "liveGestureFadingAfterRelease":liveGestureFading, "liveGestureCleared":liveGestureCleared,
                                                              "independentDisplayRead": false, "modelTested": false])
         } catch { return report("driver", passed: false, reason: errorCategory(error), start: started, cost: cost) }
     }
