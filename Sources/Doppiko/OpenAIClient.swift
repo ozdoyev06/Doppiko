@@ -585,7 +585,7 @@ struct SpeechPreparationPolicy {
 final class OpenAIClient {
     var onStatus: ((String) -> Void)?
     var onCooldown: ((Date?) -> Void)?
-    static let model = OpenAIModels.assistant
+    nonisolated static let model = OpenAIModels.assistant
     static let routingModel = OpenAIModels.routing
     static let transcriptionModel = "gpt-transcribe"
     static let voiceModel = "gpt-realtime-2.1-mini"
@@ -658,8 +658,55 @@ final class OpenAIClient {
     func respond(input: [[String: Any]], previousResponseID: String? = nil,
                  tools: [[String: Any]] = [], instructions: String? = nil,
                  reasoningEffort: String = "none", maxOutputTokens: Int? = nil,
-                 onTextDelta: (@MainActor (String) -> Void)? = nil) async throws -> AIReply {
+                 onTextDelta: (@MainActor (String) -> Void)? = nil,
+                 onPublicSpeech: (@MainActor (AISpeechTextUpdate) -> Void)? = nil) async throws -> AIReply {
         ResponseTransportTrace.note("respond.enter")
+        let streaming = onTextDelta != nil || onPublicSpeech != nil
+        let prepared = try prepareResponse(input: input, previousResponseID: previousResponseID, tools: tools,
+                                           instructions: instructions, reasoningEffort: reasoningEffort,
+                                           maxOutputTokens: maxOutputTokens, streaming: streaming)
+        let json: [String: Any]
+        if streaming {
+            json = try await postResponseStream(payload: prepared.payload, key: prepared.key, reservation: prepared.reservation,
+                                                onTextDelta: onTextDelta, onPublicSpeech: onPublicSpeech)
+        } else {
+            json = try await postJSON("responses", payload: prepared.payload, key: prepared.key, reservation: prepared.reservation)
+        }
+        let usage = AIUsage(json: json["usage"] as? [String: Any] ?? [:], model: Self.model)
+        let searches = AIWebSearchPricing.counts(in: json)
+        let searchCost = Double(searches.search + searches.uncertain) * AIWebSearchPricing.searchCallUSD
+        ledger.settle(prepared.reservation, actual: usage.inputTokens > 0 || usage.outputTokens > 0 ? usage.estimatedCost + searchCost : prepared.reservation.amount)
+        var metadata = AIResponseMetadata(json: json).diagnosticValues
+        metadata["maxOutputTokens"] = prepared.outputLimit
+        metadata["time"] = Date().timeIntervalSince1970
+        UserDefaults.standard.set(metadata, forKey: "doppiko.lastResponseMetadata")
+        let reply = try AIResponseDecoder.decode(json)
+        onTextDelta?(reply.text)
+        if let id = json["id"] as? String {
+            contextTokenEstimate[id] = usage.inputTokens > 0 ? usage.inputTokens + usage.outputTokens
+                : prepared.context + prepared.estimatedTokens + prepared.outputLimit
+            if contextTokenEstimate.count > 40 { contextTokenEstimate = [id: contextTokenEstimate[id]!] }
+        }
+        return reply
+    }
+
+    private struct PreparedResponse {
+        let payload: [String: Any]
+        let key: String
+        let reservation: BudgetLedger.Reservation
+        let context: Int
+        let estimatedTokens: Int
+        let outputLimit: Int
+    }
+
+    /// All heterogeneous input inspection, payload construction and budget
+    /// reservation complete synchronously before the first transport suspension.
+    /// The async response frame retains one prepared value rather than recursive
+    /// actor-inherited closures and an in-progress Any-heavy dictionary literal.
+    @MainActor
+    private func prepareResponse(input: [[String: Any]], previousResponseID: String?, tools: [[String: Any]],
+                                 instructions: String?, reasoningEffort: String, maxOutputTokens: Int?,
+                                 streaming: Bool) throws -> PreparedResponse {
         try Task.checkCancellation()
         try rateLimitGate.check(model: Self.model)
         let key = try apiKey()
@@ -667,7 +714,9 @@ final class OpenAIClient {
         let estimates = Self.inputEstimate(input)
         ResponseTransportTrace.note("respond.input.estimated")
         guard estimates.images <= 8, estimates.tokens <= 90_000 else { throw OpenAIError.inputLimit }
-        let context = previousResponseID.flatMap { contextTokenEstimate[$0] } ?? 0
+        let context: Int
+        if let previousResponseID { context = contextTokenEstimate[previousResponseID] ?? 0 }
+        else { context = 0 }
         guard context + estimates.tokens < 180_000 else { throw OpenAIError.inputLimit }
         // Reserve without assuming a cache hit. Reconcile from server usage.
         let outputLimit = Self.outputTokenLimit(reasoningEffort: reasoningEffort, maxOutputTokens: maxOutputTokens)
@@ -681,31 +730,16 @@ final class OpenAIClient {
             "prompt_cache_key": "doppiko-terra-native-v1", "service_tier": "default", "store": false]
         if let previousResponseID { payload["previous_response_id"] = previousResponseID }
         if !tools.isEmpty { payload["tools"] = tools; payload["parallel_tool_calls"] = false }
-        if tools.contains(where: { $0["type"] as? String != "function" }) { payload["max_tool_calls"] = 1 }
+        for tool in tools where tool["type"] as? String != "function" {
+            payload["max_tool_calls"] = 1
+            break
+        }
         if AIWebSearchPricing.isEnabled(in: tools) { payload["include"] = ["web_search_call.action.sources"] }
         if let instructions, !instructions.isEmpty { payload["instructions"] = instructions }
-        let json: [String: Any]
+        if streaming { payload["stream"] = true }
         ResponseTransportTrace.note("respond.payload.ready")
-        if let onTextDelta {
-            payload["stream"] = true
-            json = try await postResponseStream(payload: payload, key: key, reservation: reservation, onTextDelta: onTextDelta)
-        } else { json = try await postJSON("responses", payload: payload, key: key, reservation: reservation) }
-        let usage = AIUsage(json: json["usage"] as? [String: Any] ?? [:], model: Self.model)
-        let searches = AIWebSearchPricing.counts(in: json)
-        let searchCost = Double(searches.search + searches.uncertain) * AIWebSearchPricing.searchCallUSD
-        ledger.settle(reservation, actual: usage.inputTokens > 0 || usage.outputTokens > 0 ? usage.estimatedCost + searchCost : reservation.amount)
-        var metadata = AIResponseMetadata(json: json).diagnosticValues
-        metadata["maxOutputTokens"] = outputLimit
-        metadata["time"] = Date().timeIntervalSince1970
-        UserDefaults.standard.set(metadata, forKey: "doppiko.lastResponseMetadata")
-        let reply = try AIResponseDecoder.decode(json)
-        onTextDelta?(reply.text)
-        let id = json["id"] as? String
-        if let id {
-            contextTokenEstimate[id] = usage.inputTokens > 0 ? usage.inputTokens + usage.outputTokens : context + estimates.tokens + outputLimit
-            if contextTokenEstimate.count > 40 { contextTokenEstimate = [id: contextTokenEstimate[id]!] }
-        }
-        return reply
+        return PreparedResponse(payload: payload, key: key, reservation: reservation, context: context,
+                                estimatedTokens: estimates.tokens, outputLimit: outputLimit)
     }
 
     func route(text: String) async throws -> String {
@@ -1174,7 +1208,8 @@ final class OpenAIClient {
         throw OpenAIError.missingKey
     }
     private func postResponseStream(payload: [String: Any], key: String, reservation: BudgetLedger.Reservation,
-                                    onTextDelta: @escaping @MainActor (String) -> Void) async throws -> [String: Any] {
+                                    onTextDelta: (@MainActor (String) -> Void)?,
+                                    onPublicSpeech: (@MainActor (AISpeechTextUpdate) -> Void)?) async throws -> [String: Any] {
         ResponseTransportTrace.note("stream.enter")
         var request = URLRequest(url: URL(string: "https://api.openai.com/v1/responses")!)
         request.timeoutInterval = 300
@@ -1209,11 +1244,15 @@ final class OpenAIClient {
                         if !isSSE {
                             guard jsonFallback.utf8.count + line.utf8.count <= 2_000_000 else { throw OpenAIError.inputLimit }
                             jsonFallback += line + "\n"
-                        } else if let preview = try stream.consume(line: line) {
-                            let now = ProcessInfo.processInfo.systemUptime
-                            if now - lastPublishedAt >= 0.06 {
-                                lastPublishedAt = now
-                                onTextDelta(preview)
+                        } else {
+                            let preview = try stream.consume(line: line)
+                            for update in stream.takePublicSpeechUpdates() { onPublicSpeech?(update) }
+                            if let preview {
+                                let now = ProcessInfo.processInfo.systemUptime
+                                if now - lastPublishedAt >= 0.06 {
+                                    lastPublishedAt = now
+                                    onTextDelta?(preview)
+                                }
                             }
                         }
                     }
@@ -1250,6 +1289,7 @@ final class OpenAIClient {
                             return json
                         }
                         _ = try stream.flush()
+                        for update in stream.takePublicSpeechUpdates() { onPublicSpeech?(update) }
                         return try stream.finish()
                     }
                     throw OpenAIError.responseIncomplete
@@ -1390,25 +1430,40 @@ final class OpenAIClient {
         let detail = http.statusCode == 429 ? code + suffix : (http.statusCode >= 500 ? "Попробуйте позже." : "Проверьте настройки подключения.")
         return HTTPFailure(code: code, retryAfter: retryAfter, error: .service(http.statusCode, detail))
     }
-    static func inputEstimate(_ input: [[String: Any]]) -> (tokens: Int, images: Int) {
+    nonisolated static func inputEstimate(_ input: [[String: Any]]) -> (tokens: Int, images: Int) {
         ResponseTransportTrace.note("estimate.input.enter")
         var textBytes = 0; var imageTokens = 0; var images = 0
-        func walk(_ value: Any) {
+        var pending: [Any] = [input]
+        var visited = 0
+        let maximumNodes = 100_000
+        while let value = pending.popLast() {
+            visited += 1
+            guard visited <= maximumNodes else { return (max(90_001, textBytes + imageTokens), images) }
             if let dictionary = value as? [String: Any] {
                 if dictionary["type"] as? String == "input_image" {
                     images += 1
                     imageTokens += imageTokenEstimate(dataURL: dictionary["image_url"] as? String)
-                    return
+                    continue
                 }
-                for (key, v) in dictionary where key != "image_url" { walk(v) }
-            } else if let array = value as? [Any] { array.forEach(walk) }
-            else if let text = value as? String { textBytes += text.utf8.count }
+                guard dictionary.count <= maximumNodes - visited - pending.count else {
+                    return (max(90_001, textBytes + imageTokens), images)
+                }
+                for (key, child) in dictionary where key != "image_url" { pending.append(child) }
+            } else if let array = value as? [Any] {
+                guard array.count <= maximumNodes - visited - pending.count else {
+                    return (max(90_001, textBytes + imageTokens), images)
+                }
+                pending.append(contentsOf: array)
+            } else if let text = value as? String {
+                let (total, overflow) = textBytes.addingReportingOverflow(text.utf8.count)
+                guard !overflow else { return (90_001, images) }
+                textBytes = total
+            }
         }
-        input.forEach(walk)
         ResponseTransportTrace.note("estimate.input.ready")
         return (textBytes + imageTokens, images)
     }
-    static func imageTokenEstimate(dataURL: String?) -> Int {
+    nonisolated static func imageTokenEstimate(dataURL: String?) -> Int {
         // Local budgeting assumption, NOT a published Terra image-token formula.
         // The official image guide does not yet list Terra's patch multiplier.
         // Our bounded screenshots use a generous 4 tokens per 32px patch plus
@@ -1424,7 +1479,7 @@ final class OpenAIClient {
               width > 0, height > 0, width <= 1536, height <= 1536 else { return 16_000 }
         return ((width + 31) / 32) * ((height + 31) / 32) * 4 + 1024
     }
-    static func reservationEstimate(input: [[String:Any]], tools: [[String:Any]], instructions: String,
+    nonisolated static func reservationEstimate(input: [[String:Any]], tools: [[String:Any]], instructions: String,
                                     reasoningEffort: String = "none", previousContextTokens: Int = 0,
                                     maxOutputTokens: Int? = nil) -> Double {
         let estimate = inputEstimate(input)
@@ -1432,10 +1487,10 @@ final class OpenAIClient {
                                    tools: tools, instructions: instructions, reasoningEffort: reasoningEffort,
                                    maxOutputTokens: maxOutputTokens)
     }
-    static func outputTokenLimit(reasoningEffort: String, maxOutputTokens: Int? = nil) -> Int {
+    nonisolated static func outputTokenLimit(reasoningEffort: String, maxOutputTokens: Int? = nil) -> Int {
         min(4096, max(256, maxOutputTokens ?? (reasoningEffort == "none" ? 800 : 1600)))
     }
-    private static func reservationEstimate(estimatedInputTokens: Int, tools: [[String:Any]], instructions: String,
+    nonisolated private static func reservationEstimate(estimatedInputTokens: Int, tools: [[String:Any]], instructions: String,
                                              reasoningEffort: String, maxOutputTokens: Int? = nil) -> Double {
         ResponseTransportTrace.note("estimate.reserve.enter")
         let schemaBytes = (try? JSONSerialization.data(withJSONObject: tools).count) ?? 0

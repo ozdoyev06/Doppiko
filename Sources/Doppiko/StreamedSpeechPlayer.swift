@@ -2,10 +2,26 @@ import AppKit
 import AVFoundation
 import Foundation
 
+@MainActor
+protocol StreamedSpeechOutput: AnyObject {
+    var isReadyToPlay: Bool { get }
+    var receivedAudio: Bool { get }
+    var onPlaybackStarted: (() -> Void)? { get set }
+    var onUtterancePlaybackStarted: ((String) -> Void)? { get set }
+    func begin() throws
+    func appendPCM(_ data: Data, utterance: String?)
+    func finish() async throws
+    func stop()
+}
+
+extension StreamedSpeechOutput {
+    func appendPCM(_ data: Data) { appendPCM(data, utterance: nil) }
+}
+
 /// Output-only player for OpenAI's mono, 24 kHz, signed little-endian PCM16.
 /// It never creates an input node, installs an input tap, or opens a microphone.
 @MainActor
-final class StreamedSpeechPlayer {
+final class StreamedSpeechPlayer: StreamedSpeechOutput {
     private var engine: AVAudioEngine?
     private var node: AVAudioPlayerNode?
     private var sourceFormat: AVAudioFormat?
@@ -16,6 +32,9 @@ final class StreamedSpeechPlayer {
     private var prebufferedFrames: AVAudioFrameCount = 0
     private var playbackStarted = false
     private var danglingByte: UInt8?
+    private var scheduledFrames: Int64 = 0
+    private var captions = SpeechCaptionSchedule()
+    private var captionTimer: Timer?
     private let prebufferFrames: AVAudioFrameCount = 1_920 // 80 ms.
     var isStarted: Bool { state.isStarted }
     var isReadyToPlay: Bool {
@@ -23,6 +42,7 @@ final class StreamedSpeechPlayer {
         return SpeechOutputFormat(engine.outputNode.inputFormat(forBus: 0)).isUsable
     }
     var onPlaybackStarted: (() -> Void)?
+    var onUtterancePlaybackStarted: ((String) -> Void)?
     /// Survives interruption/stop so callers cannot replay a paid response
     /// after some of its PCM has already been scheduled. Only begin resets it.
     var receivedAudio: Bool { state.receivedAudio }
@@ -39,6 +59,7 @@ final class StreamedSpeechPlayer {
     }
 
     deinit {
+        captionTimer?.invalidate()
         if let configurationObserver { NotificationCenter.default.removeObserver(configurationObserver) }
         if let sleepObserver { NSWorkspace.shared.notificationCenter.removeObserver(sleepObserver) }
     }
@@ -81,7 +102,7 @@ final class StreamedSpeechPlayer {
         }
     }
 
-    func appendPCM(_ data: Data) {
+    func appendPCM(_ data: Data, utterance: String? = nil) {
         guard state.isStarted, !data.isEmpty else { return }
         guard let engine, let node, let format = sourceFormat, engine.isRunning,
               SpeechOutputFormat(engine.outputNode.inputFormat(forBus: 0)).isUsable else {
@@ -106,6 +127,9 @@ final class StreamedSpeechPlayer {
         buffer.frameLength = AVAudioFrameCount(count)
         let token = state.generation
         guard state.acceptBuffer(for: token) else { return }
+        if let utterance { captions.enqueue(utterance, atFrame: scheduledFrames) }
+        scheduledFrames += Int64(count)
+        let bufferEnd = scheduledFrames
         pendingBuffers += 1
         if !playbackStarted {
             prebufferedFrames = min(prebufferFrames, prebufferedFrames + min(buffer.frameLength, prebufferFrames))
@@ -114,6 +138,9 @@ final class StreamedSpeechPlayer {
             Task { @MainActor [weak self] in
                 guard let self, self.state.acceptsCallback(for: token) else { return }
                 self.pendingBuffers = max(0, self.pendingBuffers - 1)
+                // If the render timeline was unavailable, the segment has now
+                // definitely played. A caption can be late by this one buffer.
+                self.publishCaptions(through: bufferEnd)
             }
         }
         if !playbackStarted && prebufferedFrames >= prebufferFrames {
@@ -121,6 +148,7 @@ final class StreamedSpeechPlayer {
             playbackStarted = true
             onPlaybackStarted?()
         }
+        startCaptionTimerIfNeeded(token: token)
     }
 
     /// Completion counts buffers actually played, not AVAudioPlayerNode's
@@ -134,6 +162,7 @@ final class StreamedSpeechPlayer {
             node.play()
             playbackStarted = true
             onPlaybackStarted?()
+            startCaptionTimerIfNeeded(token: token)
         }
         let deadline = Date().addingTimeInterval(45)
         do {
@@ -198,11 +227,62 @@ final class StreamedSpeechPlayer {
     }
 
     private func clearQueue() {
+        captionTimer?.invalidate()
+        captionTimer = nil
+        scheduledFrames = 0
+        captions = SpeechCaptionSchedule()
         pendingBuffers = 0
         prebufferedFrames = 0
         playbackStarted = false
         danglingByte = nil
         onPlaybackStarted = nil
+        onUtterancePlaybackStarted = nil
+    }
+
+    private func startCaptionTimerIfNeeded(token: UUID) {
+        guard !captions.isEmpty, captionTimer == nil else { return }
+        let timer = Timer(timeInterval: 0.02, repeats: true) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self, self.state.acceptsCallback(for: token) else { return }
+                guard self.playbackStarted, let node = self.node,
+                      let render = node.lastRenderTime,
+                      let time = node.playerTime(forNodeTime: render),
+                      time.sampleRate.isFinite, time.sampleRate > 0 else { return }
+                let frames = Double(time.sampleTime) * 24_000 / time.sampleRate
+                guard frames.isFinite, frames >= 0, frames < Double(Int64.max) else { return }
+                self.publishCaptions(through: Int64(frames))
+            }
+        }
+        captionTimer = timer
+        RunLoop.main.add(timer, forMode: .common)
+    }
+
+    private func publishCaptions(through frame: Int64) {
+        for caption in captions.takeReady(throughFrame: frame) { onUtterancePlaybackStarted?(caption) }
+        if captions.isEmpty { captionTimer?.invalidate(); captionTimer = nil }
+    }
+}
+
+/// Source PCM frame offsets, independent of hardware render rates. There are
+/// at most two labels per spoken operation; repeated PCM chunks add no labels.
+struct SpeechCaptionSchedule {
+    private var pending: [(frame: Int64, text: String)] = []
+    private var lastText: String?
+    private var labels = 0
+    var isEmpty: Bool { pending.isEmpty }
+    mutating func enqueue(_ text: String, atFrame frame: Int64) {
+        guard !text.isEmpty, text != lastText, labels < 2 else { return }
+        pending.append((max(0, frame), String(text.prefix(320))))
+        lastText = text
+        labels += 1
+    }
+    mutating func takeReady(throughFrame frame: Int64) -> [String] {
+        var result: [String] = []
+        while let first = pending.first, first.frame <= frame {
+            result.append(first.text)
+            pending.removeFirst()
+        }
+        return result
     }
 }
 
@@ -254,7 +334,7 @@ struct SpeechOutputState {
     }
 }
 
-private enum StreamedSpeechError: LocalizedError {
+enum StreamedSpeechError: LocalizedError {
     case format, empty, timeout, outputStopped
     var errorDescription: String? {
         switch self {

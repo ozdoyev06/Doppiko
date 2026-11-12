@@ -86,16 +86,38 @@ struct ResponseByteLineFramer {
     }
 }
 
+/// Only classified, public assistant message text can reach spoken output.
+/// An omitted phase is a normal public message, never a reasoning item.
+struct AISpeechTextUpdate: Equatable {
+    enum Phase: String { case unphased, commentary, finalAnswer = "final_answer" }
+    let requestID: UUID
+    let itemID: String
+    let phase: Phase
+    let text: String
+    let isItemComplete: Bool
+}
+
 /// Deltas are disposable preview only. Tool arguments never leave this
 /// accumulator; the final response is still decoded atomically.
 struct ResponseStreamAccumulator {
+    private let requestID: UUID
     private var dataLines: [String] = []
     private var eventBytes = 0
-    private var items: [Int: (type: String, phase: String)] = [:]
+    private var items: [Int: (type: String, phase: String, id: String)] = [:]
     private var parts: [Int: [Int: String]] = [:]
+    private var speechParts: [Int: [Int: String]] = [:]
+    private var speechUpdates: [AISpeechTextUpdate] = []
     private(set) var text = ""
     private(set) var terminalResponse: [String: Any]?
     private(set) var eventCount = 0
+
+    init(requestID: UUID = UUID()) { self.requestID = requestID }
+
+    mutating func takePublicSpeechUpdates() -> [AISpeechTextUpdate] {
+        let result = speechUpdates
+        speechUpdates.removeAll(keepingCapacity: true)
+        return result
+    }
 
     mutating func consume(line incoming: String) throws -> String? {
         let line = incoming.hasSuffix("\r") ? String(incoming.dropLast()) : incoming
@@ -121,13 +143,34 @@ struct ResponseStreamAccumulator {
         case "response.output_item.added", "response.output_item.done":
             guard let index = event["output_index"] as? Int, index >= 0, index < 256,
                   let item = event["item"] as? [String: Any] else { throw OpenAIError.invalidResponse }
-            items[index] = (item["type"] as? String ?? "", item["phase"] as? String ?? "")
+            items[index] = (item["type"] as? String ?? "", item["phase"] as? String ?? items[index]?.phase ?? "",
+                            item["id"] as? String ?? items[index]?.id ?? "output_\(index)")
             if item["phase"] as? String == "commentary" { parts.removeValue(forKey: index) }
+            let complete = event["type"] as? String == "response.output_item.done"
+            if complete, let content = item["content"] as? [[String: Any]] {
+                guard content.count <= 64 else { throw OpenAIError.inputLimit }
+                var completed: [Int: String] = [:]
+                for (offset, part) in content.enumerated() where part["type"] as? String == "output_text" {
+                    if let value = part["text"] as? String {
+                        guard value.utf8.count <= 64_000 else { throw OpenAIError.inputLimit }
+                        completed[offset] = value
+                    }
+                }
+                speechParts[index] = completed
+            }
+            try publishSpeech(index: index, complete: complete)
         case "response.output_text.delta", "response.refusal.delta":
             guard let index = event["output_index"] as? Int, let content = event["content_index"] as? Int,
                   index >= 0, index < 256, content >= 0, content < 64,
                   let delta = event["delta"] as? String else { throw OpenAIError.invalidResponse }
-            guard let item = items[index], item.type == "message", item.phase != "commentary" else { return nil }
+            guard let item = items[index], item.type == "message" else { return nil }
+            if event["type"] as? String == "response.output_text.delta" {
+                let spoken = speechParts[index]?[content] ?? ""
+                guard spoken.utf8.count + delta.utf8.count <= 64_000 else { throw OpenAIError.inputLimit }
+                speechParts[index, default: [:]][content] = spoken + delta
+                try publishSpeech(index: index, complete: false)
+            }
+            guard item.phase != "commentary" else { return nil }
             let current = parts[index]?[content] ?? ""
             guard current.utf8.count + delta.utf8.count <= 64_000 else { throw OpenAIError.inputLimit }
             parts[index, default: [:]][content] = current + delta
@@ -150,5 +193,22 @@ struct ResponseStreamAccumulator {
     func finish() throws -> [String: Any] {
         guard let terminalResponse else { throw OpenAIError.responseIncomplete }
         return terminalResponse
+    }
+
+    private mutating func publishSpeech(index: Int, complete: Bool) throws {
+        guard let item = items[index], item.type == "message" else { return }
+        let phase: AISpeechTextUpdate.Phase
+        switch item.phase {
+        case "": phase = .unphased
+        case "commentary": phase = .commentary
+        case "final_answer": phase = .finalAnswer
+        default: return
+        }
+        let text = (speechParts[index] ?? [:]).keys.sorted().compactMap { speechParts[index]?[$0] }.joined(separator: "\n")
+        guard text.utf8.count <= 64_000 else { throw OpenAIError.inputLimit }
+        guard !text.isEmpty else { return }
+        if speechUpdates.count >= 64 { speechUpdates.removeFirst() }
+        speechUpdates.append(.init(requestID: requestID, itemID: item.id, phase: phase,
+                                   text: text, isItemComplete: complete))
     }
 }

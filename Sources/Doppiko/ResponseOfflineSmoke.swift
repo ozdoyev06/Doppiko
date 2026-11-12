@@ -7,7 +7,7 @@ import Foundation
 enum ResponseOfflineSmoke {
     static func run() async -> Int32 {
         var fields: [String: Any] = ["passed": false, "externalNetworkUsed": false,
-            "keychainUsed": false, "microphoneUsed": false, "screenUsed": false]
+            "keychainUsed": false, "microphoneUsed": false, "screenUsed": false, "audioSynthesisUsed": false]
         let suite = "Doppiko.ResponseOfflineSmoke.\(UUID().uuidString)"
         let metadataKeys = ["doppiko.lastResponseMetadata", "doppiko.lastTransportError", "doppiko.lastAPIError"]
         var previousMetadata: [String: Any] = [:]
@@ -37,11 +37,18 @@ enum ResponseOfflineSmoke {
             let client = OpenAIClient(ledger: ledger, rateLimitGate: APIRateLimitGate(defaults: defaults),
                 keyProvider: { "offline-response-fixture" }, session: session)
             var previews: [String] = []
+            var speechUpdates: [AISpeechTextUpdate] = []
+            var responseReturned = false
+            var speechBeforeFinal = false
             stage = "respond"
             let operation = Task { @MainActor in
                 try await client.respond(input: [["role": "user", "content": "Synthetic offline response check."]],
                     tools: [["type": "web_search", "search_context_size": "low"]],
-                    onTextDelta: { previews.append($0) })
+                    onTextDelta: { previews.append($0) },
+                    onPublicSpeech: { update in
+                        speechUpdates.append(update)
+                        if !responseReturned { speechBeforeFinal = true }
+                    })
             }
             let watchdog = Task.detached {
                 do { try await Task.sleep(for: .seconds(3)) } catch { return }
@@ -49,6 +56,7 @@ enum ResponseOfflineSmoke {
             }
             defer { watchdog.cancel(); operation.cancel() }
             let reply = try await operation.value
+            responseReturned = true
             stage = "verify"
             let requests = ResponseOfflineProtocol.requests
             guard requests.count == 1, let request = requests.first else { throw CheckFailure.transport }
@@ -65,14 +73,19 @@ enum ResponseOfflineSmoke {
             let fee = ledger.estimatedSpent - reply.usage.estimatedCost
             let settled = abs(fee - 0.01) < 0.00000001 && reply.searchCallCount == 1
             let acceptedSSE = ResponseOfflineProtocol.accepts == ["text/event-stream"]
+            let speechVerified = speechBeforeFinal && speechUpdates.count >= 2
+                && speechUpdates.allSatisfy { $0.phase == .finalAnswer && reply.text.hasPrefix($0.text) }
+                && speechUpdates.last?.text == reply.text
             fields.merge(["fixtureRequests": requests.count, "streamRequested": streamRequested,
                 "searchContextLow": searchLow, "toolCallsBounded": bounded, "sourcesIncluded": sourcesIncluded,
                 "previewVerified": previewVerified, "finalVerified": finalVerified,
                 "citationVerified": citationVerified, "searchCalls": reply.searchCallCount,
                 "searchFeeUSD": (fee * 100_000_000).rounded() / 100_000_000,
                 "ledgerSettled": settled, "acceptedSSE": acceptedSSE]) { _, new in new }
+            fields["publicSpeechVerified"] = speechVerified
+            fields["publicSpeechCallbacks"] = speechUpdates.count
             fields["passed"] = streamRequested && searchLow && bounded && sourcesIncluded
-                && finalVerified && previewVerified && citationVerified && settled && acceptedSSE
+                && finalVerified && previewVerified && citationVerified && settled && acceptedSSE && speechVerified
         } catch {
             fields["stage"] = stage
             fields["errorCode"] = (error as NSError).code
