@@ -1,0 +1,289 @@
+import Foundation
+import XCTest
+@testable import Doppiko
+
+@MainActor
+final class GameInputTests: XCTestCase {
+    func testSteeringExpiryDoesNotReleaseTheSpeedRole() async throws {
+        let fixture = GameInputFixture()
+        defer { fixture.stop() }
+        let task = fixture.start([
+            .init(role: .speed, keys: ["W"], durationSeconds: 2.8),
+            .init(role: .steering, keys: ["D"], durationSeconds: 0.8)
+        ])
+        await eventually { fixture.fake.held == [.w, .d] }
+        fixture.advance(1)
+        await eventually { fixture.fake.held == [.w] }
+        XCTAssertEqual(fixture.fake.ups(for: .d), 1)
+        XCTAssertEqual(fixture.fake.ups(for: .w), 0)
+        fixture.advance(2)
+        await eventually { fixture.fake.held.isEmpty }
+        _ = try await task.value
+        XCTAssertEqual(fixture.fake.ups(for: .w), 1)
+    }
+
+    func testSharedKeyRemainsDownUntilItsLastRoleExpires() async throws {
+        let fixture = GameInputFixture()
+        defer { fixture.stop() }
+        let task = fixture.start([
+            .init(role: .speed, keys: ["W"], durationSeconds: 2.8),
+            .init(role: .auxiliary, keys: ["W"], durationSeconds: 1)
+        ])
+        await eventually { fixture.fake.held == [.w] }
+        XCTAssertEqual(fixture.fake.downs(for: .w), 1)
+        fixture.advance(2)
+        XCTAssertEqual(fixture.fake.held, [.w])
+        XCTAssertEqual(fixture.fake.ups(for: .w), 0)
+        fixture.advance(2)
+        await eventually { fixture.fake.held.isEmpty }
+        _ = try await task.value
+        XCTAssertEqual(fixture.fake.downs(for: .w), 1)
+        XCTAssertEqual(fixture.fake.ups(for: .w), 1)
+    }
+
+    func testBrakeTakesPriorityAndGasReturnsAfterBrakeExpiry() async throws {
+        let fixture = GameInputFixture()
+        defer { fixture.stop() }
+        let task = fixture.start([
+            .init(role: .speed, keys: ["W"], durationSeconds: 2.8),
+            .init(role: .auxiliary, keys: ["S"], durationSeconds: 0.8)
+        ])
+        await eventually { fixture.fake.held == [.s] }
+        XCTAssertFalse(fixture.fake.everHeldTogether(.w, .s))
+        fixture.advance(1)
+        await eventually { fixture.fake.held == [.w] }
+        XCTAssertEqual(fixture.fake.ups(for: .s), 1)
+        XCTAssertFalse(fixture.fake.everHeldTogether(.w, .s))
+        fixture.advance(2)
+        await eventually { fixture.fake.held.isEmpty }
+        _ = try await task.value
+    }
+
+    func testOpposingSteeringKeysAreNeutral() async throws {
+        let fixture = GameInputFixture()
+        defer { fixture.stop() }
+        let task = fixture.start([
+            .init(role: .steering, keys: ["A", "D"], durationSeconds: 1),
+            .init(role: .speed, keys: ["W"], durationSeconds: 0.8)
+        ])
+        await eventually { fixture.fake.held == [.w] }
+        XCTAssertEqual(fixture.fake.downs(for: .a), 0)
+        XCTAssertEqual(fixture.fake.downs(for: .d), 0)
+        fixture.advance(2)
+        await eventually { fixture.fake.held.isEmpty }
+        _ = try await task.value
+        XCTAssertEqual(fixture.fake.events.filter { $0.key == .a || $0.key == .d }, [])
+    }
+
+    func testFocusLossLockEscapeAndTargetExitReleaseOnlyOwnedKeys() async {
+        for interruption in GameInputFake.Interruption.allCases {
+            let fixture = GameInputFixture()
+            defer { fixture.stop() }
+            _ = fixture.start([
+                .init(role: .speed, keys: ["W"], durationSeconds: 2.8),
+                .init(role: .steering, keys: ["D"], durationSeconds: 2.8)
+            ])
+            await eventually { fixture.fake.held == [.w, .d] }
+            fixture.fake.interrupt(interruption)
+            fixture.controller.pollForTesting()
+            await eventually { fixture.fake.held.isEmpty }
+            let released = fixture.fake.events.filter { !$0.down }.map(\.key)
+            XCTAssertEqual(Set(released), [.w, .d], "Interruption: \(interruption)")
+            XCTAssertEqual(released.count, 2, "Interruption: \(interruption)")
+            XCTAssertEqual(fixture.fake.ups(for: .h), 0)
+        }
+    }
+
+    func testInitialPhysicalKeyHoldRejectsThePlanBeforeAnyDownEvent() async {
+        let fixture = GameInputFixture()
+        defer { fixture.stop() }
+        fixture.fake.setPhysicalKeys([.w])
+        await expectRejected(fixture, roles: [.init(role: .speed, keys: ["W"], durationSeconds: 1)])
+        XCTAssertTrue(fixture.fake.events.isEmpty)
+    }
+
+    func testTaskCancellationReleasesKeysWithoutWaitingForTheirDeadline() async {
+        let fixture = GameInputFixture()
+        defer { fixture.stop() }
+        let task = fixture.start([.init(role: .speed, keys: ["W"], durationSeconds: 2.8)])
+        await eventually { fixture.fake.held == [.w] }
+        task.cancel()
+        await eventually { fixture.fake.held.isEmpty }
+        XCTAssertEqual(fixture.fake.ups(for: .w), 1)
+        XCTAssertEqual(fixture.fake.now, 100)
+    }
+
+    func testStopIsIdempotentAndReleasesEachOwnedKeyOnce() async {
+        let fixture = GameInputFixture()
+        defer { fixture.stop() }
+        _ = fixture.start([
+            .init(role: .speed, keys: ["W"], durationSeconds: 2.8),
+            .init(role: .steering, keys: ["D"], durationSeconds: 2.8)
+        ])
+        await eventually { fixture.fake.held == [.w, .d] }
+        fixture.controller.stop()
+        fixture.controller.stop()
+        await eventually { fixture.fake.held.isEmpty }
+        fixture.controller.pollForTesting()
+        XCTAssertEqual(fixture.fake.ups(for: .w), 1)
+        XCTAssertEqual(fixture.fake.ups(for: .d), 1)
+        XCTAssertEqual(fixture.fake.events.filter { !$0.down }.count, 2)
+    }
+
+    func testDeadlineReleasesOnBackgroundQueueWhileTheUIActorIsBlocked() async throws {
+        let fixture = GameInputFixture(automaticallySchedules: true)
+        defer { fixture.stop() }
+        let task = fixture.start([.init(role: .speed, keys: ["W"], durationSeconds: 0.2)])
+        await eventually { fixture.fake.held == [.w] }
+        fixture.fake.advance(1) // Deliberately do NOT poll from MainActor.
+        let released = DispatchSemaphore(value: 0)
+        let fake = fixture.fake
+        DispatchQueue.global().asyncAfter(deadline: .now() + .milliseconds(80)) {
+            if fake.held.isEmpty { released.signal() }
+        }
+        XCTAssertEqual(released.wait(timeout: .now() + .milliseconds(300)), .success,
+                       "The independent deadline must not depend on the blocked UI actor")
+        _ = try await task.value
+        XCTAssertEqual(fixture.fake.ups(for: .w), 1)
+    }
+
+    func testCommandOptionControlAndUnknownKeysRejectTheWholePlan() async {
+        let fixture = GameInputFixture()
+        defer { fixture.stop() }
+        for key in ["CMD", "COMMAND", "OPTION", "ALT", "CONTROL", "CTRL", "CMD+W", "not-a-key"] {
+            await expectRejected(fixture, roles: [
+                .init(role: .speed, keys: ["W"], durationSeconds: 1),
+                .init(role: .auxiliary, keys: [key], durationSeconds: 1)
+            ])
+            XCTAssertTrue(fixture.fake.events.isEmpty, "Rejected key: \(key)")
+        }
+    }
+
+    func testInvalidDurationsRejectTheWholePlanBeforeEvents() async {
+        let fixture = GameInputFixture()
+        defer { fixture.stop() }
+        for duration in [0, 0.01, -1, 3.01, 100, Double.nan, Double.infinity, -Double.infinity] {
+            await expectRejected(fixture, roles: [
+                .init(role: .speed, keys: ["W"], durationSeconds: 1),
+                .init(role: .steering, keys: ["D"], durationSeconds: duration)
+            ])
+            XCTAssertTrue(fixture.fake.events.isEmpty)
+        }
+    }
+
+    func testDuplicateRolesRejectTheWholePlanBeforeEvents() async {
+        let fixture = GameInputFixture()
+        defer { fixture.stop() }
+        await expectRejected(fixture, roles: [
+            .init(role: .speed, keys: ["W"], durationSeconds: 1),
+            .init(role: .speed, keys: ["S"], durationSeconds: 1)
+        ])
+        XCTAssertTrue(fixture.fake.events.isEmpty)
+    }
+
+    private func expectRejected(_ fixture: GameInputFixture, roles: [GameInputRoleCommand],
+                                file: StaticString = #filePath, line: UInt = #line) async {
+        do {
+            _ = try await fixture.controller.perform(GameInputRequest(targetBundleID: "test.game", roles: roles))
+            XCTFail("Invalid plan must throw before input", file: file, line: line)
+        } catch { }
+    }
+
+    private func eventually(file: StaticString = #filePath, line: UInt = #line,
+                            _ condition: @MainActor () -> Bool) async {
+        let deadline = Date().addingTimeInterval(1)
+        while !condition(), Date() < deadline {
+            await Task.yield()
+            try? await Task.sleep(nanoseconds: 1_000_000)
+        }
+        XCTAssertTrue(condition(), "Timed out waiting for fake input state", file: file, line: line)
+    }
+}
+
+@MainActor
+private final class GameInputFixture {
+    let fake: GameInputFake
+    let controller: GameInputController
+    private var tasks: [Task<String, Error>] = []
+
+    init(automaticallySchedules: Bool = false) {
+        let state = GameInputFake()
+        fake = state
+        controller = GameInputController(
+            io: GameInputIO(send: { key, down in state.send(key, down) },
+                            environment: { _ in state.environment() }),
+            resolveTarget: { bundleID, _ in bundleID == "test.game" ? 42 : nil },
+            clock: { state.now }, automaticallySchedules: automaticallySchedules)
+    }
+
+    func start(_ roles: [GameInputRoleCommand]) -> Task<String, Error> {
+        let controller = controller
+        let request = GameInputRequest(targetBundleID: "test.game", roles: roles)
+        let task = Task { try await controller.perform(request) }
+        tasks.append(task)
+        return task
+    }
+
+    func advance(_ seconds: TimeInterval) {
+        fake.advance(seconds)
+        controller.pollForTesting()
+    }
+
+    func stop() {
+        tasks.forEach { $0.cancel() }
+        controller.stop()
+    }
+}
+
+private final class GameInputFake: @unchecked Sendable {
+    struct Event: Equatable {
+        let key: GameInputKey
+        let down: Bool
+    }
+    enum Interruption: CaseIterable { case focusLoss, screenLock, escape, targetExit }
+    private let lock = NSLock()
+    private var recorded: [Event] = []
+    private var heldHistory: [Set<GameInputKey>] = []
+    private var owned: Set<GameInputKey> = []
+    private var time: TimeInterval = 100
+    private var frontmost: pid_t? = 42
+    private var locked = false
+    private var emergency = false
+    private var alive = true
+    private var physical: Set<GameInputKey> = []
+
+    var events: [Event] { lock.lock(); defer { lock.unlock() }; return recorded }
+    var held: Set<GameInputKey> { lock.lock(); defer { lock.unlock() }; return owned }
+    var now: TimeInterval { lock.lock(); defer { lock.unlock() }; return time }
+
+    func advance(_ seconds: TimeInterval) { lock.lock(); defer { lock.unlock() }; time += seconds }
+    func setPhysicalKeys(_ keys: Set<GameInputKey>) { lock.lock(); defer { lock.unlock() }; physical = keys }
+    func send(_ key: GameInputKey, _ down: Bool) {
+        lock.lock(); defer { lock.unlock() }
+        recorded.append(Event(key: key, down: down))
+        if down { owned.insert(key) } else { owned.remove(key) }
+        heldHistory.append(owned)
+    }
+    func environment() -> GameInputEnvironment {
+        lock.lock(); defer { lock.unlock() }
+        return GameInputEnvironment(frontmostPID: frontmost, screenLocked: locked,
+                                    emergencyStop: emergency, physicalHeldKeys: physical, targetAlive: alive)
+    }
+    func interrupt(_ reason: Interruption) {
+        lock.lock(); defer { lock.unlock() }
+        // A physical key outside the plan must never receive an artificial key-up.
+        physical = [.h]
+        switch reason {
+        case .focusLoss: frontmost = 43
+        case .screenLock: locked = true
+        case .escape: emergency = true
+        case .targetExit: alive = false
+        }
+    }
+    func downs(for key: GameInputKey) -> Int { events.filter { $0.key == key && $0.down }.count }
+    func ups(for key: GameInputKey) -> Int { events.filter { $0.key == key && !$0.down }.count }
+    func everHeldTogether(_ first: GameInputKey, _ second: GameInputKey) -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        return heldHistory.contains { $0.contains(first) && $0.contains(second) }
+    }
+}
