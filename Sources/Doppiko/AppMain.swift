@@ -135,6 +135,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private var hoverCloseTask: Task<Void, Never>?
     private var companionHovered = false
     private var companionPinned = false
+    private var addonAutomationActive = false
     private var hotkey: HotKeyController?
     private var keyMonitor: Any?
     private var globalKeyMonitor: Any?
@@ -168,6 +169,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             DistributedNotificationCenter.default().addObserver(self,
                 selector: #selector(showExistingMainWindow(_:)),
                 name: GUIInstanceGuard.showMainNotification, object: nil)
+        }
+        model.openKomekAddon = { [weak self] in
+            guard let self else { return "Откройте раздел «Дополнения»." }
+            self.model.page = .addons; self.showMain()
+            let manager = AddonManager.shared; manager.refresh()
+            if manager.installedURL != nil {
+                manager.launch()
+                return "Открываю Komek.AI. Камера и управление включаются кнопкой «Начать» в его окне."
+            }
+            return "Открыл раздел «Дополнения». Komek.AI скачивается и устанавливается отдельно."
+        }
+        if !isSnapshot {
+            DistributedNotificationCenter.default().addObserver(self, selector:#selector(komekBecameReady(_:)),
+                name:Notification.Name("ai.komek.headcontrol.ready"), object:"ai.komek.headcontrol")
         }
         model.prepareForDesktopAction = { [weak self] in
             self?.visualResultKeepsWindowsHidden = true
@@ -417,8 +432,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             else { self.dismissConversation() }
         }.store(in: &subscriptions)
         model.$mode.removeDuplicates().sink { [weak self] mode in
-            self?.updateStatusPanel(mode)
+            guard let self else { return }
+            let active = mode == .working
+            if active != self.addonAutomationActive {
+                self.addonAutomationActive = active
+                self.postKomekAutomation(active)
+            }
+            self.updateStatusPanel(mode)
         }.store(in: &subscriptions)
+    }
+
+    private func postKomekAutomation(_ active: Bool) {
+        guard !isSnapshot else { return }
+        let name = active ? "app.doppiko.desktop.automation-start" : "app.doppiko.desktop.automation-end"
+        DistributedNotificationCenter.default().postNotificationName(Notification.Name(name),object:"app.doppiko.desktop",userInfo:nil,deliverImmediately:true)
+    }
+
+    @objc private func komekBecameReady(_ notification: Notification) {
+        postKomekAutomation(model.mode == .working)
     }
 
     func showMain() {
@@ -616,7 +647,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             model.connectionStatus = model.isKeyConfigured ? "Ключ сохранён" : "Добавьте ключ OpenAI"
             model.refreshPermissions()
             mainWindow.setContentSize(NSSize(width: 820, height: 600))
-            for (page, name) in [(AppPage.home, "01-home"), (.settings, "02-settings"), (.history, "03-history")] {
+            for (page, name) in [(AppPage.home, "01-home"), (.settings, "02-settings"), (.history, "03-history"), (.addons, "15-addons")] {
                 model.page = page
                 try await Task.sleep(for: .milliseconds(400))
                 try capture(mainWindow, name: name, to: directory)

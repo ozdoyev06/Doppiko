@@ -22,7 +22,9 @@ struct MainView: View {
                 } else {
                     ScrollView {
                         Group {
-                            if model.page == .history { history } else { settings }
+                            if model.page == .history { history }
+                            else if model.page == .addons { AddonsView() }
+                            else { settings }
                         }
                         .padding(.horizontal, 30).padding(.top, 20).padding(.bottom, 32)
                         .frame(maxWidth: 680).frame(maxWidth: .infinity, alignment: .leading)
@@ -59,6 +61,7 @@ struct MainView: View {
 
             navigationItem(.home, title: "Разговор", symbol: "bubble.left")
             navigationItem(.history, title: "История", symbol: "clock")
+            navigationItem(.addons, title: "Дополнения", symbol: "puzzlepiece.extension")
             Spacer(minLength: 30)
             navigationItem(.settings, title: "Настройки", symbol: "slider.horizontal.3")
             HStack(spacing: 5) {
@@ -82,7 +85,7 @@ struct MainView: View {
 
     private var header: some View {
         HStack(spacing: 10) {
-            Text(model.page == .home ? "Разговор" : model.page == .history ? "История" : "Настройки")
+            Text(model.page == .home ? "Разговор" : model.page == .history ? "История" : model.page == .addons ? "Дополнения" : "Настройки")
                 .font(DoppikoTheme.font(13, weight: .medium)).foregroundStyle(DoppikoTheme.muted)
             Spacer()
             IconButton(symbol: "macwindow", label: "Компактное окно", size: 30) { openConversation() }
