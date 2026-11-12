@@ -71,7 +71,7 @@ enum DoppikoCommandLine {
     static let diagnosticModes: Set<String> = [
         "--calculator-preview", "--audio-smoke", "--gesture-capture-smoke",
         "--driver-smoke", "--gesture-smoke", "--desktop-smoke", "--model-smoke",
-        "--api-smoke", "--snapshot", "--screen-preview", "--wallpaper-preview", "--wallpaper-smoke", "--canvas-smoke", "--speech-transport-smoke", "--vision-smoke", "--trail-smoke", "--trail-capture-smoke"
+        "--api-smoke", "--snapshot", "--screen-preview", "--wallpaper-preview", "--wallpaper-smoke", "--canvas-smoke", "--speech-transport-smoke", "--vision-smoke", "--trail-smoke", "--trail-capture-smoke", "--edit-memory-smoke", "--edit-memory-fixture"
     ]
 
     static let help = """
@@ -85,6 +85,8 @@ enum DoppikoCommandLine {
     --vision-smoke (read temporary synthetic screen fixtures; no desktop actions).
     --trail-smoke (synthetic cursor-trail previews and lifecycle checks; no API or microphone).
     --trail-capture-smoke (pixel checks on covered synthetic screens; no API or microphone).
+    --edit-memory-smoke (edit and restore only a synthetic child fixture; no API, microphone or screen capture).
+    --edit-memory-fixture MARKER (private fixture for the preceding check).
     Use exactly one diagnostic mode. API smoke checks may incur OpenAI charges.
     """
 
@@ -103,6 +105,11 @@ enum DoppikoCommandLine {
         if let index = arguments.firstIndex(of: "--snapshot") {
             guard index + 1 < arguments.count, !arguments[index + 1].hasPrefix("-"),
                   !arguments[index + 1].isEmpty else { return "--snapshot requires a directory." }
+        }
+        if let index = arguments.firstIndex(of: "--edit-memory-fixture") {
+            guard index + 1 < arguments.count, UUID(uuidString: arguments[index + 1]) != nil else {
+                return "--edit-memory-fixture requires a synthetic UUID marker."
+            }
         }
         return nil
     }

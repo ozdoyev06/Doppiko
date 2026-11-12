@@ -2,6 +2,13 @@ import XCTest
 @testable import Doppiko
 
 final class CommandLineTests: XCTestCase {
+    func testEditMemoryFixtureIsAnExplicitIsolatedDiagnostic() {
+        XCTAssertNil(DoppikoCommandLine.validationError(arguments:["Doppiko","--edit-memory-smoke"]))
+        XCTAssertNotNil(DoppikoCommandLine.validationError(arguments:["Doppiko","--edit-memory-fixture"]))
+        XCTAssertNotNil(DoppikoCommandLine.validationError(arguments:["Doppiko","--edit-memory-fixture","arbitrary"]))
+        XCTAssertNil(DoppikoCommandLine.validationError(arguments:["Doppiko","--edit-memory-fixture",UUID().uuidString]))
+        XCTAssertNotNil(DoppikoCommandLine.validationError(arguments:["Doppiko","--edit-memory-smoke","--hotkey-launch"]))
+    }
     func testUnknownDiagnosticCannotStartAnotherGUI() {
         XCTAssertNotNil(DoppikoCommandLine.validationError(arguments: ["Doppiko", "--nonexistent-check"]))
     }

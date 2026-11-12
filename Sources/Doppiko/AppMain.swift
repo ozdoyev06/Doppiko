@@ -18,6 +18,14 @@ struct DoppikoMain {
             exit(64)
         }
         let app = NSApplication.shared
+        if arguments.contains("--edit-memory-smoke") {
+            Task { @MainActor in let code = await EditMemorySmoke.run(); exit(code) }
+            app.run(); return
+        }
+        if let index = arguments.firstIndex(of: "--edit-memory-fixture"), arguments.count > index + 1 {
+            Task { @MainActor in EditMemorySmoke.runFixture(marker: arguments[index + 1]) }
+            app.run(); return
+        }
         if arguments.contains("--trail-capture-smoke") {
             Task { @MainActor in let code = await GestureTrailCaptureSmoke.run(); exit(code) }
             app.run(); return
