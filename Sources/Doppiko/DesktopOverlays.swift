@@ -1,9 +1,9 @@
 import AppKit
 import CoreGraphics
 import QuartzCore
+import SwiftUI
 
-/// Every feedback surface is nonactivating and click-through. It never steals
-/// keyboard focus from the application that receives the real input events.
+/// Feedback windows never activate or intercept the user's mouse/keyboard.
 @MainActor
 private class DesktopFeedbackPanel: NSPanel {
     init(frame: CGRect) {
@@ -21,27 +21,35 @@ private class DesktopFeedbackPanel: NSPanel {
     override var canBecomeMain: Bool { false }
 }
 
-/// Doppiko's folded pointer keeps its leading tip on the real HID position.
-/// The small pose changes describe actual movement, mouse-down and dragging;
-/// they never delay input or introduce a second simulated hit point.
+/// An independent visual pointer. It never hides, polls or moves the system
+/// mouse. Input dispatch belongs to DesktopController, not this presentation.
 @MainActor
 final class DesktopAIPointer {
     private var panel: DesktopFeedbackPanel?
     private var departingPanel: DesktopFeedbackPanel?
     private var pointerView: AIPointerView?
-    private var hiddenDisplay: CGDirectDisplayID?
-    private var followTimer: Timer?
+    private var animationTimer: Timer?
+    private var captionTimer: Timer?
+    private var captionGeneration = UUID()
     private var active = false
     private var reducedMotion = false
     private var phase: DesktopCursorPhase = .idle
-    private var lastPoint = CGPoint(x: CGFloat.infinity, y: CGFloat.infinity)
-    private var drivenUntil: TimeInterval = 0
+    private var preferences = AICursorPreferences()
+    private var language: AppLanguage = .english
+    private var caption = ""
+    private var displayBounds: [CGRect] = []
+    private(set) var position: CGPoint?
     var isVisible: Bool { active && panel?.isVisible == true }
-    var hardwareCursorRestored: Bool { hiddenDisplay == nil }
+    var hardwareCursorRestored: Bool { true }
 
-    deinit {
-        followTimer?.invalidate()
-        if let hiddenDisplay { CGDisplayShowCursor(hiddenDisplay) }
+    deinit { animationTimer?.invalidate(); captionTimer?.invalidate() }
+
+    func configure(preferences: AICursorPreferences, language: AppLanguage = .english) {
+        guard self.preferences != preferences || self.language != language else { return }
+        self.preferences = preferences
+        self.language = language
+        pointerView?.configure(preferences: preferences)
+        updateLayout()
     }
 
     func begin(at point: CGPoint, reducedMotion: Bool = false) {
@@ -49,94 +57,111 @@ final class DesktopAIPointer {
         active = true
         self.reducedMotion = reducedMotion
         phase = .idle
-        let id = CGMainDisplayID()
-        // Reuse a hide awaiting restoration rather than increasing its count.
-        let hidden = hiddenDisplay != nil || CGDisplayHideCursor(id) == .success
-        if hidden, hiddenDisplay == nil { hiddenDisplay = id }
-        let view = AIPointerView(frame: CGRect(x: 0, y: 0, width: 112, height: 58))
-        view.drawsPointer = hidden
+        refreshDisplays()
+        let view = AIPointerView(frame: CGRect(x: 0, y: 0, width: 54, height: 58))
+        view.configure(preferences: preferences)
         view.present(reducedMotion: reducedMotion)
         let window = DesktopFeedbackPanel(frame: view.bounds)
         window.contentView = view
         panel = window
         pointerView = view
-        lastPoint = CGPoint(x: CGFloat.infinity, y: CGFloat.infinity)
-        move(to: point)
+        // A later action starts from the AI's last position, not the user's.
+        move(to: position ?? point)
         window.orderFrontRegardless()
-        followTimer = Timer.scheduledTimer(withTimeInterval: 1.0 / 60, repeats: true) { [weak self] _ in
-            MainActor.assumeIsolated {
-                guard let self, self.active else { return }
-                let now = ProcessInfo.processInfo.systemUptime
-                self.pointerView?.advance(now: now)
-                // Posted HID positions arrive asynchronously. Scripted frames
-                // own the position until the system has caught up.
-                if now >= self.drivenUntil {
-                    self.move(to: CGEvent(source: nil)?.location ?? self.lastPoint)
-                }
-            }
-        }
-        if let followTimer { RunLoop.main.add(followTimer, forMode: .common) }
+        startAnimationIfNeeded()
     }
 
     func move(to point: CGPoint) {
-        guard active, point.x.isFinite, point.y.isFinite,
-              abs(point.x - lastPoint.x) > 0.1 || abs(point.y - lastPoint.y) > 0.1 else { return }
-        if lastPoint.x.isFinite && lastPoint.y.isFinite {
-            pointerView?.noteMotion(delta: CGPoint(x: point.x - lastPoint.x, y: point.y - lastPoint.y))
+        guard active, point.x.isFinite, point.y.isFinite else { return }
+        if let previous = position, previous != point {
+            pointerView?.noteMotion(delta: CGPoint(x: point.x - previous.x, y: point.y - previous.y))
         }
-        lastPoint = point
-        let height = CGDisplayBounds(CGMainDisplayID()).height
-        panel?.setFrameOrigin(CGPoint(x: point.x - AIPointerView.tip.x,
-                                     y: height - point.y - (58 - AIPointerView.tip.y)))
+        position = point
+        updateLayout()
+        startAnimationIfNeeded()
     }
 
     func drive(to point: CGPoint) {
-        drivenUntil = ProcessInfo.processInfo.systemUptime + 0.04
         if phase == .idle || phase == .moving { setPhase(.moving) }
         move(to: point)
     }
 
     func setPhase(_ next: DesktopCursorPhase) {
-        guard active else { return }
+        guard active, phase != next else { return }
         phase = next
         pointerView?.setPhase(next)
+        startAnimationIfNeeded()
+    }
+
+    /// Captions describe real actions or already available speech text. They
+    /// do not schedule fake word timings or make a network request.
+    func showCaption(text: String, kind: AICursorCaptionKind = .action) {
+        captionTimer?.invalidate()
+        captionTimer = nil
+        captionGeneration = UUID()
+        caption = AICursorCaptionPolicy.text(text)
+        updateLayout()
+        pointerView?.revealCaption()
+        startAnimationIfNeeded()
+        guard active, !caption.isEmpty else { return }
+        let token = captionGeneration
+        let timer = Timer(timeInterval: AICursorCaptionPolicy.duration(for: kind), repeats: false) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self, self.captionGeneration == token else { return }
+                self.clearCaption()
+            }
+        }
+        captionTimer = timer
+        RunLoop.main.add(timer, forMode: .common)
+    }
+
+    func clearCaption() {
+        captionGeneration = UUID()
+        captionTimer?.invalidate(); captionTimer = nil
+        guard active, !reducedMotion, !caption.isEmpty else {
+            caption = ""
+            updateLayout()
+            return
+        }
+        pointerView?.fadeCaption()
+        startAnimationIfNeeded()
+        let token = captionGeneration
+        let timer = Timer(timeInterval: 0.18, repeats: false) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self, self.captionGeneration == token else { return }
+                self.caption = ""
+                self.captionTimer = nil
+                self.updateLayout()
+            }
+        }
+        captionTimer = timer
+        RunLoop.main.add(timer, forMode: .common)
     }
 
     func suspend() {
+        let wasVisible = panel?.isVisible == true || departingPanel?.isVisible == true
         panel?.orderOut(nil)
         departingPanel?.orderOut(nil)
-        CATransaction.flush()
+        if wasVisible { CATransaction.flush() }
     }
     func resume() { if active { panel?.orderFrontRegardless() } }
 
-    /// Normal departure leaves only the owner's wordmark for a short fade.
-    /// The custom nib disappears before the hardware cursor is restored, so
-    /// there are never two visible cursors or delayed emergency restoration.
     func end(immediate: Bool = true) {
         active = false
         phase = .idle
-        drivenUntil = 0
-        followTimer?.invalidate()
-        followTimer = nil
-        departingPanel?.orderOut(nil)
-        departingPanel = nil
+        animationTimer?.invalidate(); animationTimer = nil
+        captionTimer?.invalidate(); captionTimer = nil
+        captionGeneration = UUID()
+        caption = ""
+        departingPanel?.orderOut(nil); departingPanel = nil
         let window = panel
         panel = nil
-        if immediate || reducedMotion {
-            window?.orderOut(nil)
-        } else {
-            pointerView?.prepareDeparture()
-            pointerView?.displayIfNeeded()
-        }
         pointerView = nil
-        CATransaction.flush()
-        if let hiddenDisplay {
-            if CGDisplayShowCursor(hiddenDisplay) == .success { self.hiddenDisplay = nil }
-        }
-        guard !immediate, !reducedMotion, let window else { return }
+        guard let window else { return }
+        guard !immediate, !reducedMotion else { window.orderOut(nil); return }
         departingPanel = window
         NSAnimationContext.runAnimationGroup { context in
-            context.duration = 0.10
+            context.duration = 0.12
             window.animator().alphaValue = 0
         } completionHandler: { [weak self, weak window] in
             Task { @MainActor in
@@ -146,12 +171,55 @@ final class DesktopAIPointer {
             }
         }
     }
+
+    private func startAnimationIfNeeded() {
+        guard active, !reducedMotion, animationTimer == nil else { return }
+        let timer = Timer(timeInterval: 1.0 / 60, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                guard self.active, self.pointerView?.advance(now: ProcessInfo.processInfo.systemUptime) == true else {
+                    self.animationTimer?.invalidate(); self.animationTimer = nil
+                    return
+                }
+            }
+        }
+        animationTimer = timer
+        RunLoop.main.add(timer, forMode: .common)
+    }
+
+    private func refreshDisplays() {
+        let mainHeight = CGDisplayBounds(CGMainDisplayID()).height
+        displayBounds = NSScreen.screens.map { CGRect(x: $0.frame.minX, y: mainHeight - $0.frame.maxY,
+                                                      width: $0.frame.width, height: $0.frame.height) }
+    }
+
+    private func updateLayout() {
+        guard active, let point = position, let panel, let pointerView else { return }
+        if !displayBounds.contains(where: { $0.contains(point) }) { refreshDisplays() }
+        let display = displayBounds.first(where: { $0.contains(point) }) ?? CGDisplayBounds(CGMainDisplayID())
+        let visibleCaption = preferences.showsCaptions ? caption : ""
+        let width = visibleCaption.isEmpty ? nil : Optional(min(220, ceil((visibleCaption as NSString)
+            .size(withAttributes: [.font: AIPointerView.captionFont]).width) + 18))
+        let layout = AICursorPresentationLayout.make(at: point, display: display,
+                                                    scale: preferences.size.scale, captionWidth: width)
+        let mainHeight = CGDisplayBounds(CGMainDisplayID()).height
+        let frame = CGRect(x: layout.frame.minX, y: mainHeight - layout.frame.maxY,
+                           width: layout.frame.width, height: layout.frame.height)
+        pointerView.apply(layout: layout, caption: visibleCaption)
+        if panel.frame.size == frame.size { panel.setFrameOrigin(frame.origin) }
+        else { panel.setFrame(frame, display: true) }
+    }
 }
 
 @MainActor
 private final class AIPointerView: NSView {
-    static let tip = CGPoint(x: 8, y: 8)
-    var drawsPointer = true
+    static let captionFont = NSFont.systemFont(ofSize: 10.5, weight: .medium)
+    private var preferences = AICursorPreferences()
+    private var tip = CGPoint(x: 8, y: 8)
+    private var caption = ""
+    private var captionFrame: CGRect?
+    private var captionOpacity: CGFloat = 0
+    private var captionTargetOpacity: CGFloat = 0
     private var reducedMotion = false
     private var phase: DesktopCursorPhase = .idle
     private var scale: CGFloat = 1
@@ -162,6 +230,20 @@ private final class AIPointerView: NSView {
     private var releaseUntil: TimeInterval = 0
     override var isFlipped: Bool { true }
 
+    func configure(preferences: AICursorPreferences) {
+        guard self.preferences != preferences else { return }
+        self.preferences = preferences
+        needsDisplay = true
+    }
+    func apply(layout: AICursorPresentationLayout, caption: String) {
+        let changed = tip != layout.tip || captionFrame != layout.captionFrame || self.caption != caption
+        tip = layout.tip
+        captionFrame = layout.captionFrame
+        self.caption = caption
+        if caption.isEmpty { captionOpacity = 0; captionTargetOpacity = 0 }
+        frame.size = layout.frame.size
+        if changed { needsDisplay = true }
+    }
     func present(reducedMotion: Bool) {
         self.reducedMotion = reducedMotion
         visibility = reducedMotion ? 1 : 0
@@ -169,6 +251,12 @@ private final class AIPointerView: NSView {
         lean = 0
         needsDisplay = true
     }
+    func revealCaption() {
+        captionTargetOpacity = 1
+        if reducedMotion { captionOpacity = 1 }
+        needsDisplay = true
+    }
+    func fadeCaption() { captionTargetOpacity = 0 }
     func setPhase(_ next: DesktopCursorPhase) {
         if phase == .pressed && next == .idle && !reducedMotion {
             releaseUntil = ProcessInfo.processInfo.systemUptime + 0.065
@@ -181,8 +269,8 @@ private final class AIPointerView: NSView {
         targetLean = reducedMotion ? 0 : DesktopMotion.cursorLean(delta: delta)
         lastMovement = ProcessInfo.processInfo.systemUptime
     }
-    func advance(now: TimeInterval) {
-        guard !reducedMotion else { return }
+    @discardableResult func advance(now: TimeInterval) -> Bool {
+        guard !reducedMotion else { return false }
         let targetScale: CGFloat
         switch phase {
         case .pressed: targetScale = 0.86
@@ -190,119 +278,116 @@ private final class AIPointerView: NSView {
         case .idle, .moving: targetScale = now < releaseUntil ? 1.035 : 1
         }
         let desiredLean: CGFloat = now - lastMovement < 0.08 ? targetLean : 0
-        let priorScale = scale, priorLean = lean, priorVisibility = visibility
         scale += (targetScale - scale) * 0.45
         lean += (desiredLean - lean) * 0.30
         visibility += (1 - visibility) * 0.34
-        if abs(scale - priorScale) > 0.0005 || abs(lean - priorLean) > 0.0005 || abs(visibility - priorVisibility) > 0.0005 {
-            needsDisplay = true
-        }
+        captionOpacity += (captionTargetOpacity - captionOpacity) * 0.32
+        let settling = abs(scale - targetScale) > 0.0005 || abs(lean - desiredLean) > 0.0005
+            || visibility < 0.9995 || abs(captionTargetOpacity - captionOpacity) > 0.005
+        if !settling { scale = targetScale; lean = desiredLean; visibility = 1; captionOpacity = captionTargetOpacity }
+        needsDisplay = true
+        return settling || now < releaseUntil || (now - lastMovement < 0.08 && abs(targetLean) > 0.0005)
     }
-    func prepareDeparture() { drawsPointer = false; needsDisplay = true }
-
-    func showPreview(phase: DesktopCursorPhase) {
+    func showPreview(phase: DesktopCursorPhase, language: AppLanguage = .english) {
         self.phase = phase
-        reducedMotion = false
+        reducedMotion = true
         visibility = 1
         scale = phase == .pressed ? 0.86 : phase == .dragging ? 0.94 : 1
-        lean = phase == .moving ? 0.10 : 0
+        lean = phase == .moving ? 0.08 : 0
+        tip = CGPoint(x: 8, y: 5)
+        captionFrame = preferences.showsCaptions ? CGRect(x: 47, y: 14, width: max(0, bounds.width - 49), height: 22) : nil
+        caption = language.text("On it", "Сейчас")
+        captionOpacity = 1
+        captionTargetOpacity = 1
         needsDisplay = true
     }
 
     override func draw(_ dirtyRect: NSRect) {
-        if drawsPointer, let context = NSGraphicsContext.current?.cgContext {
-            context.saveGState()
-            context.concatenate(DesktopMotion.cursorTransform(anchor: Self.tip, scale: scale, lean: lean))
-            context.setAlpha(visibility)
-            // Two folded planes make a recognizable Doppiko nib, rather than
-            // recolouring the macOS arrow. Its leading point remains (0, 0).
-            let face = NSBezierPath()
-            face.move(to: .zero)
-            face.line(to: CGPoint(x: 3, y: 28))
-            face.line(to: CGPoint(x: 11, y: 19))
-            face.line(to: CGPoint(x: 28, y: 15))
-            face.close()
-            NSColor(white: phase == .pressed ? 0.82 : 0.98, alpha: 1).setFill()
-            face.fill()
-            NSColor(white: 0.06, alpha: 0.9).setStroke()
-            face.lineWidth = 0.9
-            face.lineJoinStyle = .round
-            face.stroke()
-            let fold = NSBezierPath()
-            fold.move(to: CGPoint(x: 11, y: 19))
-            fold.line(to: CGPoint(x: 15, y: 33))
-            fold.line(to: CGPoint(x: 21, y: 30))
-            fold.line(to: CGPoint(x: 17, y: 18))
-            fold.close()
-            NSColor(white: phase == .dragging ? 0.98 : 0.72, alpha: 1).setFill()
-            fold.fill()
-            fold.lineWidth = 0.8
-            fold.stroke()
-            if phase == .dragging {
-                let grip = NSBezierPath()
-                grip.move(to: CGPoint(x: 26, y: 27)); grip.line(to: CGPoint(x: 31, y: 27))
-                grip.move(to: CGPoint(x: 26, y: 30)); grip.line(to: CGPoint(x: 31, y: 30))
-                NSColor(white: 0.97, alpha: 0.95).setStroke()
-                grip.lineWidth = 1.2
-                grip.lineCapStyle = .round
-                grip.stroke()
-            }
-            context.restoreGState()
+        guard let context = NSGraphicsContext.current?.cgContext else { return }
+        context.saveGState()
+        context.concatenate(DesktopMotion.cursorTransform(anchor: tip,
+            scale: scale * preferences.size.scale, lean: lean))
+        context.setAlpha(visibility)
+        if preferences.style == .dot {
+            context.setFillColor(NSColor(white: phase == .pressed ? 0.77 : 0.98, alpha: 1).cgColor)
+            context.setStrokeColor(NSColor(white: 0.05, alpha: 0.85).cgColor)
+            context.setLineWidth(1)
+            context.addEllipse(in: CGRect(x: -4.5, y: -4.5, width: 9, height: 9))
+            context.drawPath(using: .fillStroke)
+        } else {
+            let extent: CGFloat = 36
+            // The shared brand paths have a rounded leading point. Translate
+            // that point to the exact virtual target before applying pose.
+            context.translateBy(x: -extent * 0.16, y: -extent * 0.072)
+            let rect = CGRect(x: 0, y: 0, width: extent, height: extent)
+            context.addPath(OriginalCursorShape().path(in: rect).cgPath)
+            context.setLineJoin(.round)
+            context.setLineWidth(preferences.style == .soft ? 2.3 : 0.85)
+            context.setFillColor(NSColor(white: phase == .pressed ? 0.82 : 0.98, alpha: 1).cgColor)
+            context.setStrokeColor(NSColor(white: preferences.style == .soft ? 0.91 : 0.07,
+                                           alpha: preferences.style == .soft ? 1 : 0.92).cgColor)
+            context.drawPath(using: .fillStroke)
+            context.addPath(OriginalCursorFoldShape().path(in: rect).cgPath)
+            context.setFillColor(NSColor(white: preferences.style == .soft ? 0.86 : 0.76, alpha: 1).cgColor)
+            context.fillPath()
         }
-        // The wordmark has no enclosing badge, glow, ring or pulse.
-        let shadow = NSShadow()
-        shadow.shadowColor = NSColor.black.withAlphaComponent(0.7)
-        shadow.shadowBlurRadius = 1
-        shadow.shadowOffset = .zero
-        ("doppiko" as NSString).draw(at: CGPoint(x: 43, y: 28), withAttributes: [
-            .font: NSFont.systemFont(ofSize: 10.5, weight: .medium),
-            .foregroundColor: NSColor(white: 0.97, alpha: visibility * 0.9), .shadow: shadow
-        ])
+        context.restoreGState()
+        if !caption.isEmpty, let captionFrame {
+            let capsule = NSBezierPath(roundedRect: captionFrame, xRadius: 11, yRadius: 11)
+            NSColor(white: 0.07, alpha: visibility * captionOpacity * 0.88).setFill()
+            capsule.fill()
+            let paragraph = NSMutableParagraphStyle()
+            paragraph.lineBreakMode = .byTruncatingTail
+            paragraph.alignment = .center
+            (caption as NSString).draw(in: captionFrame.insetBy(dx: 8, dy: 4), withAttributes: [
+                .font: Self.captionFont, .foregroundColor: NSColor(white: 0.97, alpha: visibility * captionOpacity),
+                .paragraphStyle: paragraph
+            ])
+        }
     }
 }
 
-/// Render only Doppiko-owned vector views for a diagnostic contact sheet.
-/// This never reads the desktop, posts input or changes cursor visibility.
+/// Static, local settings preview: no event posting, cursor polling or timer.
+struct AICursorPreview: NSViewRepresentable {
+    var preferences: AICursorPreferences
+    var language: AppLanguage = .english
+    func makeNSView(context: Context) -> NSView {
+        AIPointerView(frame: CGRect(x: 0, y: 0, width: 156, height: 48))
+    }
+    func updateNSView(_ nsView: NSView, context: Context) {
+        guard let view = nsView as? AIPointerView else { return }
+        view.configure(preferences: preferences)
+        view.showPreview(phase: .idle, language: language)
+    }
+}
+
+/// Render only owned views. This never posts input or changes system cursors.
 @MainActor
 func writeAIPointerPreview(to url: URL) throws {
-    let sheet = AIPointerPreviewSheet(frame: CGRect(x: 0, y: 0, width: 688, height: 238))
-    let window = NSWindow(contentRect: sheet.bounds, styleMask: [.borderless], backing: .buffered, defer: false)
+    let frame = CGRect(x: 0, y: 0, width: 688, height: 238)
+    let sheet = NSView(frame: frame)
+    sheet.wantsLayer = true
+    sheet.layer?.backgroundColor = NSColor(white: 0.08, alpha: 1).cgColor
+    let window = NSWindow(contentRect: frame, styleMask: [.borderless], backing: .buffered, defer: false)
     window.isReleasedWhenClosed = false
     window.contentView = sheet
     defer { window.orderOut(nil); window.close() }
-    let phases: [DesktopCursorPhase] = [.idle, .moving, .pressed, .dragging]
-    for row in 0..<2 {
-        for (column, phase) in phases.enumerated() {
-            let view = AIPointerView(frame: CGRect(x: CGFloat(column * 172 + 23), y: CGFloat(row * 119 + 43), width: 112, height: 58))
-            view.showPreview(phase: phase)
+    for (index, style) in AICursorStyle.allCases.enumerated() {
+        for (row, size) in [AICursorSize.small, .large].enumerated() {
+            let view = AIPointerView(frame: CGRect(x: CGFloat(28 + index * 220), y: CGFloat(28 + row * 108), width: 190, height: 70))
+            view.configure(preferences: .init(style: style, size: size))
+            view.showPreview(phase: .idle)
             sheet.addSubview(view)
         }
     }
-    sheet.layoutSubtreeIfNeeded()
-    guard let rep = sheet.bitmapImageRepForCachingDisplay(in: sheet.bounds) else { throw CocoaError(.fileWriteUnknown) }
-    sheet.cacheDisplay(in: sheet.bounds, to: rep)
-    guard let data = rep.representation(using: .png, properties: [:]) else { throw CocoaError(.fileWriteUnknown) }
-    try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-    try data.write(to: url, options: .atomic)
-    try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
-}
-
-@MainActor
-private final class AIPointerPreviewSheet: NSView {
-    override var isFlipped: Bool { true }
-    override func draw(_ dirtyRect: NSRect) {
-        let names = ["Rest", "Move", "Press", "Drag"]
-        for row in 0..<2 {
-            (row == 0 ? NSColor(white: 0.08, alpha: 1) : NSColor(white: 0.94, alpha: 1)).setFill()
-            NSBezierPath(rect: CGRect(x: 0, y: CGFloat(row * 119), width: 688, height: 119)).fill()
-            for (column, name) in names.enumerated() {
-                (name as NSString).draw(at: CGPoint(x: CGFloat(column * 172 + 24), y: CGFloat(row * 119 + 17)), withAttributes: [
-                    .font: NSFont.systemFont(ofSize: 11, weight: .medium),
-                    .foregroundColor: row == 0 ? NSColor(white: 0.72, alpha: 1) : NSColor(white: 0.25, alpha: 1)
-                ])
-            }
-        }
+    guard let bitmap = sheet.bitmapImageRepForCachingDisplay(in: frame) else {
+        throw NSError(domain: "Doppiko.CursorPreview", code: 1)
     }
+    sheet.cacheDisplay(in: frame, to: bitmap)
+    guard let data = bitmap.representation(using: .png, properties: [:]) else {
+        throw NSError(domain: "Doppiko.CursorPreview", code: 2)
+    }
+    try data.write(to: url, options: .atomic)
 }
 
 /// Short, compositor-faded strokes. Geometry is deliberately independent of
@@ -362,8 +447,9 @@ final class DesktopGestureFeedback {
     /// Balanced capture suspension includes a tail which is already fading.
     func suspend() {
         suspensionDepth += 1
+        let wasVisible = panel?.isVisible == true
         panel?.orderOut(nil)
-        CATransaction.flush()
+        if wasVisible { CATransaction.flush() }
     }
     func resume() {
         suspensionDepth = max(0, suspensionDepth - 1)
@@ -376,11 +462,12 @@ final class DesktopGestureFeedback {
 
     /// Esc, cancellation, a new hold and application exit clear immediately.
     func end() {
+        let hadPresentation = panel != nil || renderer != nil
         active = false
         cleanupTimer?.invalidate(); cleanupTimer = nil
         panel?.orderOut(nil)
         renderer?.clear()
-        CATransaction.flush()
+        if hadPresentation { CATransaction.flush() }
         panel = nil; renderer = nil
         trail.clear()
         suspensionDepth = 0

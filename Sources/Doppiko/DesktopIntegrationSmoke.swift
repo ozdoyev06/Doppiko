@@ -90,6 +90,9 @@ enum DesktopIntegrationSmoke {
         }
         let originalPointer = CGEvent(source: nil)?.location ?? .zero
         let desktop = DesktopController()
+        // This legacy diagnostic deliberately generates physical pointer input.
+        // Production keeps its independent cursor unless the user chooses otherwise.
+        desktop.configureCursor(preferences: .init(controlMode: .system), language: .english)
         var stage = "initial_capture"
         defer {
             desktop.stop()

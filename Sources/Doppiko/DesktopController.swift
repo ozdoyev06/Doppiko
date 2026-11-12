@@ -4,130 +4,7 @@ import AVFoundation
 import Combine
 import UniformTypeIdentifiers
 import ImageIO
-
-struct PointerSample: Codable, Equatable {
-    let x: Double
-    let y: Double
-    let elapsed: Double
-}
-
-struct DesktopSnapshot {
-    let jpegData: Data
-    let width: Int
-    let height: Int
-    /// Quartz global coordinates: top-left origin, logical display points.
-    let displayBounds: CGRect
-    let displayID: CGDirectDisplayID
-    /// Cursor and trail use image pixels, not Retina backing pixels.
-    let cursor: CGPoint
-    let trail: [PointerSample]
-    let capturedAt: Date
-    // Defaults preserve the existing memberwise initializer used by geometry tests.
-    var focusJPEGData: Data? = nil
-    /// Exact focus crop rectangle in the FULL screenshot's pixel coordinates.
-    var focusRegion: CGRect? = nil
-    /// Selected from the original dense path, before screenshot decimation.
-    var gestureLoopBounds: CGRect? = nil
-    var gestureDetailSamples: [PointerSample]? = nil
-    var dataURL: String { "data:image/jpeg;base64," + jpegData.base64EncodedString() }
-    var focusDataURL: String? { focusJPEGData.map { "data:image/jpeg;base64," + $0.base64EncodedString() } }
-    var pointingDescription: String { gestureDescription }
-    var gestureDescription: String {
-        let selection = PointerGestureSelection(samples: gestureDetailSamples ?? trail)
-        let recent = selection.selectedSamples
-        let loopBounds = gestureLoopBounds ?? selection.loopBounds
-        let samples: [PointerSample]
-        if recent.count > 24 {
-            samples = (0..<24).map { recent[Int((Double($0) * Double(recent.count - 1) / 23).rounded())] }
-        } else { samples = recent }
-        func rectText(_ rect: CGRect) -> String {
-            "x=\(Int(rect.minX.rounded())), y=\(Int(rect.minY.rounded())), width=\(Int(rect.width.rounded())), height=\(Int(rect.height.rounded()))"
-        }
-        let points = samples.map { "(\(Int($0.x.rounded())),\(Int($0.y.rounded())))@\(String(format: "%.2f", $0.elapsed))s" }.joined(separator: "; ")
-        var description = "FULL screenshot \(width)x\(height) pixels. All desktop actions must use this full-image coordinate system. Release cursor=(\(Int(cursor.x.rounded())),\(Int(cursor.y.rounded()))). The images contain clean screen pixels; the gesture is supplied only as coordinates, not painted over the target. "
-        if let bounds = PointerGestureGeometry.boundingBox(recent.map { CGPoint(x: $0.x, y: $0.y) }) { description += "Selected gesture bounds: \(rectText(bounds)). " }
-        if let loop = loopBounds {
-            description += "The most recent completed CLOSED LOOP covers: \(rectText(loop)). This loop remains the indicated region even if I paused speaking or moved the cursor after circling. The approach/travel stroke before that loop is not its boundary. "
-        } else { description += "No closed loop detected; use the release cursor as the pointing location. " }
-        description += "Timed selected gesture samples (seconds since hold began): [\(points)]. "
-        if let region = focusRegion {
-            description += "The SECOND image is an unmarked high-resolution zoom of original screen pixels covering FULL-image rectangle [\(rectText(region))]. It has no gesture paint hiding the target. Locate small controls in this zoom, then convert back to FULL-image coordinates: fullX=\(String(format: "%.2f", region.minX))+normalizedZoomX*\(String(format: "%.2f", region.width)); fullY=\(String(format: "%.2f", region.minY))+normalizedZoomY*\(String(format: "%.2f", region.height)). Never send raw zoom-image pixel coordinates to desktop actions."
-        }
-        return description
-    }
-    func globalPoint(x: Double, y: Double) throws -> CGPoint {
-        guard x.isFinite, y.isFinite, width > 0, height > 0,
-              x >= 0, y >= 0, x < Double(width), y < Double(height) else { throw DesktopError.invalidCoordinates }
-        return CGPoint(x: displayBounds.minX + x / Double(width) * displayBounds.width,
-                       y: displayBounds.minY + y / Double(height) * displayBounds.height)
-    }
-}
-
-/// Select the last completed loop from the whole bounded hold, including a loop
-/// followed by a stationary pause or a later trip away from the target.
-struct PointerGestureSelection {
-    let samples: [PointerSample]
-    let loopRange: ClosedRange<Int>?
-    let motionEndTime: Double
-    init(samples source: [PointerSample]) {
-        var moving: [PointerSample] = []
-        // At most 25 timer samples/second for the 30-second recording cap,
-        // plus the explicit samples taken at press/release.
-        for sample in source.suffix(768) where sample.x.isFinite && sample.y.isFinite && sample.elapsed.isFinite {
-            if let previous = moving.last, hypot(sample.x - previous.x, sample.y - previous.y) < 0.5 { continue }
-            moving.append(sample)
-        }
-        samples = moving
-        motionEndTime = moving.last?.elapsed ?? 0
-        loopRange = PointerGestureGeometry(points: moving.map { CGPoint(x: $0.x, y: $0.y) }).closedLoopRange
-    }
-    var loopBounds: CGRect? {
-        guard let loopRange else { return nil }
-        return PointerGestureGeometry.boundingBox(samples[loopRange].map { CGPoint(x: $0.x, y: $0.y) })
-    }
-    var selectedSamples: [PointerSample] {
-        if let loopRange { return Array(samples[loopRange]) }
-        return samples.filter { $0.elapsed >= motionEndTime - 3 }
-    }
-    var contextSamples: [PointerSample] {
-        if let loopRange { return samples.enumerated().filter { !loopRange.contains($0.offset) }.map(\.element) }
-        return samples.filter { $0.elapsed < motionEndTime - 3 }
-    }
-}
-
-/// Pure geometry only: no assumptions about which app or icon is underneath.
-/// Search end points newest first; accumulate backwards to keep this O(n²).
-private struct PointerGestureGeometry {
-    let points: [CGPoint]
-    var closedLoopRange: ClosedRange<Int>? {
-        guard points.count >= 6 else { return nil }
-        for endIndex in stride(from: points.count - 1, through: 5, by: -1) {
-            let end = points[endIndex]
-            var minX = end.x, maxX = end.x, minY = end.y, maxY = end.y
-            var length = CGFloat.zero
-            for start in stride(from: endIndex - 1, through: 0, by: -1) {
-                let first = points[start], next = points[start + 1]
-                minX = min(minX, first.x); maxX = max(maxX, first.x)
-                minY = min(minY, first.y); maxY = max(maxY, first.y)
-                length += hypot(first.x - next.x, first.y - next.y)
-                guard endIndex - start >= 5, maxX - minX >= 5, maxY - minY >= 5 else { continue }
-                let diagonal = hypot(maxX - minX, maxY - minY)
-                let closure = hypot(first.x - end.x, first.y - end.y)
-                if closure <= max(5, diagonal * 0.30), length >= max(20, diagonal * 2.1) { return start...endIndex }
-            }
-        }
-        return nil
-    }
-    static func boundingBox(_ points: [CGPoint]) -> CGRect? {
-        guard let first = points.first else { return nil }
-        var minX = first.x, maxX = first.x, minY = first.y, maxY = first.y
-        for point in points.dropFirst() {
-            minX = min(minX, point.x); maxX = max(maxX, point.x)
-            minY = min(minY, point.y); maxY = max(maxY, point.y)
-        }
-        return CGRect(x: minX, y: minY, width: maxX - minX, height: maxY - minY)
-    }
-}
+import QuartzCore
 
 enum DesktopError: LocalizedError {
     case screenPermission, accessibilityPermission, captureFailed, sessionLocked, displayAsleep, invalidCoordinates, invalidAction(String), stopped, appNotFound
@@ -187,9 +64,13 @@ final class DesktopController: ObservableObject {
     @Published private(set) var lastAction = ""
     var failSafeEnabled = true
     var reducedMotion = false
+    private(set) var cursorPreferences = AICursorPreferences()
+    private var cursorLanguage: AppLanguage = .english
+    private var speechCaptionVisible = false
     private var stopped = false
     private var pointingStart: TimeInterval = 0
     private var globalTrail: [(point: CGPoint, time: TimeInterval)] = []
+    private var gestureSession = PointerGestureSession()
     private var frozenPointer: CGPoint?
     private var pointerTimer: Timer?
     private var heldButton: CGMouseButton?
@@ -201,12 +82,38 @@ final class DesktopController: ObservableObject {
     var willEditText: ((DesktopTextObservation, String?) throws -> UUID?)?
     var didEditText: ((UUID, DesktopTextObservation?) -> Void)?
     private var keyboardTargetValidator: (() throws -> Void)?
+    private var keyboardBatchID: UUID?
+    private var batchKeyboardTargetPID: pid_t?
 
     init(pointerProvider: (() -> CGPoint)? = nil,
          textObservationProvider: (() -> DesktopTextObservation?)? = nil) {
         self.pointerProvider = pointerProvider ?? { CGEvent(source: nil)?.location ?? .zero }
         self.textObservationProvider = textObservationProvider ?? { DesktopTextObserver.focused() }
     }
+
+    func configureCursor(preferences: AICursorPreferences, language: AppLanguage = .english) {
+        if cursorPreferences.controlMode != preferences.controlMode { stop(restoreDesktop: false) }
+        cursorPreferences = preferences
+        cursorLanguage = language
+        aiPointer.configure(preferences: preferences, language: language)
+    }
+
+    func showSpeechCaption(_ text: String) {
+        guard !isPointing, !AICursorCaptionPolicy.text(text).isEmpty else { return }
+        if !aiPointer.isVisible {
+            aiPointer.begin(at: aiPointer.position ?? frozenPointer ?? currentPointer(), reducedMotion: reducedMotion)
+        }
+        speechCaptionVisible = true
+        aiPointer.showCaption(text: text, kind: .speech)
+    }
+
+    func clearSpeechCaption() {
+        speechCaptionVisible = false
+        aiPointer.clearCaption()
+        if pointerPresentationDepth == 0, !speechCaptionVisible { aiPointer.end(immediate: reducedMotion) }
+    }
+
+    private func t(_ en: String, _ ru: String) -> String { cursorLanguage.text(en, ru) }
 
     func focusedText() -> DesktopTextObservation? { textObservationProvider() }
 
@@ -220,17 +127,17 @@ final class DesktopController: ObservableObject {
             }
         }
         defer { keyboardTargetValidator = previous }
-        try keyboardTargetValidator?()
+        try validateKeyboardTarget()
         guard let current = focusedText(), current.value.utf8.elementsEqual(target.value.utf8) else {
             throw DesktopError.invalidAction("Поле изменилось перед восстановлением. Сначала проверьте новое содержимое.")
         }
         _ = try await perform(["action":"key", "keys":["CMD","A"]], snapshot:snapshot)
-        try keyboardTargetValidator?()
+        try validateKeyboardTarget()
         guard focusedText()?.value.utf8.elementsEqual(target.value.utf8) == true else {
             throw DesktopError.invalidAction("Содержимое изменилось после выделения. Восстановление остановлено.")
         }
         _ = try await perform(["action":"key", "keys":["BACKSPACE"]], snapshot:snapshot)
-        try keyboardTargetValidator?()
+        try validateKeyboardTarget()
         guard focusedText()?.value.isEmpty == true else {
             throw DesktopError.invalidAction("Поле не очистилось. Восстановление остановлено до ввода текста.")
         }
@@ -272,6 +179,8 @@ final class DesktopController: ObservableObject {
         clearDrawings()
         stopped = false
         completedCursorTraceCount = 0
+        keyboardBatchID = nil
+        batchKeyboardTargetPID = nil
         DesktopInputOrigin.beginTask()
     }
 
@@ -291,6 +200,7 @@ final class DesktopController: ObservableObject {
         pointerTimer?.invalidate()
         pointingStart = ProcessInfo.processInfo.systemUptime
         globalTrail = []
+        gestureSession.reset()
         pointerTrail = []
         frozenPointer = nil
         isPointing = true
@@ -313,11 +223,14 @@ final class DesktopController: ObservableObject {
 
     func stop(restoreDesktop: Bool = true) {
         stopped = true
+        keyboardBatchID = nil
+        batchKeyboardTargetPID = nil
         pointerTimer?.invalidate()
         pointerTimer = nil
         isPointing = false
         gestureFeedback.end()
         pointerPresentationDepth = 0
+        speechCaptionVisible = false
         aiPointer.end()
         if let button = heldButton {
             postMouse(type: button == .right ? .rightMouseUp : button == .center ? .otherMouseUp : .leftMouseUp,
@@ -375,19 +288,47 @@ final class DesktopController: ObservableObject {
         pointerTrail = trail
         var snapshot = DesktopSnapshot(jpegData: bytes as Data, width: width, height: height, displayBounds: displayBounds,
                                        displayID: displayID, cursor: cursor, trail: trail, capturedAt: Date())
-        snapshot.gestureLoopBounds = selection.loopBounds
-        snapshot.gestureDetailSamples = detailSamples
-        let targetRegion = selection.loopBounds.map { box in
-            CGRect(x: displayBounds.minX + box.minX / Double(width) * displayBounds.width,
-                   y: displayBounds.minY + box.minY / Double(height) * displayBounds.height,
-                   width: box.width / Double(width) * displayBounds.width,
-                   height: box.height / Double(height) * displayBounds.height)
+        let globalRegions = includePointing ? gestureSession.regions.filter { $0.bounds.intersects(displayBounds) } : []
+        let mappedRegions = globalRegions.map { region -> PointerGestureRegion in
+            let visible = region.bounds.intersection(displayBounds)
+            let origin = imagePoint(visible.origin)
+            let end = imagePoint(CGPoint(x: visible.maxX, y: visible.maxY))
+            return .init(bounds: CGRect(x: origin.x, y: origin.y, width: end.x - origin.x, height: end.y - origin.y),
+                samples: region.samples.filter { displayBounds.contains(CGPoint(x: $0.x, y: $0.y)) }.map { sample in
+                    let point = imagePoint(CGPoint(x: sample.x, y: sample.y))
+                    return PointerSample(x: point.x, y: point.y, elapsed: sample.elapsed)
+                }, startedAt: region.startedAt, endedAt: region.endedAt)
         }
-        if hasPointing,
-           let focus = makeFocusImage(original: original, displayBounds: displayBounds, fullWidth: width, fullHeight: height,
-                                      targetRegion: targetRegion, cursor: cursorGlobal) {
-            snapshot.focusJPEGData = focus.data
-            snapshot.focusRegion = focus.region
+        snapshot.gestureRegions = mappedRegions.isEmpty ? selection.regions : mappedRegions
+        snapshot.gestureLoopBounds = snapshot.gestureRegions.last?.bounds ?? selection.loopBounds
+        snapshot.gestureDetailSamples = snapshot.gestureRegions.last?.samples ?? detailSamples
+        if hasPointing {
+            if globalRegions.count > 1 {
+                // Two high-resolution crops bound upload cost; the full image
+                // and prompt retain every indicated object's bounds.
+                for (index, region) in globalRegions.prefix(2).enumerated() {
+                    if let focus = makeFocusImage(original: original, displayBounds: displayBounds,
+                        fullWidth: width, fullHeight: height, targetRegion: region.bounds, cursor: cursorGlobal) {
+                        snapshot.focusImages.append(.init(data: focus.data, region: focus.region, objectIndices: [index + 1]))
+                    }
+                }
+            } else {
+                let targetRegion = globalRegions.first?.bounds ?? snapshot.gestureLoopBounds.map { box in
+                    CGRect(x: displayBounds.minX + box.minX / Double(width) * displayBounds.width,
+                           y: displayBounds.minY + box.minY / Double(height) * displayBounds.height,
+                           width: box.width / Double(width) * displayBounds.width,
+                           height: box.height / Double(height) * displayBounds.height)
+                }
+                if let focus = makeFocusImage(original: original, displayBounds: displayBounds,
+                    fullWidth: width, fullHeight: height, targetRegion: targetRegion, cursor: cursorGlobal) {
+                    snapshot.focusImages = [.init(data: focus.data, region: focus.region,
+                        objectIndices: snapshot.gestureRegions.isEmpty ? [] : [1])]
+                }
+            }
+            if let first = snapshot.focusImages.first {
+                snapshot.focusJPEGData = first.data
+                snapshot.focusRegion = first.region
+            }
         }
         return snapshot
     }
@@ -413,19 +354,40 @@ final class DesktopController: ObservableObject {
         defer { if presentsPointer { endPointerPresentation() } }
         if kind == "batch" {
             let actions = try Self.batchActions(action)
+            let batchID = UUID()
+            keyboardBatchID = batchID
+            batchKeyboardTargetPID = nil
+            defer {
+                if keyboardBatchID == batchID {
+                    keyboardBatchID = nil
+                    batchKeyboardTargetPID = nil
+                }
+            }
+            var results: [String] = []
             for (index, subaction) in actions.enumerated() {
                 try checkStopped()
-                do { _ = try await perform(subaction, snapshot: snapshot) }
+                do { results.append(try await perform(subaction, snapshot: snapshot)) }
                 catch let error as DesktopError {
                     switch error {
                     case .invalidCoordinates, .invalidAction, .appNotFound:
-                        throw DesktopError.invalidAction("Batch stopped at step \(index + 1); the first \(index) actions already executed. Do not repeat those completed actions. " + error.localizedDescription)
+                        throw DesktopError.invalidAction("Batch stopped at step \(index + 1); the first \(index) actions already executed. The current step may also have partially changed the UI. Inspect a fresh screen before continuing and do not repeat completed actions. " + error.localizedDescription)
                     default: throw error
                     }
                 }
             }
-            return "Completed \(actions.count) sequential desktop actions. Inspect a fresh screenshot before continuing."
+            return "Completed \(actions.count) sequential desktop actions. " + results.enumerated().map { "Step \($0.offset + 1): \($0.element)" }.joined(separator: " ")
         }
+        let caption: String
+        switch kind {
+        case "click", "double_click", "doubleclick": caption = t("Clicking", "Нажимаю")
+        case "move": caption = t("Over here", "Вот здесь")
+        case "scroll": caption = t("Scrolling", "Листаю")
+        case "key", "keypress", "type", "typing", "type_text": caption = t("Typing", "Печатаю")
+        case "draw": caption = t("Let me show you", "Сейчас покажу")
+        case "drag": caption = t("Moving", "Перемещаю")
+        default: caption = ""
+        }
+        if !caption.isEmpty { aiPointer.showCaption(text: caption, kind: .action) }
         if kind == "clear" { clearDrawings(); return "Screen drawings cleared." }
         if kind == "draw" {
             try await draw(action, snapshot: snapshot)
@@ -433,6 +395,7 @@ final class DesktopController: ObservableObject {
             return "A temporary screen annotation is visible."
         }
         if kind == "open_app" {
+            batchKeyboardTargetPID = nil
             guard let name = action["name"] as? String, !name.isEmpty, name.count <= 160,
                   !name.contains("/"), !name.contains("\\"), !name.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) }) else { throw DesktopError.invalidAction("некорректное имя приложения") }
             let aliases = ["калькулятор":"com.apple.calculator", "calculator":"com.apple.calculator", "сафари":"com.apple.Safari", "safari":"com.apple.Safari", "заметки":"com.apple.Notes", "notes":"com.apple.Notes", "textedit":"com.apple.TextEdit", "finder":"com.apple.finder"]
@@ -460,29 +423,47 @@ final class DesktopController: ObservableObject {
             // The owner checks the task ID before accepting this observation.
             if let textCheckpoint { didEditText?(textCheckpoint, focusedText()) }
         }
+        var actionResult: String?
         switch kind {
         case "click", "double_click", "doubleclick":
             let point = try actionPoint(action, snapshot: snapshot)
             let button = try mouseButton(action["button"] as? String ?? "left")
             let count = kind == "click" ? 1 : 2
             try await movePointer(to: point)
-            for index in 1...count {
-                try checkStopped()
-                let down: CGEventType = button == .right ? .rightMouseDown : button == .center ? .otherMouseDown : .leftMouseDown
-                let up: CGEventType = button == .right ? .rightMouseUp : button == .center ? .otherMouseUp : .leftMouseUp
-                heldButton = button
+            if cursorPreferences.controlMode == .independent {
                 aiPointer.setPhase(.pressed)
-                postMouse(type: down, point: point, button: button, count: index)
-                try await pause(0.04)
-                postMouse(type: up, point: point, button: button, count: index)
-                heldButton = nil
-                aiPointer.setPhase(.idle)
-                if index < count { try await pause(0.07) }
+                defer { aiPointer.setPhase(.idle) }
+                do {
+                    let originalFrontmostPID = NSWorkspace.shared.frontmostApplication?.processIdentifier
+                    let result = try await withHiddenFeedback { try await IndependentDesktopInput.click(at: point, button: button, count: count) }
+                    try checkStopped()
+                    try await confirmIndependentActivation(result, originalFrontmostPID: originalFrontmostPID)
+                    if keyboardBatchID != nil { batchKeyboardTargetPID = result.processID }
+                    actionResult = result.toolResult
+                } catch let error as IndependentInputError { throw DesktopError.invalidAction(error.localizedDescription) }
+                try await pause(0.05)
+            } else {
+                for index in 1...count {
+                    try checkStopped()
+                    let down: CGEventType = button == .right ? .rightMouseDown : button == .center ? .otherMouseDown : .leftMouseDown
+                    let up: CGEventType = button == .right ? .rightMouseUp : button == .center ? .otherMouseUp : .leftMouseUp
+                    heldButton = button
+                    aiPointer.setPhase(.pressed)
+                    postMouse(type: down, point: point, button: button, count: index)
+                    try await pause(0.04)
+                    postMouse(type: up, point: point, button: button, count: index)
+                    heldButton = nil
+                    aiPointer.setPhase(.idle)
+                    if index < count { try await pause(0.07) }
+                }
             }
-            lastAction = "Нажатие"
+            lastAction = t("Clicked", "Нажатие")
         case "move":
             try await movePointer(to: actionPoint(action, snapshot: snapshot))
-            lastAction = "Перемещение курсора"
+            lastAction = t("Pointer moved", "Перемещение курсора")
+            if cursorPreferences.controlMode == .independent {
+                actionResult = "Moved only Doppiko's independent visual pointer. This does not hover, focus or trigger controls in the underlying app; the user's mouse was not moved."
+            }
         case "scroll":
             if action["x"] != nil || action["y"] != nil {
                 try await movePointer(to: actionPoint(action, snapshot: snapshot))
@@ -490,10 +471,18 @@ final class DesktopController: ObservableObject {
             let dx = try integer(action["delta_x"] ?? action["scroll_x"] ?? 0, limit: 1200)
             let dy = try integer(action["delta_y"] ?? action["scroll_y"] ?? 0, limit: 1200)
             guard dx != 0 || dy != 0 else { throw DesktopError.invalidAction("пустая прокрутка") }
-            CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 2, wheel1: Int32(-dy), wheel2: Int32(-dx), wheel3: 0)?.post(tap: .cghidEventTap)
-            lastAction = "Прокрутка"
+            if cursorPreferences.controlMode == .independent {
+                do {
+                    actionResult = try await withHiddenFeedback {
+                        try await IndependentDesktopInput.scroll(at: aiPointer.position ?? currentPointer(), deltaX: dx, deltaY: dy)
+                    }
+                } catch let error as IndependentInputError { throw DesktopError.invalidAction(error.localizedDescription) }
+            } else {
+                CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 2, wheel1: Int32(-dy), wheel2: Int32(-dx), wheel3: 0)?.post(tap: .cghidEventTap)
+            }
+            lastAction = t("Scrolled", "Прокрутка")
         case "key", "keypress":
-            try keyboardTargetValidator?()
+            try validateKeyboardTarget()
             let keys = (action["keys"] as? [String]) ?? (action["key"] as? String).map { [$0] } ?? []
             try pressKeys(keys)
             lastAction = "Клавиши: \(keys.joined(separator: "+"))"
@@ -505,7 +494,7 @@ final class DesktopController: ObservableObject {
                 let codes = try Self.calculatorKeyCodes(for: text)
                 for code in codes {
                     try checkStopped()
-                    try keyboardTargetValidator?()
+                    try validateKeyboardTarget()
                     let down = CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: true)
                     let up = CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: false)
                     down?.flags = .maskNumericPad
@@ -522,7 +511,7 @@ final class DesktopController: ObservableObject {
                 let chunks = text.utf16.count <= 32 ? text.unicodeScalars.map { String($0) } : textChunks(text, count: 20)
                 for chunk in chunks {
                     try checkStopped()
-                    try keyboardTargetValidator?()
+                    try validateKeyboardTarget()
                     let units = Array(chunk.utf16)
                     let down = CGEvent(keyboardEventSource: nil, virtualKey: 0, keyDown: true)
                     let up = CGEvent(keyboardEventSource: nil, virtualKey: 0, keyDown: false)
@@ -541,6 +530,9 @@ final class DesktopController: ObservableObject {
             }
             lastAction = "Ввод текста"
         case "drag":
+            guard cursorPreferences.controlMode == .system else {
+                throw DesktopError.invalidAction(IndependentInputError.unsupported("Dragging requires system-pointer control; no drag was performed.").localizedDescription)
+            }
             let points: [CGPoint]
             if let path = action["path"] as? [[String: Any]], (2...64).contains(path.count) {
                 points = try path.map { try actionPoint($0, snapshot: snapshot) }
@@ -567,7 +559,7 @@ final class DesktopController: ObservableObject {
         default: throw DesktopError.invalidAction("неизвестная команда \(kind.prefix(40))")
         }
         try await pause(0.12)
-        return "Completed desktop action: \(kind). Inspect a fresh screenshot before continuing."
+        return actionResult ?? "Completed desktop action: \(kind). Inspect a fresh screenshot before continuing."
     }
 
     func clearDrawings() {
@@ -713,6 +705,7 @@ final class DesktopController: ObservableObject {
             }
         }
         globalTrail.append((point, time))
+        gestureSession.append(PointerSample(x: point.x, y: point.y, elapsed: max(0, time - pointingStart)))
         if globalTrail.count > 768 { globalTrail.removeFirst(globalTrail.count - 768) }
     }
     private func downsample<T>(_ points: [T], maximum: Int) -> [T] {
@@ -759,19 +752,78 @@ final class DesktopController: ObservableObject {
                             height: sourceRect.height / CGFloat(original.height) * CGFloat(fullHeight))
         return (data as Data, region)
     }
+    private func validateKeyboardTarget() throws {
+        try keyboardTargetValidator?()
+        if cursorPreferences.controlMode == .independent, keyboardBatchID != nil,
+           !IndependentInputPolicy.keyboardTargetIsValid(expectedProcessID: batchKeyboardTargetPID,
+                frontmostProcessID: NSWorkspace.shared.frontmostApplication?.processIdentifier) {
+            throw DesktopError.invalidAction("The foreground application changed after the accessibility click. No further text/key input was sent. Inspect the current screen; do not repeat the completed click.")
+        }
+    }
+
+    private func confirmIndependentActivation(_ result: IndependentClickOutcome, originalFrontmostPID: pid_t?) async throws {
+        let wait = IndependentActivationWait(outcome: result, originalFrontmostProcessID: originalFrontmostPID,
+            ownProcessID: ProcessInfo.processInfo.processIdentifier, startedAt: ProcessInfo.processInfo.systemUptime)
+        let initial = wait.observe(frontmostProcessID: NSWorkspace.shared.frontmostApplication?.processIdentifier,
+                                   now: ProcessInfo.processInfo.systemUptime)
+        if initial == .ready { return }
+        if initial == .foregroundChanged {
+            throw DesktopError.invalidAction("The accessibility action completed and foreground switched to another application. Remaining input was stopped so its new screen can be inspected. Do not repeat the completed click or bring its old application back.")
+        }
+        guard let target = NSRunningApplication(processIdentifier: result.processID), !target.isTerminated else {
+            throw DesktopError.invalidAction("The accessibility action may already have completed, but its application exited. No keyboard input followed. Inspect the current screen; do not repeat the click.")
+        }
+        let requested = target.activate(options: [])
+        while true {
+            try checkStopped()
+            let status = wait.observe(frontmostProcessID: NSWorkspace.shared.frontmostApplication?.processIdentifier,
+                                      now: ProcessInfo.processInfo.systemUptime)
+            switch status {
+            case .ready: return
+            case .foregroundChanged:
+                throw DesktopError.invalidAction("The foreground application changed while the accessibility action was completing. Remaining input was stopped. Inspect the new screen; do not repeat the completed click.")
+            case .timedOut:
+                let reason = requested ? "The target application did not become active in time." : "The target application did not accept activation."
+                throw DesktopError.invalidAction(reason + " The accessibility click may already have executed. No keyboard input followed; inspect the current screen and do not repeat that click.")
+            case .waiting:
+                try await Task.sleep(nanoseconds: 20_000_000)
+            }
+        }
+    }
+
+    /// AX hit testing must see application controls, not feedback windows.
+    private func withHiddenFeedback<T>(_ operation: () async throws -> T) async rethrows -> T {
+        let pointerVisible = aiPointer.isVisible
+        let drawingVisible = overlay?.isVisible == true
+        let fadingVisible = fadingOverlay?.isVisible == true
+        aiPointer.suspend(); gestureFeedback.suspend()
+        if drawingVisible { overlay?.orderOut(nil) }
+        if fadingVisible { fadingOverlay?.orderOut(nil) }
+        CATransaction.flush()
+        defer {
+            if pointerVisible { aiPointer.resume() }
+            gestureFeedback.resume()
+            if drawingVisible { overlay?.orderFrontRegardless() }
+            if fadingVisible { fadingOverlay?.orderFrontRegardless() }
+        }
+        return try await operation()
+    }
     private func beginPointerPresentation() {
-        if pointerPresentationDepth == 0 { aiPointer.begin(at: currentPointer(), reducedMotion: reducedMotion) }
+        if pointerPresentationDepth == 0, !aiPointer.isVisible { aiPointer.begin(at: aiPointer.position ?? frozenPointer ?? currentPointer(), reducedMotion: reducedMotion) }
         pointerPresentationDepth += 1
     }
     private func endPointerPresentation() {
         guard pointerPresentationDepth > 0 else { return }
         pointerPresentationDepth -= 1
-        if pointerPresentationDepth == 0 { aiPointer.end(immediate: reducedMotion) }
+        if pointerPresentationDepth == 0, !speechCaptionVisible { aiPointer.end(immediate: reducedMotion) }
     }
-    private func movePointer(to point: CGPoint) async throws {
-        try await movePointer(along: [currentPointer(), point], type: .mouseMoved, button: .left)
+    private func movePointer(to point: CGPoint, systemInput: Bool? = nil) async throws {
+        let systemInput = systemInput ?? (cursorPreferences.controlMode == .system)
+        let start = systemInput ? currentPointer() : (aiPointer.position ?? frozenPointer ?? currentPointer())
+        try await movePointer(along: [start, point], type: .mouseMoved, button: .left, systemInput: systemInput)
     }
-    private func movePointer(along points: [CGPoint], type: CGEventType, button: CGMouseButton) async throws {
+    private func movePointer(along points: [CGPoint], type: CGEventType, button: CGMouseButton, systemInput: Bool? = nil) async throws {
+        let systemInput = systemInput ?? (cursorPreferences.controlMode == .system)
         guard let destination = points.last else { return }
         defer { if type == .mouseMoved { aiPointer.setPhase(.idle) } }
         let distance = DesktopMotion.length(of: points)
@@ -781,7 +833,7 @@ final class DesktopController: ObservableObject {
             try checkStopped()
             let progress = Double(frame) / Double(frames)
             let point = frame == frames ? destination : DesktopMotion.point(on: points, progress: DesktopMotion.ease(progress))
-            postMouse(type: type, point: point, button: button)
+            if systemInput { postMouse(type: type, point: point, button: button) }
             aiPointer.drive(to: point)
             if frame < frames { try await pause(duration / Double(frames)) }
         }
@@ -895,7 +947,7 @@ final class DesktopController: ObservableObject {
                                              y: snapshot.displayBounds.minY + $0.y) }
         // Move without a button held. Drawing an annotation must never drag
         // desktop icons or select content in the application underneath it.
-        try await movePointer(to: globalTrace[0])
+        try await movePointer(to: globalTrace[0], systemInput: false)
         finishDrawingGeneration = UUID()
         finishDrawingTimer?.invalidate()
         finishDrawingTimer = nil
@@ -912,7 +964,6 @@ final class DesktopController: ObservableObject {
             try checkStopped()
             let progress = DesktopMotion.ease(Double(index) / Double(frames))
             let point = index == frames ? globalTrace[globalTrace.count-1] : DesktopMotion.point(on: globalTrace, progress: progress)
-            postMouse(type: .mouseMoved, point: point, button: .left)
             aiPointer.drive(to: point)
             stroke.set(progress)
             if index < frames { try await pause(duration / Double(frames)) }
