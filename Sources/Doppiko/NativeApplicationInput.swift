@@ -26,9 +26,11 @@ enum NativeApplicationClickMethod: String { case automatic = "auto", application
 
 enum NativeApplicationInputPolicy {
     static func clickMethod(_ value: Any?, action: String) throws -> NativeApplicationClickMethod {
-        guard let value else { return .automatic }
-        guard action == "click", let raw = value as? String,
-              let method = NativeApplicationClickMethod(rawValue: raw) else {
+        // Optional schema fields may arrive as null or on unrelated actions.
+        // A click preference must never prevent typing, moving or a batch.
+        guard action == "click", let value, !(value is NSNull) else { return .automatic }
+        guard let raw = value as? String,
+              let method = NativeApplicationClickMethod(rawValue: raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()) else {
             throw DesktopError.invalidAction("click_method must be auto or application and is valid only for a single click.")
         }
         return method

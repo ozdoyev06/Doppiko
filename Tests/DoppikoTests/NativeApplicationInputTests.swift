@@ -7,17 +7,19 @@ final class NativeApplicationInputTests: XCTestCase {
         XCTAssertEqual(try NativeApplicationInputPolicy.clickMethod(nil, action: "click"), .automatic)
         XCTAssertEqual(try NativeApplicationInputPolicy.clickMethod("auto", action: "click"), .automatic)
         XCTAssertEqual(try NativeApplicationInputPolicy.clickMethod("application", action: "click"), .application)
+        XCTAssertEqual(try NativeApplicationInputPolicy.clickMethod(NSNull(), action: "click"), .automatic)
+        XCTAssertEqual(try NativeApplicationInputPolicy.clickMethod(" Application ", action: "click"), .application)
         XCTAssertFalse(NativeApplicationInputPolicy.allowsFallback(after: .failed(-25204), button: .left, count: 1),
                        "An explicit later choice must not weaken automatic timeout handling")
     }
 
-    func testMalformedMethodsAndNonClickUsesAreRejected() {
-        let invalid: [Any] = ["system", "application ", true, 1, ["application"]]
+    func testMalformedClickMethodsAreRejectedAndIrrelevantFieldsIgnored() throws {
+        let invalid: [Any] = ["system", true, 1, ["application"]]
         for value in invalid {
             XCTAssertThrowsError(try NativeApplicationInputPolicy.clickMethod(value, action: "click"))
         }
         for action in ["type", "move", "drag", "double_click", "batch"] {
-            XCTAssertThrowsError(try NativeApplicationInputPolicy.clickMethod("application", action: action))
+            XCTAssertEqual(try NativeApplicationInputPolicy.clickMethod("application", action: action), .automatic)
             XCTAssertEqual(try NativeApplicationInputPolicy.clickMethod(nil, action: action), .automatic)
         }
     }
