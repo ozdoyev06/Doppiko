@@ -167,14 +167,27 @@ struct GameTaskContinuationPolicy {
     private static func requestedDuration(in text: String) -> TimeInterval? {
         // Units are required, so game versions and target bundle IDs never
         // become task durations. Durations do not change the 3-second key lease.
-        let pattern = #"(?<![\p{L}\p{N}])(\d+(?:[.,]\d+)?)\s*(seconds?|secs?|s|minutes?|mins?|m|hours?|hrs?|h|секунд\p{L}*|сек|с|минут\p{L}*|мин|час\p{L}*)(?!\p{L})"#
+        let namedNumbers: [String: Double] = ["one": 1, "two": 2, "three": 3, "four": 4,
+            "один": 1, "одну": 1, "одного": 1, "два": 2, "две": 2, "двух": 2,
+            "три": 3, "трех": 3, "четыре": 4, "четырех": 4]
+        let number = #"(?:\d+(?:[.,]\d+)?|"# + namedNumbers.keys.sorted().joined(separator: "|") + ")"
+        // Use the upper end of an explicitly requested range. Written hour
+        // counts and ч are common in spoken/transcribed long-session requests.
+        let pattern = #"(?<![\p{L}\p{N}])("# + number + #")(?:\s*(?:[-–—]|до|to|или|or)\s*("# + number
+            + #"))?\s*(seconds?|secs?|s|minutes?|mins?|m|hours?|hrs?|h|секунд\p{L}*|сек|с|минут\p{L}*|мин|час(?:а|ов|у|ом|е)?|ч)(?!\p{L})"#
         guard let regex = try? NSRegularExpression(pattern: pattern) else { return nil }
         for match in regex.matches(in: text, range: NSRange(text.startIndex..., in: text)) {
             guard let range = Range(match.range, in: text),
                   let numberRange = Range(match.range(at: 1), in: text),
-                  let unitRange = Range(match.range(at: 2), in: text),
-                  let value = Double(text[numberRange].replacingOccurrences(of: ",", with: ".")),
-                  value.isFinite, value > 0 else { continue }
+                  let unitRange = Range(match.range(at: 3), in: text) else { continue }
+            func value(in range: Range<String.Index>) -> Double? {
+                let number = String(text[range]).replacingOccurrences(of: ",", with: ".")
+                return Double(number) ?? namedNumbers[number]
+            }
+            guard let lower = value(in: numberRange), lower.isFinite, lower > 0 else { continue }
+            let upper = Range(match.range(at: 2), in: text).flatMap { value(in: $0) } ?? lower
+            guard upper.isFinite, upper > 0 else { continue }
+            let value = max(lower, upper)
             let before = String(text[..<range.lowerBound].suffix(48))
             let after = String(text[range.upperBound...].prefix(32))
             if before.range(of: #"(?:^|\s)(?:по|каждые|каждую|каждый|every)\s*$"#, options: .regularExpression) != nil
@@ -182,7 +195,7 @@ struct GameTaskContinuationPolicy {
                 continue
             }
             let unit = String(text[unitRange])
-            let multiplier: Double = unit.hasPrefix("h") || unit.hasPrefix("час") ? 3600
+            let multiplier: Double = unit.hasPrefix("h") || unit.hasPrefix("ч") ? 3600
                 : (unit.hasPrefix("m") || unit.hasPrefix("мин") ? 60 : 1)
             let duration = value * multiplier
             if duration.isFinite { return duration }

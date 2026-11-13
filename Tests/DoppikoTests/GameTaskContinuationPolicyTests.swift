@@ -152,6 +152,51 @@ final class GameTaskContinuationPolicyTests: XCTestCase {
         XCTAssertEqual(GameTaskContinuationPolicy.intent(for: "Play Motor Coast version 2.1"), .untilStopped)
     }
 
+    func testMultiHourRequestsSupportDigitsSpeechAndDurationRanges() {
+        for (request, duration) in [
+            ("Play this game for 4 hours", 14_400.0),
+            ("Играй в Motor Coast 4 часа", 14_400),
+            ("Поиграй в игру 4 ч.", 14_400),
+            ("Поиграй в игру три часа", 10_800),
+            ("Играй в эту игру четыре часа", 14_400),
+            ("Play this game for three to four hours", 14_400),
+            ("Играй в эту игру 3–4 часа", 14_400),
+            ("Играй в эту игру от трёх до четырёх часов", 14_400)
+        ] {
+            XCTAssertEqual(GameTaskContinuationPolicy.intent(for: request), .duration(duration), request)
+        }
+        XCTAssertEqual(GameTaskContinuationPolicy.intent(for: "Поиграй в игру из 4 частей"), .untilStopped,
+                       "A word beginning with час is not automatically an hour unit")
+    }
+
+    func testFourHourTaskCanAdvanceThroughThousandsOfShortObservedPlans() {
+        var policy = GameTaskContinuationPolicy(userRequest: "Играй в эту игру 4 часа")
+        let request = plan()
+        let nativeReport = report(seconds: 3)
+        for index in 0..<4_800 {
+            XCTAssertTrue(policy.recordCompletedPlan(request, result: nativeReport))
+            policy.recordObservation()
+            if index % 100 == 0 {
+                XCTAssertTrue(policy.recordCheckpoint(observation: "Observed driving segment \(index + 1); continue toward the original duration"))
+            }
+            XCTAssertEqual(policy.terminalDecision(), index == 4_799 ? .allowFinal : .continueTask,
+                           "A healthy long session has no implicit model-round ceiling")
+        }
+        XCTAssertEqual(policy.completedPlanCount, 4_800)
+        XCTAssertEqual(policy.controlledSeconds, 14_400)
+        XCTAssertEqual(policy.remainingControlSeconds, 0)
+        XCTAssertEqual(policy.recoveryAttemptCount, 0)
+    }
+
+    func testObservationsDuringAnInputPauseCannotConsumeRemainingHours() {
+        var policy = GameTaskContinuationPolicy(userRequest: "Play this game for four hours")
+        XCTAssertTrue(policy.recordCompletedPlan(plan(), result: report(seconds: 3)))
+        for _ in 0..<4_800 { policy.recordObservation() }
+        XCTAssertEqual(policy.controlledSeconds, 3)
+        XCTAssertEqual(policy.remainingControlSeconds, 14_397)
+        XCTAssertEqual(policy.terminalDecision(), .continueTask)
+    }
+
     func testRussianRequestsRecognizeObjectiveGrammar() {
         for text in ["Можешь пройти эту игру", "Хочу чтобы ты прошёл эту игру",
                      "Нужно доехать до финиша на машине", "Доведи машину до финиша",
