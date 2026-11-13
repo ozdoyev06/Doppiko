@@ -70,16 +70,6 @@ mkdir -p "$(dirname "$HELPER_BIN")"
     "$PROJECT_ROOT/Sources/Doppiko/ActivationChord.swift" \
     -o "$HELPER_BIN"
 
-# A small CPU-only worker is bundled; the optional 31 MB wake model downloads
-# only after voice activation selects this fallback. Runtime sources/tools are
-# checksum-pinned and cached locally by the setup script.
-python3 "$PROJECT_ROOT/scripts/setup-wake-runtime.py" --runtime-only > "$PROJECT_ROOT/.build/wake-runtime-setup.json"
-WAKE_HELPER_BIN="$PROJECT_ROOT/.build/wake-runtime/1.8.3/DoppikoWakeHelper"
-if [ ! -x "$WAKE_HELPER_BIN" ]; then
-    printf 'The local voice activation worker was not produced.\n' >&2
-    exit 1
-fi
-
 mkdir -p "$PROJECT_ROOT/dist"
 BUILD_STAGE="$(mktemp -d "$PROJECT_ROOT/dist/.Doppiko.build.XXXXXX")"
 INSTALL_STAGE=""
@@ -97,7 +87,6 @@ APP_STAGE="$BUILD_STAGE/Doppiko.app"
 mkdir -p "$APP_STAGE/Contents/MacOS" "$APP_STAGE/Contents/Resources" "$APP_STAGE/Contents/Helpers"
 cp "$BIN_PATH" "$APP_STAGE/Contents/MacOS/Doppiko"
 cp "$HELPER_BIN" "$APP_STAGE/Contents/Helpers/DoppikoHotkeyHelper"
-cp "$WAKE_HELPER_BIN" "$APP_STAGE/Contents/Helpers/DoppikoWakeHelper"
 cp "$PROJECT_ROOT/Info.plist" "$APP_STAGE/Contents/Info.plist"
 /usr/bin/plutil -lint "$APP_STAGE/Contents/Info.plist"
 
@@ -119,11 +108,8 @@ fi
 cp "$ICON_CACHE" "$APP_STAGE/Contents/Resources/AppIcon.icns"
 /usr/bin/codesign --force --sign "$SIGN_IDENTITY" --timestamp=none \
     --identifier app.doppiko.hotkey-helper "$APP_STAGE/Contents/Helpers/DoppikoHotkeyHelper"
-/usr/bin/codesign --force --sign "$SIGN_IDENTITY" --timestamp=none \
-    --identifier app.doppiko.wake-helper "$APP_STAGE/Contents/Helpers/DoppikoWakeHelper"
 /usr/bin/codesign --force --sign "$SIGN_IDENTITY" --timestamp=none "$APP_STAGE"
 /usr/bin/codesign --verify --strict "$APP_STAGE/Contents/Helpers/DoppikoHotkeyHelper"
-/usr/bin/codesign --verify --strict "$APP_STAGE/Contents/Helpers/DoppikoWakeHelper"
 /usr/bin/codesign --verify --strict --verbose=1 "$APP_STAGE"
 
 APP_OUTPUT="$PROJECT_ROOT/dist/Doppiko.app"

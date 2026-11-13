@@ -10,12 +10,13 @@ final class FeaturePreferencesTests: XCTestCase {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(suite, isDirectory: true)
         defer { defaults.removePersistentDomain(forName: suite); try? FileManager.default.removeItem(at: directory) }
         let history = directory.appendingPathComponent("history.json")
+        defaults.set(true, forKey: "doppiko.wakeWordEnabled")
         let model = AppModel(storageURL: history, userDefaults: defaults, networkEnabled: false)
         defer { model.shutdown() }
         model.activationChord = .optionShift
         model.cursorPreferences = .init(style: .dot, size: .large, showsCaptions: false, controlMode: .independent)
         model.webSearchEnabled = false
-        model.wakeWordEnabled = true
+        XCTAssertFalse(defaults.bool(forKey: "doppiko.wakeWordEnabled"))
         XCTAssertEqual(model.mode, .idle)
         XCTAssertFalse(model.microphoneReady)
 
@@ -24,7 +25,7 @@ final class FeaturePreferencesTests: XCTestCase {
         XCTAssertEqual(restored.activationChord, .optionShift)
         XCTAssertEqual(restored.cursorPreferences, model.cursorPreferences)
         XCTAssertFalse(restored.webSearchEnabled)
-        XCTAssertTrue(restored.wakeWordEnabled)
+        XCTAssertFalse(defaults.bool(forKey: "doppiko.wakeWordEnabled"))
         XCTAssertEqual(restored.mode, .idle)
         XCTAssertFalse(restored.microphoneReady)
     }
@@ -40,13 +41,4 @@ final class FeaturePreferencesTests: XCTestCase {
         XCTAssertEqual(try JSONDecoder().decode(ChatMessage.self, from: JSONEncoder().encode(message)), message)
     }
 
-    @MainActor
-    func testWakeNameRemovalOnlyConsumesAnExactLeadingToken() {
-        XCTAssertEqual(AppModel.commandAfterWakeName("  Doppiko, compare these places."), "compare these places.")
-        XCTAssertEqual(AppModel.commandAfterWakeName("ДОППИКО — сравни эти места"), "сравни эти места")
-        XCTAssertEqual(AppModel.commandAfterWakeName("Doppiko"), "")
-        XCTAssertEqual(AppModel.commandAfterWakeName("Doppikoff compare these places"), "Doppikoff compare these places")
-        XCTAssertEqual(AppModel.commandAfterWakeName("Doppiko2 compare these places"), "Doppiko2 compare these places")
-        XCTAssertEqual(AppModel.commandAfterWakeName("Tell Doppiko to compare these places"), "Tell Doppiko to compare these places")
-    }
 }

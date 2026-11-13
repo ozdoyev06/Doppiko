@@ -167,7 +167,7 @@ struct MainView: View {
                     setting(model.ui("Keep on top", "Поверх окон"), icon: .computer, value: $model.alwaysOnTop)
                 }
             }
-            section(model.ui("Voice activation", "Голосовой вызов")) {
+            section(model.ui("Voice input", "Голосовой ввод")) {
                 VStack(alignment: .leading, spacing: 16) {
                     setting(model.ui("Keyboard shortcuts", "Горячие клавиши"), icon: .shortcut, value: $model.shortcutEnabled)
                     HStack(spacing: 12) {
@@ -181,18 +181,7 @@ struct MainView: View {
                     }
                     setting(model.ui("Launch when closed", "Запускать закрытое приложение"), icon: .expand, value: $model.launchWhenClosedEnabled)
                         .disabled(!model.shortcutEnabled)
-                    setting(model.ui("Say Doppiko", "Обращение «Доппико»"), icon: .microphone, value: $model.wakeWordEnabled)
-                    HStack(alignment: .top, spacing: 12) {
-                        Text(model.wakeWordStatus).font(DoppikoTheme.font(11)).foregroundStyle(DoppikoTheme.muted)
-                            .fixedSize(horizontal: false, vertical: true)
-                        Spacer(minLength: 0)
-                        if model.wakeWordEnabled {
-                            Button(model.ui("Retry", "Повторить")) { model.retryVoiceActivation() }
-                                .buttonStyle(.plain).font(DoppikoTheme.font(11, weight: .medium))
-                                .disabled(model.isBusy)
-                        }
-                    }
-                    Text(model.ui("The microphone listens locally for Doppiko while this is on. Your request after the name is sent to OpenAI. Turn it off to stop listening.", "Пока включено, микрофон локально слушает слово «Доппико». Запрос после обращения отправляется в OpenAI. Выключите функцию, чтобы остановить прослушивание."))
+                    Text(model.ui("Hold the shortcut to record. Release to send.", "Удерживайте сочетание клавиш для записи. Отпустите, чтобы отправить."))
                         .font(DoppikoTheme.font(10)).foregroundStyle(DoppikoTheme.tertiary)
                         .fixedSize(horizontal: false, vertical: true)
                 }

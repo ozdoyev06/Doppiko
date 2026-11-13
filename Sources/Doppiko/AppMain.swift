@@ -42,10 +42,6 @@ struct DoppikoMain {
             Task { @MainActor in IndependentInputSmoke.runFixture(marker: arguments[index + 1]) }
             app.run(); return
         }
-        if arguments.contains("--wake-check") {
-            Task { @MainActor in let code = await WakeWordSmoke.run(); exit(code) }
-            app.run(); return
-        }
         if arguments.contains("--multi-gesture-check") {
             Task { @MainActor in let code = await MultiGestureCaptureSmoke.run(); exit(code) }
             app.run(); return
