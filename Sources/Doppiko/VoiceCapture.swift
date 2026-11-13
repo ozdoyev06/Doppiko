@@ -29,7 +29,7 @@ enum VoiceRecorderSettings {
             AVSampleRateKey: 24_000.0,
             AVNumberOfChannelsKey: 1,
             AVEncoderBitRateKey: 64_000,
-            AVEncoderAudioQualityKey: AVAudioQuality.medium.rawValue
+            AVEncoderAudioQualityKey: AVAudioQuality.high.rawValue
         ]
     }
 
@@ -51,12 +51,13 @@ enum VoiceRecorderSettings {
 }
 
 enum VoiceCaptureError: LocalizedError, Equatable {
-    case denied, unavailable, storageUnavailable, tooShort, cancelled, interrupted
+    case denied, unavailable, storageUnavailable, noSignal, tooShort, cancelled, interrupted
     var errorDescription: String? {
         switch self {
         case .denied: return "Разрешите Doppiko доступ к микрофону в настройках macOS."
         case .unavailable: return "Не удалось включить микрофон. Проверьте выбранное устройство ввода."
         case .storageUnavailable: return "На диске недостаточно места для записи голоса. Освободите место и повторите запись."
+        case .noSignal: return "Микрофон не записал звук. Проверьте устройство ввода и уровень микрофона в настройках macOS."
         case .tooShort: return "Запись слишком короткая. Удерживайте Control + Option, пока говорите."
         case .cancelled: return "Запись отменена."
         case .interrupted: return "Запись прервалась до отправки. Команда не отправлена; проверьте микрофон и повторите запись."
@@ -72,6 +73,7 @@ protocol VoiceRecorderBackend: AnyObject {
     var isRecording: Bool { get }
     var onFinish: ((Bool) -> Void)? { get set }
     var onEncodingError: (() -> Void)? { get set }
+    var encodingFailure: NSError? { get }
     func prepareToRecord() -> Bool
     func record() -> Bool
     func record(forDuration duration: TimeInterval) -> Bool
@@ -80,11 +82,16 @@ protocol VoiceRecorderBackend: AnyObject {
     func averagePower(forChannel channel: Int) -> Float
 }
 
+extension VoiceRecorderBackend {
+    var encodingFailure: NSError? { nil }
+}
+
 @MainActor
 private final class SystemVoiceRecorder: NSObject, VoiceRecorderBackend, AVAudioRecorderDelegate {
     private let audio: AVAudioRecorder
     var onFinish: ((Bool) -> Void)?
     var onEncodingError: (() -> Void)?
+    private(set) var encodingFailure: NSError?
     var currentTime: TimeInterval { audio.currentTime }
     var isRecording: Bool { audio.isRecording }
 
@@ -111,6 +118,7 @@ private final class SystemVoiceRecorder: NSObject, VoiceRecorderBackend, AVAudio
     nonisolated func audioRecorderEncodeErrorDidOccur(_ recorder: AVAudioRecorder, error: Error?) {
         Task { @MainActor [weak self] in
             guard let self, self.audio === recorder else { return }
+            self.encodingFailure = error as NSError?
             self.onEncodingError?()
         }
     }
@@ -193,7 +201,7 @@ final class VoiceCapture: NSObject, ObservableObject {
                 }
                 audio.onEncodingError = { [weak self, weak audio] in
                     guard let self, let audio, self.generation == token, self.recorder === audio else { return }
-                    self.recordingFailed()
+                    self.recordingFailed(underlying: audio.encodingFailure)
                 }
                 try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
                 isRecording = true
@@ -299,9 +307,21 @@ final class VoiceCapture: NSObject, ObservableObject {
         audio.stop()
         defer { try? FileManager.default.removeItem(at: url) }
         guard duration >= 0.25 else { throw VoiceCaptureError.tooShort }
-        let data = try Data(contentsOf: url)
-        guard data.count >= 128 else { throw VoiceCaptureError.unavailable }
-        return VoiceRecording(data: data, duration: duration, fileName: "voice.\(url.pathExtension.lowercased())")
+        do {
+            let data = try Data(contentsOf: url)
+            guard data.count >= 128 else { throw VoiceCaptureError.unavailable }
+            let result = try VoiceSignalConditioning.prepare(url: url, duration: duration, original: data)
+            startupDiagnostic.merge(result.diagnostics) { _, next in next }
+            return result.recording
+        } catch {
+            if error as? VoiceCaptureError == .noSignal { startupDiagnostic["signalConditioning"] = "no_signal" }
+            if Self.storageError(in: error) != nil {
+                self.error = VoiceCaptureError.storageUnavailable.localizedDescription
+                throw VoiceCaptureError.storageUnavailable
+            }
+            self.error = error.localizedDescription
+            throw error
+        }
     }
 
     func cancel() {
@@ -354,8 +374,15 @@ final class VoiceCapture: NSObject, ObservableObject {
         } else { recordingFailed() }
     }
 
-    private func recordingFailed() {
-        let message = VoiceCaptureError.interrupted.localizedDescription
+    private func recordingFailed(underlying: Error? = nil) {
+        let storage = underlying.flatMap(Self.storageError(in:))
+        let failure = storage == nil ? VoiceCaptureError.interrupted : .storageUnavailable
+        let message = failure.localizedDescription
+        startupDiagnostic["recordingFailure"] = storage == nil ? "interrupted" : "storage"
+        if let storage {
+            startupDiagnostic["errorDomain"] = Self.diagnosticDomain(storage.domain)
+            startupDiagnostic["errorCode"] = storage.code
+        }
         error = message
         cancel()
         onFailure?(message)

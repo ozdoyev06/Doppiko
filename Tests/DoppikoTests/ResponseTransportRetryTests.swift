@@ -157,6 +157,69 @@ final class ResponseTransportRetryTests: XCTestCase {
     }
 
     @MainActor
+    func testUploadedMultipartUsesMixedLanguageAndActualAppHintsWithoutInventedPrompt() async throws {
+        try await withClient(steps: [.json(["text": "Открой Visual Studio Code"])]) { client, _ in
+            let context = TranscriptionContext(preferredLanguages: ["ru-KZ", "en-US", "ru-RU"],
+                                               foregroundApplication: "Visual Studio Code")
+            let text = try await client.transcribe(data: Data([0, 1, 2]), fileName: "voice.m4a",
+                                                    durationSeconds: 2, context: context)
+            XCTAssertEqual(text, "Открой Visual Studio Code")
+            let fields = try self.multipartFields()
+            XCTAssertEqual(fields["model"], ["gpt-transcribe"])
+            XCTAssertEqual(fields["languages[]"], ["ru", "en"])
+            XCTAssertEqual(fields["keywords[]"], ["Visual Studio Code"])
+            XCTAssertNil(fields["language"])
+            XCTAssertNil(fields["prompt"], "Unspoken command examples must not bias recognition")
+            XCTAssertNil(fields["stream"])
+            XCTAssertEqual(RetryFixtureProtocol.requestCount, 1)
+        }
+    }
+
+    @MainActor
+    func testStreamingMultipartSafelyOmitsUnknownLanguageAndUnsafeAppHints() async throws {
+        try await withClient(steps: [.json(["text": "Original spoken words"])]) { client, _ in
+            let context = TranscriptionContext(preferredLanguages: ["zz-ZZ", "not-a-language"],
+                                               foregroundApplication: "Calculator\r\nkeywords[]=injected")
+            var previews: [String] = []
+            let text = try await client.transcribe(data: Data([0, 1, 2]), durationSeconds: 10,
+                                                    context: context, onTranscript: { previews.append($0) })
+            XCTAssertEqual(text, "Original spoken words")
+            XCTAssertEqual(previews, [text])
+            let fields = try self.multipartFields()
+            XCTAssertEqual(fields["model"], ["gpt-transcribe"])
+            XCTAssertEqual(fields["stream"], ["true"])
+            XCTAssertNil(fields["languages[]"])
+            XCTAssertNil(fields["keywords[]"])
+            XCTAssertNil(fields["language"])
+            XCTAssertNil(fields["prompt"])
+            XCTAssertEqual(RetryFixtureProtocol.acceptHeaders, ["text/event-stream"])
+            XCTAssertEqual(RetryFixtureProtocol.requestCount, 1)
+        }
+    }
+
+    private func multipartFields() throws -> [String: [String]] {
+        let captured = try XCTUnwrap(RetryFixtureProtocol.multipartRequests.first)
+        let marker = "boundary="
+        let range = try XCTUnwrap(captured.contentType.range(of: marker))
+        let boundary = String(captured.contentType[range.upperBound...])
+        XCTAssertFalse(boundary.isEmpty)
+        var result: [String: [String]] = [:]
+        for part in String(decoding: captured.body, as: UTF8.self).components(separatedBy: "--" + boundary) {
+            guard let split = part.range(of: "\r\n\r\n") else { continue }
+            let headers = String(part[..<split.lowerBound])
+            guard let nameStart = headers.range(of: "name=\"") else { continue }
+            let suffix = headers[nameStart.upperBound...]
+            guard let end = suffix.firstIndex(of: "\"") else { continue }
+            let name = String(suffix[..<end])
+            if name == "file" { continue }
+            var value = String(part[split.upperBound...])
+            if value.hasSuffix("\r\n") { value.removeLast() } // CRLF is one Swift grapheme, two wire bytes.
+            result[name, default: []].append(value)
+        }
+        return result
+    }
+
+    @MainActor
     func testLongRecordingsStillRespectTheTaskBudgetBeforeUploading() async throws {
         try await withClient(steps: []) { client, ledger in
             ledger.taskLimitEnabled = true
@@ -233,19 +296,28 @@ final class ResponseTransportRetryTests: XCTestCase {
 
 private final class RetryFixtureProtocol: URLProtocol {
     enum Step { case failure(URLError.Code), json([String: Any]) }
+    struct MultipartRequest { let contentType: String; let body: Data }
     private static let lock = NSLock()
     private static var steps: [Step] = []
     private static var count = 0
     private static var accepts: [String] = []
+    private static var capturedMultipart: [MultipartRequest] = []
     static var requestCount: Int { lock.withLock { count } }
     static var acceptHeaders: [String] { lock.withLock { accepts } }
-    static func configure(_ values: [Step]) { lock.withLock { steps = values; count = 0; accepts = [] } }
+    static var multipartRequests: [MultipartRequest] { lock.withLock { capturedMultipart } }
+    static func configure(_ values: [Step]) {
+        lock.withLock { steps = values; count = 0; accepts = []; capturedMultipart = [] }
+    }
     override class func canInit(with request: URLRequest) -> Bool { true }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
     override func startLoading() {
+        let contentType = request.value(forHTTPHeaderField: "Content-Type") ?? ""
+        let multipart = contentType.hasPrefix("multipart/form-data")
+            ? MultipartRequest(contentType: contentType, body: Self.body(of: request)) : nil
         let step = Self.lock.withLock { () -> Step in
             Self.count += 1
             Self.accepts.append(request.value(forHTTPHeaderField: "Accept") ?? "")
+            if let multipart { Self.capturedMultipart.append(multipart) }
             return Self.steps.isEmpty ? .failure(.badServerResponse) : Self.steps.removeFirst()
         }
         switch step {
@@ -260,6 +332,19 @@ private final class RetryFixtureProtocol: URLProtocol {
             client?.urlProtocol(self, didLoad: data)
             client?.urlProtocolDidFinishLoading(self)
         }
+    }
+    private static func body(of request: URLRequest) -> Data {
+        if let body = request.httpBody { return body }
+        guard let stream = request.httpBodyStream else { return Data() }
+        stream.open()
+        defer { stream.close() }
+        var result = Data(), buffer = [UInt8](repeating: 0, count: 8_192)
+        while result.count <= 9_000_000 {
+            let count = stream.read(&buffer, maxLength: buffer.count)
+            if count <= 0 { break }
+            result.append(contentsOf: buffer.prefix(count))
+        }
+        return result
     }
     override func stopLoading() { }
 }

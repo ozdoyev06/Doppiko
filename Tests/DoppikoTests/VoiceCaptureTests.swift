@@ -96,6 +96,23 @@ final class VoiceCaptureTests: XCTestCase {
     }
 
     @MainActor
+    func testDiskFullDuringEncodingIsActionableAndDeletesTheRecording() async throws {
+        let (capture, backend) = makeCapture()
+        var failures: [String] = []
+        capture.onFailure = { failures.append($0) }
+        try await capture.start()
+        let file = try XCTUnwrap(backend.url)
+        backend.encodingFailure = NSError(domain: AVFoundationErrorDomain, code: -11800,
+            userInfo: [NSUnderlyingErrorKey: NSError(domain: NSPOSIXErrorDomain, code: 28)])
+        backend.onEncodingError?()
+        XCTAssertEqual(failures, [VoiceCaptureError.storageUnavailable.localizedDescription])
+        XCTAssertEqual(capture.startupDiagnostic["recordingFailure"] as? String, "storage")
+        XCTAssertEqual(capture.startupDiagnostic["errorCode"] as? Int, 28)
+        XCTAssertFalse(capture.isRecording)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: file.path))
+    }
+
+    @MainActor
     func testCallbacksFromCancelledGenerationCannotStopANewRecording() async throws {
         let (capture, backend) = makeCapture()
         var limits = 0
@@ -167,6 +184,7 @@ private final class FixtureVoiceRecorder: VoiceRecorderBackend {
     var isRecording = false
     var onFinish: ((Bool) -> Void)?
     var onEncodingError: (() -> Void)?
+    var encodingFailure: NSError?
     var manualStarts = 0
     var timedStarts: [TimeInterval] = []
     var preparations = 0
@@ -316,6 +334,7 @@ final class VoiceCaptureStartupTests: XCTestCase {
         XCTAssertEqual(normal[AVFormatIDKey] as? UInt32, kAudioFormatMPEG4AAC)
         XCTAssertEqual(normal[AVSampleRateKey] as? Double, 24_000)
         XCTAssertEqual(normal[AVEncoderBitRateKey] as? Int, 64_000)
+        XCTAssertEqual(normal[AVEncoderAudioQualityKey] as? Int, AVAudioQuality.high.rawValue)
     }
 
     @MainActor

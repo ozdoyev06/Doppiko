@@ -768,6 +768,7 @@ final class OpenAIClient {
     }
 
     func transcribe(data: Data, fileName: String = "utterance.wav", durationSeconds: Double = 60,
+                    context: TranscriptionContext = TranscriptionContext(),
                     onTranscript: (@MainActor (String) -> Void)? = nil) async throws -> String {
         let diagnosticID = UUID()
         transcriptionDiagnosticID = diagnosticID
@@ -798,7 +799,8 @@ final class OpenAIClient {
             }
             field("model", Self.transcriptionModel)
             if useStream { field("stream", "true") }
-            field("prompt", "Doppiko (Доппико), Mac, Калькулятор, экран, курсор. Примеры команд: открой, покажи, нажми.")
+            for language in context.expectedLanguages { field("languages[]", language) }
+            for term in context.keywords { field("keywords[]", term) }
             let safeName = fileName.hasSuffix(".m4a") ? "utterance.m4a" : "utterance.wav"
             let mime = safeName.hasSuffix(".m4a") ? "audio/mp4" : "audio/wav"
             body.append(Data("--\(boundary)\r\nContent-Disposition: form-data; name=\"file\"; filename=\"\(safeName)\"\r\nContent-Type: \(mime)\r\n\r\n".utf8))
