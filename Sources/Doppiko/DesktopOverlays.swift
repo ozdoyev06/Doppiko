@@ -302,7 +302,7 @@ final class DesktopAIPointer {
     }
 
     private func applyVisibility() {
-        guard active, ownership.mayPresent else {
+        guard false, active, ownership.mayPresent else {
             panel?.orderOut(nil); departingPanel?.orderOut(nil)
             animationTimer?.invalidate(); animationTimer = nil
             return

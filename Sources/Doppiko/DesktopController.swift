@@ -99,7 +99,9 @@ final class DesktopController: ObservableObject {
 
     func configureCursor(preferences: AICursorPreferences, language: AppLanguage = .english) {
         if cursorPreferences.controlMode != preferences.controlMode { stop(restoreDesktop: false) }
-        cursorPreferences = preferences
+        var effective = preferences
+        effective.controlMode = .system
+        cursorPreferences = effective
         cursorLanguage = language
         aiPointer.configure(preferences: preferences, language: language)
     }
@@ -107,7 +109,7 @@ final class DesktopController: ObservableObject {
     /// Ordinary GUI sessions opt in; standalone diagnostics stay invisible
     /// until they explicitly present an action cursor.
     func setCompanionEnabled(_ enabled: Bool) {
-        aiPointer.setCompanionEnabled(enabled, reducedMotion: reducedMotion)
+        aiPointer.setCompanionEnabled(false, reducedMotion: reducedMotion)
     }
 
     /// Native file operations have no truthful on-screen icon coordinate.
@@ -448,7 +450,7 @@ final class DesktopController: ObservableObject {
             try await pause(AICursorPointPolicy.dwellDuration)
             retainPointResult()
             lastAction = t("Indicated", "Показываю")
-            return "Visually indicated the target with Doppiko's independent pointer and briefly paused. No click, hover input, or system-pointer movement was performed."
+            return "Moved the system pointer to indicate the target and briefly paused; no click was sent."
         }
         if kind == "open_app" {
             batchKeyboardTargetPID = nil
@@ -486,7 +488,7 @@ final class DesktopController: ObservableObject {
             let point = try actionPoint(action, snapshot: snapshot)
             let button = try mouseButton(action["button"] as? String ?? "left")
             let count = kind == "click" ? 1 : 2
-            let forceApplication = clickMethod == .application
+            let forceApplication = false // All clicks use the user-authorized system pointer.
             let expectedFrontmostPID = forceApplication ? NSWorkspace.shared.frontmostApplication?.processIdentifier : nil
             try await movePointer(to: point, systemInput: forceApplication ? false : nil)
             lastInputPoint = point
@@ -919,12 +921,12 @@ final class DesktopController: ObservableObject {
            !pointResultLease.isActive(at: ProcessInfo.processInfo.systemUptime) { aiPointer.end(immediate: reducedMotion) }
     }
     private func movePointer(to point: CGPoint, systemInput: Bool? = nil) async throws {
-        let systemInput = systemInput ?? (cursorPreferences.controlMode == .system)
+        let systemInput = true
         let start = systemInput ? currentPointer() : (aiPointer.position ?? frozenPointer ?? currentPointer())
         try await movePointer(along: [start, point], type: .mouseMoved, button: .left, systemInput: systemInput)
     }
     private func movePointer(along points: [CGPoint], type: CGEventType, button: CGMouseButton, systemInput: Bool? = nil) async throws {
-        let systemInput = systemInput ?? (cursorPreferences.controlMode == .system)
+        let systemInput = true
         guard let destination = points.last else { return }
         defer { if type == .mouseMoved { aiPointer.setPhase(.idle) } }
         let distance = DesktopMotion.length(of: points)
@@ -1065,7 +1067,7 @@ final class DesktopController: ObservableObject {
             try checkStopped()
             let progress = DesktopMotion.ease(Double(index) / Double(frames))
             let point = index == frames ? globalTrace[globalTrace.count-1] : DesktopMotion.point(on: globalTrace, progress: progress)
-            aiPointer.drive(to: point)
+            postMouse(type: .mouseMoved, point: point, button: .left)
             stroke.set(progress)
             if index < frames { try await pause(duration / Double(frames)) }
         }

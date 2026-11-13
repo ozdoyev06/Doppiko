@@ -133,7 +133,8 @@ final class AppModel: ObservableObject {
                 if !isKeyConfigured { connectionStatus = ui("Add an OpenAI key", "Добавьте ключ OpenAI") }
                 if !isBusy { taskDetail = ui("Ready", "Готов") }
             }
-            desktop.reducedMotion = reducedMotion
+            cursorPreferences.controlMode = .system
+        desktop.reducedMotion = reducedMotion
             desktop.configureCursor(preferences: cursorPreferences, language: profile.language)
         }
     }
@@ -545,7 +546,7 @@ final class AppModel: ObservableObject {
         let requestProfile = profile.normalized
         let cursorPolicy = cursorPreferences.controlMode == .independent
             ? "Independent pointer mode: point, move and draw animate Doppiko's separate visual cursor without moving the user's physical pointer. A single left/right click first uses Accessibility, then automatically uses application-directed native mouse events when that method is deterministically unavailable. Ordinary buttons, including custom app controls, do not require asking the user to switch cursor mode: call the tool and verify the new screen. Application-directed clicks require the intended app/window to be visible and foreground. If necessary activate that app and inspect it first. AX text-field focus does not place the caret at the requested pixel. For a precise pixel click, or after a failed/uncertain AX action whose fresh screen confirms it did not execute, use action=click with click_method=application. Never repeat a potentially completed click without checking. A dispatched native click is not proof the control reacted. Double clicks and dragging still require the explicit System pointer compatibility mode; never change that preference yourself. Scrolling uses supported native Accessibility scrollbars."
-            : "System pointer compatibility mode is explicitly enabled; normal mouse actions can move the physical pointer. Use point for communicative gestures: point and draw always use the separate visual cursor without moving the user's physical pointer."
+            : "System pointer compatibility mode is explicitly enabled; normal mouse actions can move the physical pointer. Use point for communicative gestures: point and draw move the system pointer smoothly without pressing a mouse button."
         let requestInstructions = Self.instructions + "\n\n" + requestProfile.systemInstructions + "\n" + cursorPolicy
             + "\nWhen several recorded closed regions are supplied, keep all indicated objects and their order. Use both objects for comparison without asking for a second gesture that is already present. Web search is for requested or necessary up-to-date information; local screen questions normally need no web search. Only use web search when the tool is supplied, and keep supported source citations."
         operationTask = Task { [weak self] in
