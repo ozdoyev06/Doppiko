@@ -8,14 +8,18 @@ import Foundation
 struct LocalKeywordObservation: Equatable {
     let recognized: Bool
     let activationConfirmed: Bool
+    let keywordStartSample: Int64?
     let keywordEndSample: Int64?
     let hasCommandWords: Bool
     let hasWords: Bool
     let speechEndSample: Int64?
+    let lastWordStartSample: Int64?
     let confidence: Double
     let computeMilliseconds: Double
     var keywordEndTime: TimeInterval? { keywordEndSample.map { Double($0) / 24_000 } }
+    var keywordStartTime: TimeInterval? { keywordStartSample.map { Double($0) / 24_000 } }
     var speechEndTime: TimeInterval? { speechEndSample.map { Double($0) / 24_000 } }
+    var lastWordStartTime: TimeInterval? { lastWordStartSample.map { Double($0) / 24_000 } }
 }
 
 enum LocalKeywordError: LocalizedError {
@@ -44,6 +48,7 @@ struct LocalKeywordFrame: Encodable {
 }
 
 enum LocalKeywordProtocol {
+    static let minimumConfidence = 0.75
     static let maximumRequestBytes = 512 * 1024
     static let maximumResponseBytes = 16 * 1024
     static let maximumSamples = 3 * 24_000
@@ -79,15 +84,23 @@ enum LocalKeywordProtocol {
             return number.int64Value
         }
         let keywordEnd = try sample("keywordEndSample"), speechEnd = try sample("speechEndSample")
+        let keywordStart = try sample("keywordStartSample")
+        let lastWordStart = try sample("lastWordStartSample")
         if recognized {
             guard let name = object["keyword"] as? String, WakeWordPolicy.isWakeName(name),
-                  let keywordEnd, keywordEnd > frame.firstSample, confidence >= 0.30 else { throw LocalKeywordError.protocolFailure }
+                  let keywordEnd, keywordEnd > frame.firstSample, confidence >= minimumConfidence else { throw LocalKeywordError.protocolFailure }
         }
         guard !commandWords || recognized else { throw LocalKeywordError.protocolFailure }
+        guard keywordStart == nil || (recognized && keywordStart! < (keywordEnd ?? frame.firstSample)) else {
+            throw LocalKeywordError.protocolFailure
+        }
         guard !words || speechEnd != nil else { throw LocalKeywordError.protocolFailure }
+        guard lastWordStart == nil || (words && lastWordStart! < (speechEnd ?? frame.firstSample)) else {
+            throw LocalKeywordError.protocolFailure
+        }
         return .init(recognized: recognized, activationConfirmed: recognized && (frame.isSpeechTail || commandWords),
-                     keywordEndSample: keywordEnd, hasCommandWords: commandWords,
-                     hasWords: words, speechEndSample: speechEnd, confidence: confidence,
+                     keywordStartSample: keywordStart, keywordEndSample: keywordEnd, hasCommandWords: commandWords,
+                     hasWords: words, speechEndSample: speechEnd, lastWordStartSample: lastWordStart, confidence: confidence,
                      computeMilliseconds: elapsed)
     }
 }
@@ -279,6 +292,9 @@ final class LocalKeywordTransportMetrics: @unchecked Sendable {
 
 @MainActor
 final class LocalKeywordDetector {
+    /// Real CPU replies reached 9.6 s under concurrent local work on Intel Air.
+    /// Keep a finite transport bound with room for normal scheduling variance.
+    static let requestTimeout = WakeWordPolicy.maximumLocalInferenceDuration
     var onObservation: ((LocalKeywordObservation) -> Void)?
     var onFailure: ((LocalKeywordError) -> Void)?
     var onStatus: ((String) -> Void)?
@@ -306,6 +322,7 @@ final class LocalKeywordDetector {
     private let transportMetrics = LocalKeywordTransportMetrics()
 
     init(resources: LocalKeywordResources = .installed) { self.resources = resources }
+    var isProcessing: Bool { inFlight != nil || pending != nil }
     var diagnostics: [String: Any] {
         var result: [String: Any] = ["installed": resources.appearsInstalled, "ready": ready, "active": active,
          "workerRunning": process?.isRunning ?? false, "windowsSubmitted": submitted,
@@ -494,7 +511,7 @@ final class LocalKeywordDetector {
         }
         replyTimeout?.cancel()
         replyTimeout = Task { @MainActor [weak self] in
-            do { try await Task.sleep(for: .seconds(8)) } catch { return }
+            do { try await Task.sleep(for: .seconds(Self.requestTimeout)) } catch { return }
             guard let self, self.workerGeneration == worker, self.inFlight?.frame.id == frame.id else { return }
             self.transportMetrics.timedOut(id: frame.id, now: ProcessInfo.processInfo.systemUptime)
             self.fail(.helperTimedOut)

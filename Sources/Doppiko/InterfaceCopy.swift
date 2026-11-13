@@ -5,6 +5,30 @@ import Foundation
 @MainActor
 extension AppModel {
     func runtimeCopy(_ value: String) -> String {
+        if profile.language == .russian {
+            let voiceCopy: [String: String] = [
+                "Voice activation is off": "Голосовой вызов выключен",
+                "Starting voice activation": "Включаю голосовой вызов",
+                "Preparing offline voice activation": "Подготовка локального распознавания",
+                "Downloading offline voice activation (31 MB)": "Загрузка локальной модели — 31 МБ",
+                "Say Doppiko to check voice activation": "Скажите «Доппико» для проверки",
+                "Listening": "Слушаю команду",
+                "Paused": "Приостановлено",
+                "Allow microphone access before enabling voice activation.": "Разрешите доступ к микрофону в настройках macOS.",
+                "Allow Speech Recognition for Doppiko in macOS Privacy & Security, then retry voice activation.": "Разрешите распознавание речи в macOS и нажмите «Повторить».",
+                "Local voice activation is unavailable on this Mac. Use the keyboard shortcut.": "Локальный голосовой вызов недоступен. Используйте сочетание клавиш.",
+                "Voice activation could not start the selected microphone.": "Не удалось включить выбранный микрофон.",
+                "Voice activation stopped because the audio input changed or was interrupted.": "Голосовой вызов прерван. Проверьте микрофон и нажмите «Повторить».",
+                "The microphone opened but supplied no audio for voice activation. Check the input device and try again.": "Микрофон не передаёт звук. Проверьте устройство и нажмите «Повторить».",
+                "The voice command reached the 8 MB audio limit. Try a shorter command.": "Достигнут предел записи — 8 МБ. Сократите команду.",
+                "Install the local voice activation model before using Doppiko wake detection.": "Установите модель локального распознавания «Доппико».",
+                "The local voice activation model did not pass its integrity check. Reinstall the voice module.": "Модель распознавания повреждена. Переустановите голосовой модуль.",
+                "The local voice activation worker could not start. Retry voice activation.": "Не удалось запустить распознавание. Нажмите «Повторить».",
+                "The local voice activation worker returned an invalid response. Retry voice activation.": "Ошибка локального распознавания. Нажмите «Повторить».",
+                "The local voice activation worker took too long. Retry voice activation.": "Локальное распознавание не ответило вовремя. Нажмите «Повторить»."
+            ]
+            return voiceCopy[value] ?? value
+        }
         guard profile.language == .english else { return value }
         let copy: [String: String] = [
             "Готов": "Ready", "Думаю": "Thinking", "Выполняю": "Working", "Отвечаю": "Speaking",

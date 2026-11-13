@@ -66,7 +66,9 @@ final class WakeWordListener: NSObject, ObservableObject, NSSpeechRecognizerDele
     private var configurationObserver: NSObjectProtocol?
     private var generation = UUID()
     private var policy = WakeWordPolicy()
-    private var ring = WakeAudioRing(duration: 5)
+    // Keep the worker's bounded request plus its complete three-second source
+    // window, so a slow Intel decode preserves the original first phoneme.
+    private var ring = WakeAudioRing(duration: WakeWordPolicy.preRollDuration)
     private var commandPCM = Data()
     private var commandStartedAt: TimeInterval = 0
     private var lastSFWordEnd: TimeInterval = 0
@@ -139,7 +141,7 @@ final class WakeWordListener: NSObject, ObservableObject, NSSpeechRecognizerDele
         }
         try Task.checkCancellation()
         let token = generation
-        policy = .init(); ring = .init(duration: 5); commandPCM = Data(); lastSFWordEnd = 0; lastLocalNameEnd = 0
+        policy = .init(); ring = .init(duration: WakeWordPolicy.preRollDuration); commandPCM = Data(); lastSFWordEnd = 0; lastLocalNameEnd = 0
 
         let localRecognizer = SFSpeechRecognizer(locale: Locale(identifier: resolved))
         let onDeviceSupported = localRecognizer?.supportsOnDeviceRecognition ?? false
@@ -313,7 +315,7 @@ final class WakeWordListener: NSObject, ObservableObject, NSSpeechRecognizerDele
         engine = nil
         let wasRecording = isRecordingCommand
         state = .stopped; level = 0; status = "Voice activation is off"
-        backend = nil; commandPCM = Data(); ring = .init(duration: 5); policy = .init()
+        backend = nil; commandPCM = Data(); ring = .init(duration: WakeWordPolicy.preRollDuration); policy = .init()
         if wasRecording { onRecording?(false) }
     }
 
@@ -343,7 +345,7 @@ final class WakeWordListener: NSObject, ObservableObject, NSSpeechRecognizerDele
         let segments = result.bestTranscription.segments
         if isArmed, let wake = segments.last(where: { WakeWordPolicy.isWakeName($0.substring) }) {
             lastSFWordEnd = wake.timestamp + wake.duration
-            beginCommand(wakeEnd: lastSFWordEnd, legacy: false)
+            beginCommand(wakeEnd: lastSFWordEnd, captureStart: max(0, wake.timestamp - 0.1), legacy: false)
         }
         guard isRecordingCommand else { return }
         if segments.contains(where: { $0.timestamp >= lastSFWordEnd - 0.02 && !WakeWordPolicy.isWakeName($0.substring)
@@ -358,16 +360,18 @@ final class WakeWordListener: NSObject, ObservableObject, NSSpeechRecognizerDele
         if isArmed, observation.activationConfirmed, let end = observation.keywordEndTime {
             // A result older than the retained original audio cannot safely
             // start a command. Never upload a truncated prefix instead.
-            guard end >= max(0, ring.endTime - 4.8), end <= ring.endTime + 0.02 else {
+            let captureStart = max(0, (observation.keywordStartTime ?? end - 1.25) - 0.1)
+            guard ring.containsAudio(since: captureStart), end <= ring.endTime + 0.02 else {
                 diagnostics["staleLocalDetections"] = (diagnostics["staleLocalDetections"] as? Int ?? 0) + 1
                 return
             }
             lastLocalNameEnd = min(end, ring.endTime)
-            beginCommand(wakeEnd: lastLocalNameEnd, legacy: false)
+            beginCommand(wakeEnd: lastLocalNameEnd, captureStart: captureStart, legacy: false)
         }
         guard isRecordingCommand else { return }
-        if observation.hasCommandWords || (!observation.recognized && observation.hasWords
-            && (observation.speechEndTime ?? 0) > lastLocalNameEnd + 0.1) {
+        if observation.hasWords,
+           WakeWordPolicy.wordsFollowWake(lastWordStart: observation.lastWordStartTime,
+                                          speechEnd: observation.speechEndTime, wakeEnd: lastLocalNameEnd) {
             policy.markCommandWords()
         }
         // Until word confirmation, later windows distinguish a real delayed
@@ -376,15 +380,20 @@ final class WakeWordListener: NSObject, ObservableObject, NSSpeechRecognizerDele
         if policy.hasCommandWords { localKeyword.pause() }
     }
 
-    private func beginCommand(wakeEnd: TimeInterval, legacy isLegacy: Bool) {
+    private func beginCommand(wakeEnd: TimeInterval, captureStart: TimeInterval? = nil, legacy isLegacy: Bool) {
         guard isArmed else { return }
+        let now = ring.endTime
+        let requestedStart = max(0, isLegacy ? now - 1.25 : captureStart ?? wakeEnd - 1.35)
+        guard isLegacy || ring.containsAudio(since: requestedStart) else { return }
         diagnostics["wakeCount"] = (diagnostics["wakeCount"] as? Int ?? 0) + 1
         diagnostics["wakeVerified"] = true
         diagnostics["stage"] = "command_capture"
-        let now = ring.endTime
         // Legacy recognizers expose no timestamps; retain a short pre-roll but
         // require new speech after their callback to reject a wake-only call.
-        commandStartedAt = max(0, isLegacy ? now - 1.25 : wakeEnd - 0.04)
+        // Keep the complete name and command together. Cutting at a decoder's
+        // approximate name end can clip the first command phoneme or leave a
+        // name fragment that the semantic transcription cannot identify.
+        commandStartedAt = requestedStart
         commandPCM = ring.pcm(since: commandStartedAt)
         policy.begin(wakeTime: wakeEnd, deliveredAt: now, requiresFreshSpeech: isLegacy, requiresWords: !isLegacy)
         if !isLegacy {
@@ -421,7 +430,9 @@ final class WakeWordListener: NSObject, ObservableObject, NSSpeechRecognizerDele
         if backend == .localKeyword, isArmed || !policy.hasCommandWords { localKeyword.append(chunk) }
         let nextLevel = min(1, max(0, (chunk.dbFS + 55) / 55))
         if isRecordingCommand { level = level * 0.65 + nextLevel * 0.35 }
-        let decision = policy.observe(dbFS: chunk.dbFS, endingAt: ring.endTime, duration: chunk.duration, pcmBytes: commandPCM.count)
+        let decision = policy.observe(dbFS: chunk.dbFS, endingAt: ring.endTime, duration: chunk.duration,
+                                      pcmBytes: commandPCM.count,
+                                      awaitingCommandWords: backend == .localKeyword && localKeyword.isProcessing)
         switch decision {
         case .none: break
         case .quietCancel:
@@ -437,7 +448,10 @@ final class WakeWordListener: NSObject, ObservableObject, NSSpeechRecognizerDele
         let pcm = commandPCM
         let duration = Double(pcm.count) / Double(WakeWordPolicy.sampleRate * 2)
         guard duration > 0.2, pcm.count <= WakeWordPolicy.maximumPCMBytes else { stop(); onSilence?(); return }
-        let recording = VoiceRecording(data: WakeWordPolicy.wav(pcm: pcm), duration: duration, fileName: "doppiko-command.wav")
+        let prepared = VoicePCMConditioning.prepare(pcm, sampleRate: Double(WakeWordPolicy.sampleRate))
+        diagnostics.merge(prepared.diagnostics) { _, newest in newest }
+        guard prepared.decision.isValid, prepared.decision.hasSignal else { stop(); onSilence?(); return }
+        let recording = VoiceRecording(data: WakeWordPolicy.wav(pcm: prepared.pcm), duration: duration, fileName: "doppiko-command.wav")
         stop(); onCommand?(recording)
     }
 

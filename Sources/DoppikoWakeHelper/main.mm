@@ -6,11 +6,16 @@
 #include <cstdio>
 #include <cstring>
 #include <string>
+#include <utility>
 #include <vector>
 
 // A private, persistent keyword worker. It never opens a microphone, file of
 // audio, network connection, shell or keychain. Each request is bounded JSONL.
 static constexpr size_t maximumLine = 512 * 1024;
+// A name prompt is a spelling hint, not acoustic evidence. Calibrate the
+// likelihood floor against complete names, confusables and changing sounds in
+// check-wake-worker.py; prompted names in noise/music must not activate.
+static constexpr double minimumKeywordConfidence = 0.75;
 static void emit(NSDictionary *object) {
     NSData *data = [NSJSONSerialization dataWithJSONObject:object options:0 error:nil];
     if (!data) return;
@@ -84,6 +89,31 @@ static bool stationaryTone(const std::vector<float> &samples) {
     const double deviation = std::sqrt(std::max(0.0, squared / periods - mean * mean));
     return mean > 0 && deviation / mean < 0.025 && sum > samples.size() * 0.55;
 }
+static std::pair<size_t, size_t> speechBounds(const std::vector<float> &samples) {
+    // Long quiet padding changes short-name token likelihoods and timestamps.
+    // Retain generous phoneme margins; every returned offset is still mapped
+    // into the original, untouched microphone window.
+    constexpr size_t block = 320;
+    std::vector<double> energies;
+    double peak = 0;
+    for (size_t begin = 0; begin + block <= samples.size(); begin += block) {
+        double mean = 0, squared = 0;
+        for (size_t index = begin; index < begin + block; ++index) {
+            mean += samples[index]; squared += samples[index] * samples[index];
+        }
+        mean /= block;
+        double energy = std::sqrt(std::max(0.0, squared / block - mean * mean));
+        energies.push_back(energy); peak = std::max(peak, energy);
+    }
+    size_t first = energies.size(), last = 0;
+    for (size_t index = 0; index < energies.size(); ++index) {
+        if (energies[index] <= peak * 0.08) continue;
+        first = std::min(first, index); last = index;
+    }
+    if (first == energies.size()) return {0, samples.size()};
+    const size_t begin = first * block > 3200 ? first * block - 3200 : 0;
+    return {begin, std::min(samples.size(), (last + 1) * block + 4000)};
+}
 
 int main(int argc, char **argv) {
     @autoreleasepool {
@@ -115,6 +145,8 @@ int main(int argc, char **argv) {
         NSRegularExpression *name = [NSRegularExpression regularExpressionWithPattern:
             @"(?<![\\p{L}\\p{N}_])(?:doppiko|dopiko|доппико|допико)(?![\\p{L}\\p{N}_])"
             options:NSRegularExpressionCaseInsensitive error:nil];
+        NSRegularExpression *words = [NSRegularExpression regularExpressionWithPattern:@"[\\p{L}\\p{N}]+"
+            options:0 error:nil];
         emit(@{@"event": @"ready", @"sampleRate": @16000, @"version": @"1.8.3", @"networkUsed": @NO});
         std::string request;
         while (line(request)) {
@@ -153,12 +185,32 @@ int main(int argc, char **argv) {
                 }
                 if (stationaryEnvelope(samples) || stationaryTone(samples)) {
                     emit(@{@"event": @"result", @"id": identifier, @"recognized": @NO, @"keyword": @"",
-                        @"keywordEndSample": NSNull.null, @"confidence": @0, @"computeMs": @0,
+                        @"keywordStartSample": NSNull.null, @"keywordEndSample": NSNull.null, @"confidence": @0, @"computeMs": @0,
                         @"hasCommandWords": @NO, @"commandEndSample": NSNull.null,
-                        @"hasWords": @NO, @"speechEndSample": NSNull.null, @"sampleRate": @(rate),
+                        @"hasWords": @NO, @"speechEndSample": NSNull.null,
+                        @"lastWordStartSample": NSNull.null, @"sampleRate": @(rate),
                         @"acousticRejected": @YES});
                     continue;
                 }
+                // The same short name at low microphone gain must keep its
+                // consonants above the log-mel floor. Apply bounded gain only
+                // after acoustic rejection, without changing normal speech.
+                float peak = 0;
+                for (float sample : samples) peak = std::max(peak, std::abs(sample));
+                if (peak > 0.00001f && peak < 0.2f) {
+                    const float gain = std::min(12.0f, 0.5f / peak);
+                    for (float &sample : samples) sample *= gain;
+                }
+                auto bounds = speechBounds(samples);
+                // Normalize padding only around isolated short utterances.
+                // Keep longer phrases intact: cropping them can change the
+                // decoder's separation of a name from ordinary nearby words.
+                if (bounds.second - bounds.first > 24000) bounds = {0, samples.size()};
+                const int64_t inferredFirst = first + (int64_t)bounds.first * rate / 16000;
+                const int64_t inferredCount = (int64_t)(bounds.second - bounds.first) * rate / 16000;
+                auto sampleAt = [&](int64_t centiseconds) {
+                    return inferredFirst + std::min(inferredCount, std::max<int64_t>(0, centiseconds * rate / 100));
+                };
                 auto parameters = whisper_full_default_params(WHISPER_SAMPLING_GREEDY);
                 parameters.n_threads = 2; parameters.max_tokens = 24; parameters.no_context = true;
                 parameters.temperature = 0; parameters.temperature_inc = 0; parameters.greedy.best_of = 1;
@@ -169,7 +221,7 @@ int main(int argc, char **argv) {
                 parameters.print_special = false; parameters.print_progress = false;
                 parameters.print_realtime = false; parameters.print_timestamps = false;
                 const auto started = std::chrono::steady_clock::now();
-                if (whisper_full(context, parameters, samples.data(), (int)samples.size()) != 0) {
+                if (whisper_full(context, parameters, samples.data() + bounds.first, (int)(bounds.second - bounds.first)) != 0) {
                     failure(@"decode_failed", identifier); continue;
                 }
                 double milliseconds = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count();
@@ -195,7 +247,8 @@ int main(int argc, char **argv) {
                 }
                 if (!text) text = @"";
                 NSTextCheckingResult *match = [name firstMatchInString:text options:0 range:NSMakeRange(0, text.length)];
-                double confidence = 0; int matching = 0; int64_t keywordEnd = -1, speechEnd = -1, commandEnd = -1;
+                double confidence = 0; int matching = 0;
+                int64_t keywordStart = INT64_MAX, keywordEnd = -1, speechEnd = -1, commandEnd = -1;
                 NSRange byteMatch = NSMakeRange(NSNotFound, 0);
                 if (match) {
                     byteMatch.location = [[text substringToIndex:match.range.location] lengthOfBytesUsingEncoding:NSUTF8StringEncoding];
@@ -203,27 +256,45 @@ int main(int argc, char **argv) {
                 }
                 for (const auto &span : spans) {
                     if (span.t1 < 0) continue;
-                    int64_t end = first + std::min<int64_t>((int64_t)count, std::max<int64_t>(0, span.t1 * rate / 100));
+                    int64_t end = sampleAt(span.t1);
                     speechEnd = std::max(speechEnd, end);
                     if (match && span.begin < byteMatch.location + byteMatch.length && span.end > byteMatch.location) {
                         confidence += span.probability; ++matching; keywordEnd = std::max(keywordEnd, end);
+                        if (span.t0 >= 0) keywordStart = std::min(keywordStart, sampleAt(span.t0));
                     } else if (match && span.begin >= byteMatch.location + byteMatch.length) commandEnd = std::max(commandEnd, end);
                 }
                 if (matching) confidence /= matching;
+                // Keep the onset of the final complete lexical word outside
+                // the name. A window may repeat an earlier wake word; its
+                // trailing token/end timestamp alone is not a new command.
+                int64_t lastWordStart = -1;
+                for (NSTextCheckingResult *word in [words matchesInString:text options:0 range:NSMakeRange(0, text.length)]) {
+                    if ([name firstMatchInString:text options:0 range:word.range]) continue;
+                    size_t begin = [[text substringToIndex:word.range.location] lengthOfBytesUsingEncoding:NSUTF8StringEncoding];
+                    size_t end = begin + [[text substringWithRange:word.range] lengthOfBytesUsingEncoding:NSUTF8StringEncoding];
+                    int64_t onset = INT64_MAX;
+                    for (const auto &span : spans) {
+                        if (span.t0 >= 0 && span.begin < end && span.end > begin)
+                            onset = std::min(onset, sampleAt(span.t0));
+                    }
+                    if (onset != INT64_MAX) lastWordStart = onset;
+                }
                 NSString *withoutNames = [name stringByReplacingMatchesInString:text options:0 range:NSMakeRange(0, text.length) withTemplate:@""];
                 NSString *tail = match ? [text substringFromIndex:NSMaxRange(match.range)] : @"";
                 tail = [name stringByReplacingMatchesInString:tail options:0 range:NSMakeRange(0, tail.length) withTemplate:@""];
                 bool speechEvidence = speechEnd > first && noSpeech <= 0.65;
-                bool recognized = match && keywordEnd > first && confidence >= 0.30 && speechEvidence;
+                bool recognized = match && keywordEnd > first && confidence >= minimumKeywordConfidence && speechEvidence;
                 bool commandWords = recognized && wordCharacters(tail) && commandEnd > keywordEnd;
                 NSMutableDictionary *result = [@{@"event": @"result", @"id": identifier,
                     @"recognized": @(recognized), @"keyword": recognized ? @"Доппико" : @"",
+                    @"keywordStartSample": recognized && keywordStart < keywordEnd ? @(keywordStart) : (id)NSNull.null,
                     @"keywordEndSample": recognized ? @(keywordEnd) : (id)NSNull.null,
                     @"confidence": @(std::isfinite(confidence) ? confidence : 0), @"computeMs": @(milliseconds),
                     @"hasCommandWords": @(commandWords),
                     @"commandEndSample": commandWords ? @(commandEnd) : (id)NSNull.null,
                     @"hasWords": @(speechEvidence && wordCharacters(withoutNames)),
                     @"speechEndSample": speechEnd >= 0 ? @(speechEnd) : (id)NSNull.null,
+                    @"lastWordStartSample": speechEvidence && wordCharacters(withoutNames) && lastWordStart >= first && lastWordStart < speechEnd ? @(lastWordStart) : (id)NSNull.null,
                     @"sampleRate": @(rate)} mutableCopy];
                 if (diagnosticText) {
                     result[@"diagnosticText"] = text; // Explicit synthetic-fixture-only CLI flag.

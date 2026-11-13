@@ -184,6 +184,30 @@ struct MainView: View {
                     Text(model.ui("Hold the shortcut to record. Release to send.", "Удерживайте сочетание клавиш для записи. Отпустите, чтобы отправить."))
                         .font(DoppikoTheme.font(10)).foregroundStyle(DoppikoTheme.tertiary)
                         .fixedSize(horizontal: false, vertical: true)
+                    VStack(alignment: .leading, spacing: 9) {
+                        setting(model.ui("Say Doppiko", "Сказать «Доппико»"), icon: .microphone, value: $model.wakeWordEnabled)
+                            .accessibilityIdentifier("settings.wake-word")
+                        HStack(spacing: 12) {
+                            Text(model.runtimeCopy(model.wakeWordStatus))
+                                .font(DoppikoTheme.font(11)).foregroundStyle(DoppikoTheme.muted)
+                                .lineLimit(1).truncationMode(.tail)
+                                .help(model.runtimeCopy(model.wakeWordStatus))
+                                .accessibilityIdentifier("settings.wake-word-status")
+                            Spacer(minLength: 0)
+                            if model.wakeWordEnabled {
+                                Button(model.ui("Retry", "Повторить"), action: model.retryVoiceActivation)
+                                    .buttonStyle(.plain).font(DoppikoTheme.font(11, weight: .medium))
+                                    .fixedSize()
+                                    .disabled(model.isBusy)
+                                    .accessibilityIdentifier("settings.wake-word-retry")
+                            }
+                        }
+                        if model.wakeWordEnabled {
+                            Text(model.ui("While waiting for “Doppiko”, the microphone stays on and detection runs on this Mac. Command audio goes to OpenAI. Switch off to stop background listening.", "В ожидании «Доппико» микрофон включён, распознавание идёт на этом Mac. Записи команд отправляются в OpenAI. Выключите функцию, чтобы остановить фоновое прослушивание."))
+                                .font(DoppikoTheme.font(10)).foregroundStyle(DoppikoTheme.tertiary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
                 }
             }
             AICursorSettingsView(preferences: $model.cursorPreferences, language: model.profile.language)

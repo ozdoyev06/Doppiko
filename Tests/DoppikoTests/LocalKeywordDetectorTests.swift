@@ -139,10 +139,13 @@ final class LocalKeywordDetectorTests: XCTestCase {
     func testResponseRequiresExactIdentityNameAndSourceTimestampBounds() throws {
         let frame = LocalKeywordFrame(id: UUID().uuidString, firstSample: 240_000, pcm16: Data(repeating: 0, count: 48_000))
         var json: [String: Any] = ["event": "result", "id": frame.id, "recognized": true,
-            "keyword": "Доппико", "keywordEndSample": 252_000, "hasWords": true,
+            "keyword": "Доппико", "keywordStartSample": 244_000, "keywordEndSample": 252_000, "hasWords": true,
+            "lastWordStartSample": 254_000,
             "speechEndSample": 260_000, "hasCommandWords": true, "confidence": 0.8, "computeMs": 400.0, "sampleRate": 24_000]
         let observation = try LocalKeywordProtocol.observation(json, for: frame)
         XCTAssertEqual(observation.keywordEndTime, 10.5)
+        XCTAssertEqual(observation.keywordStartTime, 244_000 / 24_000.0)
+        XCTAssertEqual(observation.lastWordStartTime, 254_000 / 24_000.0)
         XCTAssertTrue(observation.hasCommandWords)
         json["id"] = UUID().uuidString
         XCTAssertThrowsError(try LocalKeywordProtocol.observation(json, for: frame))
@@ -152,17 +155,47 @@ final class LocalKeywordDetectorTests: XCTestCase {
         XCTAssertThrowsError(try LocalKeywordProtocol.observation(json, for: frame))
         json["keywordEndSample"] = true
         XCTAssertThrowsError(try LocalKeywordProtocol.observation(json, for: frame))
+        json["keywordEndSample"] = 252_000; json["keywordStartSample"] = 252_000
+        XCTAssertThrowsError(try LocalKeywordProtocol.observation(json, for: frame))
+        json["keywordStartSample"] = 239_999
+        XCTAssertThrowsError(try LocalKeywordProtocol.observation(json, for: frame))
+        json["keywordStartSample"] = 244_000; json["confidence"] = 0.749
+        XCTAssertThrowsError(try LocalKeywordProtocol.observation(json, for: frame))
+        json["confidence"] = LocalKeywordProtocol.minimumConfidence
+        XCTAssertTrue(try LocalKeywordProtocol.observation(json, for: frame).recognized)
     }
 
     func testPostWakeWordsAreReportedWithoutAnyTranscript() throws {
         let frame = LocalKeywordFrame(id: UUID().uuidString, firstSample: 24_000, pcm16: Data(repeating: 0, count: 48_000))
         let json: [String: Any] = ["event": "result", "id": frame.id, "recognized": false,
             "keyword": "", "keywordEndSample": NSNull(), "hasWords": true,
-            "speechEndSample": 40_000, "hasCommandWords": false, "confidence": 0.0, "computeMs": 250.0, "sampleRate": 24_000]
+            "speechEndSample": 40_000, "lastWordStartSample": 32_000,
+            "hasCommandWords": false, "confidence": 0.0, "computeMs": 250.0, "sampleRate": 24_000]
         let observation = try LocalKeywordProtocol.observation(json, for: frame)
         XCTAssertNil(observation.keywordEndSample)
         XCTAssertTrue(observation.hasWords)
         XCTAssertEqual(observation.speechEndTime, 40_000 / 24_000.0)
+        XCTAssertEqual(observation.lastWordStartTime, 32_000 / 24_000.0)
+    }
+
+    func testWordOnsetsAreOptionalButNeverAcceptedOutsideRealWordBounds() throws {
+        let frame = LocalKeywordFrame(id: UUID().uuidString, firstSample: 24_000,
+                                     pcm16: Data(repeating: 0, count: 48_000))
+        var json: [String: Any] = ["event": "result", "id": frame.id, "sampleRate": 24_000,
+            "recognized": false, "keyword": "", "keywordEndSample": NSNull(),
+            "hasWords": true, "speechEndSample": 40_000, "hasCommandWords": false,
+            "confidence": 0.0, "computeMs": 250.0]
+        XCTAssertNil(try LocalKeywordProtocol.observation(json, for: frame).lastWordStartTime)
+        for invalid in [23_999, 40_000, true, 32_000.5] as [Any] {
+            json["lastWordStartSample"] = invalid
+            XCTAssertThrowsError(try LocalKeywordProtocol.observation(json, for: frame))
+        }
+        json["lastWordStartSample"] = 32_000
+        json["hasWords"] = false
+        XCTAssertThrowsError(try LocalKeywordProtocol.observation(json, for: frame))
+        json["lastWordStartSample"] = NSNull()
+        json["keywordStartSample"] = 25_000
+        XCTAssertThrowsError(try LocalKeywordProtocol.observation(json, for: frame))
     }
 
     func testAnEarlyNameCandidateRequiresRealQuietTailOrFollowingWords() throws {
@@ -197,7 +230,8 @@ final class LocalKeywordDetectorTests: XCTestCase {
 
         var nameOnly = WakeWordPolicy()
         nameOnly.begin(wakeTime: 0.5, deliveredAt: 1.6, requiresFreshSpeech: false, requiresWords: true)
-        XCTAssertEqual(nameOnly.observe(dbFS: -80, endingAt: 4.6, duration: 0.05), .quietCancel)
+        XCTAssertEqual(nameOnly.observe(dbFS: -80, endingAt: 4.6, duration: 0.05), .none)
+        XCTAssertEqual(nameOnly.observe(dbFS: -80, endingAt: 5.7, duration: 0.05), .quietCancel)
         XCTAssertFalse(nameOnly.hasCommandWords)
     }
 }

@@ -72,7 +72,9 @@ struct Conversation: Identifiable, Codable, Hashable {
 @MainActor
 final class AppModel: ObservableObject {
     @Published var page: AppPage = .home
-    @Published private(set) var mode: CompanionMode = .idle
+    @Published private(set) var mode: CompanionMode = .idle {
+        didSet { if mode != oldValue { reconcileWakeListener() } }
+    }
     @Published private(set) var streamingReply = ""
     @Published private(set) var backgroundVoiceOperation = false
     @Published var activationChord: ActivationChord = .controlOption {
@@ -97,6 +99,18 @@ final class AppModel: ObservableObject {
     @Published var webSearchEnabled = true {
         didSet { saveSetting(webSearchEnabled, for: "webSearchEnabled") }
     }
+    @Published var wakeWordEnabled = false {
+        didSet {
+            saveSetting(wakeWordEnabled, for: "wakeWordEnabled")
+            wakeUnavailable = false
+            wakeFailureMessage = nil
+            wakeRecovery.reset()
+            wakeRetryTask?.cancel(); wakeRetryTask = nil
+            if !wakeWordEnabled { wakeListener.releaseLocalRecognition() }
+            reconcileWakeListener()
+        }
+    }
+    @Published private(set) var wakeWordStatus = "Voice activation is off"
     @Published private(set) var speechIsPlaying = false
     @Published var draft = ""
     @Published private(set) var messages: [ChatMessage]
@@ -138,7 +152,9 @@ final class AppModel: ObservableObject {
             desktop.configureCursor(preferences: cursorPreferences, language: profile.language)
         }
     }
-    @Published var showingOnboarding = false
+    @Published var showingOnboarding = false {
+        didSet { if oldValue != showingOnboarding { reconcileWakeListener() } }
+    }
     @Published private var reduceMotionPreference = false
     var reducedMotion: Bool {
         get {
@@ -202,7 +218,9 @@ final class AppModel: ObservableObject {
     @Published var decisionsEnabled = true { didSet { saveSetting(decisionsEnabled, for: "decisionsEnabled") } }
     @Published var spentUSD: Double = 0
     @Published var budgetLimitUSD: Double = 9
-    @Published var isKeyConfigured = false
+    @Published var isKeyConfigured = false {
+        didSet { if oldValue != isKeyConfigured { reconcileWakeListener() } }
+    }
     @Published var pendingApproval: String?
     @Published var permissionStatus = "Checking permissions"
     @Published var microphoneGranted = false
@@ -220,6 +238,18 @@ final class AppModel: ObservableObject {
     private let client: OpenAIClient
     private let desktop = DesktopController()
     private let voice: VoiceCapture
+    private let wakeListener = WakeWordListener()
+    private var wakeTask: Task<Void, Never>?
+    private var wakeStartID = UUID()
+    private var wakeLifecycleReady = false
+    private var wakeCommandActive = false
+    private var wakeUnavailable = false
+    private var wakeFailureMessage: String?
+    private var wakeRecovery = WakeRecoveryPolicy()
+    private var wakeRetryTask: Task<Void, Never>?
+    private var isShuttingDown = false
+    private var wakeSubscriptions = Set<AnyCancellable>()
+    private var wakeLockObservers: [NSObjectProtocol] = []
     var openKomekAddon: (() -> String)?
     var prepareForDesktopAction: (() -> Void)?
     var prepareForScreenCapture: (() -> Void)?
@@ -411,8 +441,7 @@ final class AppModel: ObservableObject {
         apiCooldownUntil = liveEnabled ? client.modelCooldownUntil : nil
         activationChord = persistenceEnabled ? ActivationChord.read(from: defaults) : .controlOption
         webSearchEnabled = bool("webSearchEnabled", fallback: persistenceEnabled)
-        // Legacy wake opt-in is disabled: microphone input requires the shortcut.
-        if persistenceEnabled { defaults.set(false, forKey: Self.settingsPrefix + "wakeWordEnabled") }
+        wakeWordEnabled = bool("wakeWordEnabled", fallback: false)
         if persistenceEnabled, let data = defaults.data(forKey: "doppiko.cursorPreferences.v1"), data.count < 16_384,
            let saved = try? JSONDecoder().decode(AICursorPreferences.self, from: data) { cursorPreferences = saved; cursorPreferences.controlMode = .system }
         desktop.reducedMotion = reducedMotion
@@ -465,10 +494,15 @@ final class AppModel: ObservableObject {
             }
         }
 
+        configureWakeListener()
+        wakeLifecycleReady = true
+        reconcileWakeListener()
         writeDiagnostics()
     }
 
     deinit {
+        wakeTask?.cancel()
+        for observer in wakeLockObservers { DistributedNotificationCenter.default().removeObserver(observer) }
         operationTask?.cancel()
         activeSpeechTask?.cancel()
         permissionTimer?.invalidate()
@@ -984,6 +1018,7 @@ final class AppModel: ObservableObject {
 
     func finishListening() {
         guard mode == .listening else { return }
+        if wakeCommandActive { wakeListener.finishCommandNow(); return }
         guard allowAIRequest(showConversation: listeningShowsConversation, voice: true) else { invalidateOperation(); return }
         desktop.endPointing()
         let target = targetApplication()
@@ -1003,7 +1038,7 @@ final class AppModel: ObservableObject {
         }
     }
 
-    private func processVoiceRecording(_ recording: VoiceRecording, snapshot: DesktopSnapshot?, target: NSRunningApplication?, token: UUID) {
+    private func processVoiceRecording(_ recording: VoiceRecording, snapshot: DesktopSnapshot?, target: NSRunningApplication?, token: UUID, stripWakeName: Bool = false) {
         lastRecordingSeconds = recording.duration
         lastRecordingBytes = recording.data.count
         microphoneReady = false
@@ -1028,7 +1063,8 @@ final class AppModel: ObservableObject {
                 self.lastTranscriptionSeconds = Date().timeIntervalSince(started)
                 self.lastVoiceStage = "recognized"
                 self.transcriptPreview = ""
-                let phrase = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+                let phrase = stripWakeName ? Self.commandAfterWakeName(raw) : raw.trimmingCharacters(in: .whitespacesAndNewlines)
+                if phrase.isEmpty, stripWakeName { self.finishOperation(token); return }
                 guard !phrase.isEmpty else { throw LiveError.noSpeech }
                 self.appendMessage(.init(role: .user, text: phrase))
                 if self.handleKomekCommand(phrase, alreadyRecorded: true) { return }
@@ -1038,9 +1074,18 @@ final class AppModel: ObservableObject {
         }
     }
 
+    static func commandAfterWakeName(_ value: String) -> String {
+        value.replacingOccurrences(of: #"^\s*(?:dopp?iko|допп?ико)(?![\p{L}\p{N}_])[\s,.:;!?—-]*"#,
+            with: "", options: [.regularExpression, .caseInsensitive]).trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
     func noteUserInterfaceOpened() { backgroundVoiceOperation = false }
 
     func shutdown() {
+        isShuttingDown = true
+        wakeRetryTask?.cancel(); wakeRetryTask = nil
+        wakeTask?.cancel(); wakeTask = nil
+        wakeListener.stop(); wakeListener.releaseLocalRecognition()
         desktop.setCompanionEnabled(false)
         invalidateOperation()
     }
@@ -1056,6 +1101,188 @@ final class AppModel: ObservableObject {
         streamingReply = ""
         messages.append(.init(role: .assistant, text: "Both indicated places are included in the comparison.",
             citations: [.init(url: "https://example.com/places", title: "Reference", startIndex: 0, endIndex: 51)]))
+    }
+
+    private func configureWakeListener() {
+        wakeListener.$status.removeDuplicates().sink { [weak self] status in
+            guard let self, self.wakeLifecycleReady, self.wakeWordEnabled,
+                  !self.isShuttingDown, !self.wakeUnavailable, self.mode == .idle,
+                  !DesktopPermissions.screenLocked, status != "Voice activation is off" else { return }
+            self.wakeWordStatus = self.runtimeCopy(status)
+            self.writeDiagnostics()
+        }.store(in: &wakeSubscriptions)
+        wakeListener.onAudioReady = { [weak self] in
+            guard let self, self.wakeWordEnabled else { return }
+            self.wakeFailureMessage = nil
+            self.wakeWordStatus = self.runtimeCopy(self.wakeListener.status)
+            self.writeDiagnostics()
+        }
+        wakeListener.onWake = { [weak self] in
+            guard let self else { return }
+            guard self.wakeWordEnabled, self.mode == .idle, !self.showingOnboarding,
+                  !DesktopPermissions.screenLocked, self.isKeyConfigured,
+                  self.allowAIRequest(showConversation: false, voice: true) else {
+                self.wakeListener.stop()
+                self.reconcileWakeListener()
+                return
+            }
+            self.wakeCommandActive = true
+            self.wakeRecovery.reset()
+            self.wakeFailureMessage = nil
+            self.backgroundVoiceOperation = true
+            self.listeningShowsConversation = false
+            self.listeningAutoFinish = false
+            self.lastError = nil
+            _ = self.beginOperation(.listening)
+            self.lastInputOrigin = "wake_word"
+            self.desktop.beginTask()
+            if self.screenEnabled { self.desktop.beginPointing() }
+            self.microphoneReady = true
+            self.lastVoiceStage = "recording"
+            self.taskDetail = self.ui("Listening", "Слушаю")
+            self.writeDiagnostics()
+        }
+        wakeListener.onRecording = { [weak self] ready in
+            guard let self, self.wakeCommandActive else { return }
+            self.microphoneReady = ready
+        }
+        wakeListener.onCommand = { [weak self] recording in
+            guard let self, self.wakeCommandActive, self.mode == .listening else { return }
+            if DesktopPermissions.screenLocked { self.stop(); return }
+            self.wakeCommandActive = false
+            self.desktop.endPointing()
+            self.processVoiceRecording(recording, snapshot: self.captureScreen(pointing: true),
+                target: self.targetApplication(), token: self.operationID, stripWakeName: true)
+        }
+        wakeListener.onSilence = { [weak self] in
+            guard let self, self.wakeCommandActive else { return }
+            self.wakeCommandActive = false
+            self.desktop.endPointing()
+            self.lastVoiceStage = "wake_silence"
+            self.finishOperation(self.operationID)
+        }
+        wakeListener.onFailure = { [weak self] message in
+            guard let self else { return }
+            // Finishing a wake command changes mode to idle and reconciles
+            // synchronously. Latch first so that transition cannot queue a
+            // restart ahead of the failure's backoff or permanent-stop policy.
+            self.wakeUnavailable = true
+            if self.wakeCommandActive {
+                self.wakeCommandActive = false
+                self.desktop.endPointing()
+                self.finishOperation(self.operationID)
+            }
+            self.handleWakeFailure(message, retryable: self.wakeListener.lastFailure?.isRetryable ?? false)
+        }
+        wakeListener.$level.removeDuplicates().sink { [weak self] level in
+            guard let self, self.wakeCommandActive else { return }
+            self.voice.updateExternalLevel(level)
+        }.store(in: &wakeSubscriptions)
+        if persistenceEnabled {
+            for name in ["com.apple.screenIsLocked", "com.apple.screenIsUnlocked"] {
+                let observer = DistributedNotificationCenter.default().addObserver(forName: Notification.Name(name), object: nil, queue: .main) { [weak self] _ in
+                    MainActor.assumeIsolated {
+                        guard let self else { return }
+                        if DesktopPermissions.screenLocked {
+                            self.wakeTask?.cancel(); self.wakeTask = nil
+                            self.wakeListener.stop()
+                            if self.wakeCommandActive { self.stop() }
+                            self.reconcileWakeListener()
+                        } else {
+                            if self.wakeListener.lastFailure?.isRetryable == true { self.wakeUnavailable = false }
+                            self.reconcileWakeListener()
+                        }
+                        self.writeDiagnostics()
+                    }
+                }
+                wakeLockObservers.append(observer)
+            }
+        }
+    }
+
+    func retryVoiceActivation() {
+        guard !isBusy else { return }
+        if case .recognitionPermission? = wakeListener.lastFailure {
+            DesktopPermissions.openSettings(kind: "speech")
+        }
+        wakeRetryTask?.cancel(); wakeRetryTask = nil
+        wakeTask?.cancel(); wakeTask = nil
+        wakeStartID = UUID()
+        wakeListener.stop()
+        wakeUnavailable = false
+        wakeFailureMessage = nil
+        wakeRecovery.reset()
+        if !wakeWordEnabled { wakeWordEnabled = true }
+        else { reconcileWakeListener() }
+    }
+
+    private func handleWakeFailure(_ message: String, retryable: Bool) {
+        wakeUnavailable = true
+        wakeFailureMessage = runtimeCopy(message)
+        wakeWordStatus = wakeFailureMessage ?? message
+        if wakeRetryTask == nil, wakeWordEnabled, !isShuttingDown,
+           let delay = wakeRecovery.nextDelay(retryable: retryable, now: ProcessInfo.processInfo.systemUptime) {
+            wakeRetryTask = Task { [weak self] in
+                try? await Task.sleep(for: .seconds(delay))
+                guard !Task.isCancelled, let self else { return }
+                self.wakeRetryTask = nil
+                guard self.wakeWordEnabled, !self.isShuttingDown else { return }
+                self.wakeUnavailable = false
+                self.reconcileWakeListener()
+            }
+        }
+        writeDiagnostics()
+    }
+
+    private func reconcileWakeListener() {
+        guard wakeLifecycleReady else { return }
+        if wakeCommandActive, !wakeWordEnabled || isShuttingDown || DesktopPermissions.screenLocked {
+            wakeCommandActive = false
+            wakeListener.stop()
+            desktop.endPointing()
+            microphoneReady = false
+            endWorkActivity()
+            mode = .idle
+        }
+        if wakeCommandActive, mode == .listening { return }
+        guard wakeWordEnabled, isKeyConfigured, persistenceEnabled, liveEnabled, !isShuttingDown,
+              !showingOnboarding, mode == .idle, !DesktopPermissions.screenLocked else {
+            wakeStartID = UUID()
+            wakeTask?.cancel(); wakeTask = nil
+            wakeListener.stop()
+            wakeWordStatus = wakeWordEnabled
+                ? (wakeFailureMessage ?? ui("Paused", "Приостановлено"))
+                : ui("Voice activation is off", "Голосовой вызов выключен")
+            writeDiagnostics()
+            return
+        }
+        guard !wakeUnavailable, !wakeListener.isArmed, wakeTask == nil else { return }
+        let startID = UUID()
+        wakeStartID = startID
+        wakeWordStatus = ui("Starting voice activation", "Включаю голосовой вызов")
+        wakeTask = Task { [weak self] in
+            guard let self else { return }
+            defer {
+                if self.wakeStartID == startID {
+                    self.wakeTask = nil
+                    self.writeDiagnostics()
+                }
+            }
+            do {
+                try Task.checkCancellation()
+                guard self.wakeStartID == startID else { return }
+                try await self.wakeListener.start(locale: Locale(identifier: Locale.preferredLanguages.first ?? "ru-RU"))
+                try Task.checkCancellation()
+                guard self.wakeStartID == startID else { return }
+                self.wakeWordStatus = self.runtimeCopy(self.wakeListener.status)
+                self.writeDiagnostics()
+            } catch is CancellationError { if self.wakeStartID == startID { self.wakeListener.stop() } }
+            catch { if self.wakeStartID == startID, self.wakeFailureMessage == nil || self.wakeRetryTask == nil {
+                self.handleWakeFailure(error.localizedDescription,
+                    retryable: (error as? WakeWordError)?.isRetryable ?? false)
+            } }
+        }
+        writeDiagnostics()
     }
 
     private func failVoice(_ error: Error, token: UUID) {
@@ -1431,7 +1658,11 @@ final class AppModel: ObservableObject {
         diagnostic["transcriptionSeconds"] = lastTranscriptionSeconds
         diagnostic["voiceStage"] = lastVoiceStage
         diagnostic["microphoneReady"] = microphoneReady
-        diagnostic["voiceActivationEnabled"] = false
+        diagnostic["voiceActivationEnabled"] = wakeWordEnabled
+        diagnostic["wakeState"] = wakeListener.state.rawValue
+        diagnostic["wakeBackend"] = wakeListener.backend?.rawValue ?? "none"
+        diagnostic["wakeStatus"] = wakeWordStatus
+        diagnostic["wakeDetails"] = wakeListener.diagnosticValues
         diagnostic["voiceInputMode"] = "pushToTalk"
         diagnostic["backgroundVoiceOperation"] = backgroundVoiceOperation
         diagnostic["webSearchEnabled"] = webSearchEnabled
@@ -1635,6 +1866,9 @@ final class AppModel: ObservableObject {
         if saveConversation { saveCurrentConversation() }
         transcriptPreview = ""
         streamingReply = ""
+        wakeCommandActive = false
+        wakeTask?.cancel(); wakeTask = nil
+        wakeListener.stop()
         microphoneReady = false
         isPreviewingVoice = false
         cancelVoice()
@@ -1643,6 +1877,7 @@ final class AppModel: ObservableObject {
         voice.cancel(); desktop.stop(restoreDesktop:!preserveDesktop); streamedPlayer.stop(); player?.stop(); player = nil
         rejectPendingAction(); mode = .idle
         writeDiagnostics()
+        reconcileWakeListener()
     }
     private func finishOperation(_ token: UUID) {
         guard token == operationID else { return }
@@ -1650,10 +1885,12 @@ final class AppModel: ObservableObject {
         fileAccess.cancel()
         transcriptPreview = ""
         streamingReply = ""
+        wakeCommandActive = false
         voice.updateExternalLevel(0)
         cancelVoice()
         desktop.finishTaskDrawings()
         endWorkActivity(); mode = .idle; operationTask = nil; refreshUsage(); refreshPermissions(); writeDiagnostics()
+        reconcileWakeListener()
     }
     static func gameObjective(_ request: String, previousRequests: [String]) -> String {
         let followup = request.lowercased().trimmingCharacters(in: .whitespacesAndNewlines.union(.punctuationCharacters))
