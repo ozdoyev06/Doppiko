@@ -9,9 +9,36 @@ final class AgentGameLoopTests: XCTestCase {
     private let premature = "Fixture premature Done: the whole game task is complete."
 
     @MainActor
+    func testRejectedTextRestoreCannotBecomeSuccessfulCompletionEvidence() async throws {
+        let plan = taskCall(["action": "plan", "steps": ["Restore the earlier text"]], id: "restore_plan")
+        let inspect: [String: Any] = ["type": "function_call", "name": "read_ui", "call_id": "restore_ui", "arguments": "{}"]
+        let restore: [String: Any] = ["type": "function_call", "name": "edit_memory", "call_id": "restore_unknown",
+            "arguments": #"{"action":"restore","checkpoint_id":"00000000-0000-0000-0000-000000000001"}"#]
+        let claim = taskCall(["action": "update", "step": 1, "status": "completed",
+                              "observation": "The previous text was restored."], id: "restore_claim")
+        let blocker = "The requested earlier text has no saved checkpoint."
+        let blocked = taskCall(["action": "update", "step": 1, "status": "blocked", "observation": blocker], id: "restore_blocked")
+        // No independent post-action screenshot can supersede this refusal:
+        // isolate the failed report itself as potential completion evidence.
+        try await withFixture(replies: [calls([plan, inspect]), calls([restore]), calls([claim]),
+                                        answer(premature), calls([blocked]), answer("Restore is blocked")],
+                              screenEnabled: false, uiInspection: { _ in "Synthetic editable control is available." }) { model, _, captures in
+            model.send("Restore the earlier text.", showConversation: false)
+            await finish(model)
+            XCTAssertFalse(model.messages.contains { $0.role == .assistant && $0.text == premature })
+            XCTAssertTrue(model.lastError?.contains(blocker) == true)
+            XCTAssertEqual(AgentGameProtocol.requests.count, 6)
+            XCTAssertEqual(captures.count, 0)
+            XCTAssertTrue(AgentGameProtocol.requests.flatMap(allInputStrings).contains {
+                $0.contains("A fresh desktop image and computer access are required")
+            })
+        }
+    }
+
+    @MainActor
     func testOneCompletedLeaseCannotCommitPrematureGameCompletion() async throws {
         try await withFixture(replies: [calls([gameCall("W")]), answer(premature),
-                                        answer(premature), answer(premature)]) { model, game, captures in
+                                        answer(premature), answer(premature), answer(premature), answer(premature), answer(premature)]) { model, game, captures in
             model.send(request, showConversation: false, inputOrigin: .voice)
             await finish(model, advancing: game)
             XCTAssertTrue(game.held.isEmpty)
@@ -20,8 +47,8 @@ final class AgentGameLoopTests: XCTestCase {
                            "A short keyboard lease must not commit a false whole-task completion")
             XCTAssertGreaterThanOrEqual(AgentGameProtocol.requests.count, 3,
                                         "An empty final after one lease must actually re-enter the model loop")
-            XCTAssertLessThanOrEqual(AgentGameProtocol.requests.count, 5,
-                                     "Repeated text-only completion must stop without an unlimited paid loop")
+            XCTAssertEqual(AgentGameProtocol.requests.count, 7,
+                           "One bounded recovery separates the two groups of three premature finals")
             XCTAssertGreaterThanOrEqual(captures.count, 2)
             XCTAssertNotEqual(model.taskDetail, "Done")
             XCTAssertNotEqual(model.taskDetail, "Готово")

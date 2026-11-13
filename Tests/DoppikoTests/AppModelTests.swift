@@ -2,9 +2,19 @@ import XCTest
 @testable import Doppiko
 
 final class AppModelTests: XCTestCase {
+    @MainActor
+    func testRepeatedGameContinuationKeepsOriginalObjectiveButNotAcrossUnrelatedWork() {
+        XCTAssertTrue(AppModel.gameObjective("продолжай", previousRequests: ["Играй в Motor Coast", "продолжай", "continue"]).contains("Играй в Motor Coast"))
+        XCTAssertEqual(AppModel.gameObjective("continue", previousRequests: ["Играй в Motor Coast", "What is two plus two?", "continue"]), "continue")
+    }
+
     @MainActor func testOriginalArtworkGetsACanvasWithoutChangingScreenAnnotationIntent() {
         XCTAssertTrue(AppModel.requestCreatesDrawing("любой детский красивый рисунок"))
         XCTAssertTrue(AppModel.requestCreatesDrawing("Нарисуй домик и солнце"))
+        XCTAssertTrue(AppModel.requestCreatesDrawing("Draw a picture of a red circle."))
+        XCTAssertTrue(AppModel.requestCreatesDrawing("Create an original artwork of a circle."))
+        XCTAssertTrue(AppModel.requestCreatesDrawing("Нарисуй картину с кругом"))
+        XCTAssertFalse(AppModel.requestCreatesDrawing("Draw a circle on this picture."))
         XCTAssertFalse(AppModel.requestCreatesDrawing("Обведи иконку на экране"))
         XCTAssertFalse(AppModel.requestCreatesDrawing("Нарисуй стрелку на обоях"))
         XCTAssertFalse(AppModel.requestCreatesDrawing("Как нарисовать красивый рисунок?"))

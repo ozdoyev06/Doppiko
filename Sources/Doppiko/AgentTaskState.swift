@@ -23,6 +23,11 @@ struct AgentTaskEvidence: Codable, Equatable, Sendable {
     let step: Int?
     let tool: String?
     let text: String
+    /// Optional so older saved task data remains readable. Execution success
+    /// still does not independently verify the model's interpretation.
+    var succeeded: Bool? = nil
+    var surface: String? = nil
+    var revision: Int? = nil
 }
 
 enum AgentTaskStateError: LocalizedError {
@@ -62,7 +67,9 @@ struct AgentTaskState: Codable, Sendable {
     private(set) var checkpoints: [AgentTaskEvidence] = []
     private(set) var finalizationReminders = 0
     private var nextSequence = 0
-    private var lastToolObservation: AgentTaskEvidence?
+    // Optional for compatibility with task records saved before publication
+    // frontiers were tracked. Missing provenance must never imply visibility.
+    private var presentedToolObservations: [AgentTaskEvidence]?
     private var lastProgressSignature: String?
 
     init(objective: String) { self.objective = objective }
@@ -126,9 +133,13 @@ struct AgentTaskState: Codable, Sendable {
             if status != .completed {
                 steps[index].completionToolSequence = nil
                 steps[index].completionObservation = ""
-            } else if !note.isEmpty, let tool = lastToolObservation {
-                steps[index].completionToolSequence = tool.sequence
-                steps[index].completionObservation = note
+            } else if !note.isEmpty {
+                steps[index].completionToolSequence = nil
+                steps[index].completionObservation = ""
+                if let tool = completionEvidence(for: index + 1) {
+                    steps[index].completionToolSequence = tool.sequence
+                    steps[index].completionObservation = note
+                }
             }
             if !checkpoint.isEmpty {
                 checkpoints.append(newEvidence(source: .modelReport, step: index + 1, text: checkpoint))
@@ -144,21 +155,66 @@ struct AgentTaskState: Codable, Sendable {
     /// Caller-owned provenance: the model cannot set madeProgress through the
     /// tool schema. Reads are evidence but cannot replenish continuation credit.
     /// Repeated identical progress summaries also cannot replenish it forever.
-    mutating func recordToolObservation(tool: String, summary: String, madeProgress: Bool = false) {
+    mutating func recordToolObservation(tool: String, summary: String, madeProgress: Bool = false,
+                                        succeeded: Bool = true, surface: String? = nil, revision: Int? = nil,
+                                        step: Int? = nil, modelVisible: Bool = true) {
         guard isActive else { return }
         let name = Self.bounded(tool, maximum: 64)
         let text = Self.bounded(summary, maximum: Self.maximumObservationCharacters)
         guard !name.isEmpty, !text.isEmpty, name != "task_state" else { return }
-        let evidence = newEvidence(source: .toolResult, step: currentStepIndex, tool: name, text: text)
-        lastToolObservation = evidence
+        var evidence = newEvidence(source: .toolResult, step: step ?? currentStepIndex, tool: name, text: text)
+        evidence.succeeded = succeeded
+        evidence.surface = surface.map { Self.bounded($0, maximum: 160) }
+        evidence.revision = revision
+        // Production callers record results as not yet visible, then advance
+        // this frontier only when assembling the next actual model request.
+        if modelVisible { publish(evidence) }
         observations.append(evidence)
         observations = Array(observations.suffix(Self.maximumObservations))
         let readOnly: Set<String> = ["read_screen", "read_ui", "status", "web_search", "web_search_preview"]
         let signature = name + "\n" + text
-        if madeProgress, !readOnly.contains(name), signature != lastProgressSignature {
+        if succeeded, madeProgress, !readOnly.contains(name), signature != lastProgressSignature {
             finalizationReminders = 0
             lastProgressSignature = signature
         }
+    }
+
+    /// The bounded observations included in contextMessage have now been
+    /// attached to a model request. A desktop/canvas binding prevents evidence
+    /// from another surface or revision validating the next completion claim.
+    mutating func markObservationsPresented(surface: String? = nil, revision: Int? = nil) {
+        let binding = surface.map { Self.bounded($0, maximum: 160) }
+        // One request can contain both the canvas and the desktop. Publishing
+        // either must not erase the other, or make its unpresented evidence
+        // visible. A nil binding publishes unbound text reports only.
+        presentedToolObservations = (presentedToolObservations ?? []).filter { $0.surface != binding }
+        for evidence in observations where evidence.source == .toolResult
+            && evidence.surface == binding && evidence.revision == revision {
+            publish(evidence)
+        }
+    }
+
+    /// Call after a mutation or uncertain dispatch, before processing any
+    /// subsequent task_state calls from that same model reply. New results
+    /// cannot support completion until the model has actually received them.
+    mutating func invalidatePresentedObservation() {
+        presentedToolObservations = nil
+    }
+
+    private func completionEvidence(for step: Int) -> AgentTaskEvidence? {
+        guard let evidence = (presentedToolObservations ?? []).filter({ $0.step == step })
+            .max(by: { $0.sequence < $1.sequence }), evidence.succeeded != false else { return nil }
+        return evidence
+    }
+
+    private mutating func publish(_ evidence: AgentTaskEvidence) {
+        var presented = presentedToolObservations ?? []
+        presented.removeAll {
+            $0.surface == evidence.surface && ($0.revision != evidence.revision || $0.step == evidence.step)
+        }
+        presented.append(evidence)
+        presented.sort { $0.sequence < $1.sequence }
+        presentedToolObservations = Array(presented.suffix(Self.maximumObservations))
     }
 
     mutating func finalizationDecision() -> FinalizationDecision {

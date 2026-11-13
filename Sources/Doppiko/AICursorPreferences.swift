@@ -53,7 +53,7 @@ struct AICursorPreferences: Codable, Equatable {
         self.init(style: (try? values.decode(AICursorStyle.self, forKey: .style)) ?? .cursor,
                   size: (try? values.decode(AICursorSize.self, forKey: .size)) ?? .medium,
                   showsCaptions: (try? values.decode(Bool.self, forKey: .showsCaptions)) ?? true,
-                  controlMode: (try? values.decode(AICursorControlMode.self, forKey: .controlMode)) ?? .independent)
+                  controlMode: (try? values.decode(AICursorControlMode.self, forKey: .controlMode)) ?? .system)
     }
 }
 

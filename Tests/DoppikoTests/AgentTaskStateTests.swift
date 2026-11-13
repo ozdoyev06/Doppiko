@@ -91,6 +91,138 @@ final class AgentTaskStateTests: XCTestCase {
         XCTAssertFalse(state.steps[0].hasCompletionEvidence)
     }
 
+    func testOneToolResultCannotValidateAnotherStep() throws {
+        var state = try planned(["Inspect", "Change", "Verify"])
+        state.recordToolObservation(tool: "read_ui", summary: "The original value is visible")
+        try update(&state, step: 1, status: "completed", note: "Read the original value")
+        try update(&state, step: 2, status: "completed", note: "Changed the value")
+        try update(&state, step: 3, status: "completed", note: "Verified the changed value")
+        XCTAssertTrue(state.steps[0].hasCompletionEvidence)
+        XCTAssertFalse(state.steps[1].hasCompletionEvidence)
+        XCTAssertFalse(state.steps[2].hasCompletionEvidence)
+        XCTAssertFalse(state.hasCompletionEvidence)
+    }
+
+    func testRejectedOrUncertainResultCannotValidateCompletionOrReplenishReminders() throws {
+        var state = try planned(["Change the control"])
+        _ = state.finalizationDecision(); _ = state.finalizationDecision()
+        for report in ["Action was rejected", "Dispatch may have partially executed"] {
+            state.recordToolObservation(tool: "desktop_action", summary: report, madeProgress: true,
+                                        succeeded: false)
+            try update(&state, step: 1, status: "completed", note: "The requested value is set")
+            XCTAssertFalse(state.hasCompletionEvidence)
+            XCTAssertEqual(state.finalizationReminders, 2)
+            XCTAssertEqual(state.observations.last(where: { $0.source == .toolResult })?.succeeded, false)
+        }
+    }
+
+    func testNewResultsNeedToBePresentedBeforeTheyCanSupportCompletion() throws {
+        var state = try planned(["Inspect"])
+        state.recordToolObservation(tool: "read_ui", summary: "The requested control is visible",
+                                    modelVisible: false)
+        try update(&state, step: 1, status: "completed", note: "The control is visible")
+        XCTAssertFalse(state.hasCompletionEvidence, "The model has not received this result yet")
+        state.markObservationsPresented()
+        try update(&state, step: 1, status: "completed", note: "The returned observation lists the control")
+        XCTAssertTrue(state.hasCompletionEvidence)
+    }
+
+    func testCompletionMustMatchThePresentedSurfaceAndRevision() throws {
+        var state = try planned(["Verify artwork"])
+        state.recordToolObservation(tool: "canvas_action", summary: "Canvas revision 4 rendered",
+                                    surface: "canvas:artwork", revision: 4, modelVisible: false)
+        state.markObservationsPresented(surface: "desktop:target", revision: 4)
+        try update(&state, step: 1, status: "completed", note: "Artwork looks correct")
+        XCTAssertFalse(state.hasCompletionEvidence, "A desktop image cannot stand in for the artwork")
+        state.markObservationsPresented(surface: "canvas:artwork", revision: 5)
+        try update(&state, step: 1, status: "completed", note: "Artwork looks correct")
+        XCTAssertFalse(state.hasCompletionEvidence, "An old canvas revision cannot verify a newer edit")
+        state.markObservationsPresented(surface: "canvas:artwork", revision: 4)
+        try update(&state, step: 1, status: "completed", note: "Inspected the returned artwork revision 4")
+        XCTAssertTrue(state.hasCompletionEvidence)
+        state.markObservationsPresented(surface: "canvas:artwork", revision: 5)
+        try update(&state, step: 1, status: "completed", note: "A newer artwork revision is correct")
+        XCTAssertFalse(state.hasCompletionEvidence, "Publishing a newer revision retires the old visible evidence")
+    }
+
+    func testUnboundTextPublicationCannotPublishCanvasEvidence() throws {
+        var state = try planned(["Verify artwork"])
+        state.recordToolObservation(tool: "canvas_action", summary: "Artwork revision 4 rendered",
+                                    surface: "canvas:artwork", revision: 4, modelVisible: false)
+        state.markObservationsPresented()
+        try update(&state, step: 1, status: "completed", note: "Artwork looks correct")
+        XCTAssertFalse(state.hasCompletionEvidence, "Text-only input did not present the canvas image")
+        state.markObservationsPresented(surface: "desktop:target", revision: 4)
+        try update(&state, step: 1, status: "completed", note: "Artwork looks correct")
+        XCTAssertFalse(state.hasCompletionEvidence, "A desktop binding cannot publish canvas evidence")
+        state.markObservationsPresented(surface: "canvas:artwork", revision: 4)
+        try update(&state, step: 1, status: "completed", note: "Inspected artwork revision 4")
+        XCTAssertTrue(state.hasCompletionEvidence)
+    }
+
+    func testMixedCanvasDesktopAndTextReportsKeepIndependentEvidenceBindings() throws {
+        var state = try planned(["Verify artwork", "Verify desktop", "Inspect file report"])
+        state.recordToolObservation(tool: "canvas_action", summary: "Canvas revision 4 rendered",
+                                    surface: "canvas:artwork", revision: 4, step: 1, modelVisible: false)
+        state.recordToolObservation(tool: "read_screen", summary: "Desktop frame 9 captured",
+                                    surface: "desktop:target", revision: 9, step: 2, modelVisible: false)
+        state.recordToolObservation(tool: "file_action", summary: "The requested file exists",
+                                    step: 3, modelVisible: false)
+        state.markObservationsPresented(surface: "canvas:artwork", revision: 4)
+        state.markObservationsPresented(surface: "desktop:target", revision: 9)
+        try update(&state, step: 1, status: "completed", note: "Inspected the artwork image")
+        try update(&state, step: 2, status: "completed", note: "Inspected the current desktop frame")
+        try update(&state, step: 3, status: "completed", note: "Read the file report")
+        XCTAssertTrue(state.steps[0].hasCompletionEvidence)
+        XCTAssertTrue(state.steps[1].hasCompletionEvidence)
+        XCTAssertFalse(state.steps[2].hasCompletionEvidence, "Neither image publishes an unbound file report")
+        state.markObservationsPresented()
+        try update(&state, step: 3, status: "completed", note: "Read the presented file report")
+        XCTAssertTrue(state.hasCompletionEvidence)
+        state.markObservationsPresented(surface: "canvas:artwork", revision: 5)
+        try update(&state, step: 1, status: "completed", note: "The new artwork is correct")
+        XCTAssertFalse(state.steps[0].hasCompletionEvidence)
+        try update(&state, step: 2, status: "completed", note: "The desktop frame remains visible")
+        XCTAssertTrue(state.steps[1].hasCompletionEvidence, "Updating canvas publication must retain the desktop frame")
+        state.invalidatePresentedObservation()
+        try update(&state, step: 2, status: "completed", note: "The desktop is still correct after a mutation")
+        try update(&state, step: 3, status: "completed", note: "The file is still correct after a mutation")
+        XCTAssertFalse(state.steps[1].hasCompletionEvidence)
+        XCTAssertFalse(state.steps[2].hasCompletionEvidence)
+    }
+
+    func testMutationInvalidatesPreviouslyPresentedEvidenceWithinTheSameReply() throws {
+        var state = try planned(["Change and verify"])
+        state.recordToolObservation(tool: "read_screen", summary: "Before changing the control",
+                                    surface: "desktop:target", revision: 1)
+        state.markObservationsPresented(surface: "desktop:target", revision: 1)
+        state.invalidatePresentedObservation()
+        state.recordToolObservation(tool: "desktop_action", summary: "Control dispatched",
+                                    surface: "desktop:target", revision: 2, modelVisible: false)
+        try update(&state, step: 1, status: "completed", note: "The changed control is correct")
+        XCTAssertFalse(state.hasCompletionEvidence)
+        state.recordToolObservation(tool: "read_screen", summary: "Current changed control attached",
+                                    surface: "desktop:target", revision: 2, modelVisible: false)
+        state.markObservationsPresented(surface: "desktop:target", revision: 2)
+        try update(&state, step: 1, status: "completed", note: "Current image shows the requested value")
+        XCTAssertTrue(state.hasCompletionEvidence)
+        state.invalidatePresentedObservation()
+        try update(&state, step: 1, status: "completed", note: "A new unobserved change is also correct")
+        XCTAssertFalse(state.hasCompletionEvidence, "A new claim must not retain provenance from an old claim")
+    }
+
+    func testExplicitExecutionStepSurvivesLaterBookkeepingChanges() throws {
+        var state = try planned(["Change", "Verify"])
+        try update(&state, step: 2, status: "in_progress")
+        state.recordToolObservation(tool: "desktop_action", summary: "Result belongs to step 1",
+                                    step: 1, modelVisible: false)
+        state.markObservationsPresented()
+        try update(&state, step: 2, status: "completed", note: "Verified")
+        XCTAssertFalse(state.steps[1].hasCompletionEvidence)
+        try update(&state, step: 1, status: "completed", note: "The earlier action executed")
+        XCTAssertTrue(state.steps[0].hasCompletionEvidence)
+    }
+
     func testTwoRemindersThenBlockWithoutUnboundedExtraCalls() throws {
         var state = try planned()
         for expected in 1...2 {

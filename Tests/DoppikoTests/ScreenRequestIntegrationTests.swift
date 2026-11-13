@@ -1,3 +1,4 @@
+import AppKit
 import CoreGraphics
 import Foundation
 import ImageIO
@@ -5,6 +6,102 @@ import XCTest
 @testable import Doppiko
 
 final class ScreenRequestIntegrationTests: XCTestCase {
+    @MainActor
+    func testDrawingCannotFinishWithProseBeforeCreatingItsArtifact() async throws {
+        _ = NSApplication.shared
+        let workspace = DrawingWorkspace()
+        let title = "Canvas artifact " + UUID().uuidString
+        try await withModel(replies: [answer("Premature drawing done"),
+            toolCall("canvas_action", ["action": "create", "title": title, "shapes": [
+                ["type": "rect", "x": 40, "y": 50, "width": 200, "height": 160, "fill": "#2040D0"]]]),
+            answer("Verified the created artwork")],
+            capture: { _ in XCTFail("Original artwork needs no desktop capture"); throw DesktopError.captureFailed }, workspace: workspace) { model in
+            model.computerEnabled = true; model.screenEnabled = false
+            model.send("Draw a picture of a blue rectangle.", showConversation: false)
+            await finish(model)
+            defer {
+                if let window = NSApp.windows.first(where: { $0.title == "Doppiko — " + title }) {
+                    window.delegate = nil; window.orderOut(nil); window.close()
+                }
+            }
+            XCTAssertNil(model.lastError)
+            XCTAssertEqual(ScreenFixtureProtocol.requests.count, 3)
+            XCTAssertTrue(workspace.hasDocument)
+            XCTAssertEqual(workspace.shapeCount, 1)
+            XCTAssertFalse(model.messages.contains { $0.role == .assistant && $0.text == "Premature drawing done" })
+            XCTAssertEqual(model.messages.last?.text, "Verified the created artwork")
+            XCTAssertFalse(imageURLs(try XCTUnwrap(ScreenFixtureProtocol.requests.last)).isEmpty)
+        }
+    }
+
+    @MainActor
+    func testDrawingRenderSurvivesBookkeepingAndDesktopCaptureEvenWhenWindowIsHidden() async throws {
+        _ = NSApplication.shared
+        let workspace = DrawingWorkspace()
+        let title = "Canvas pipeline " + UUID().uuidString
+        let create = toolCall("canvas_action", ["action": "create", "title": title, "shapes": [
+            ["type": "ellipse", "x": 50, "y": 60, "width": 200, "height": 180, "fill": "#E02030"]]])
+        let desktop = try makeSnapshot()
+        try await withModel(replies: [create, toolCall("task_state", ["action": "status"]),
+                                     readScreenCall(), answer("The red circle is verified in the document render.")],
+                            capture: { _ in desktop }, workspace: workspace) { model in
+            model.computerEnabled = true
+            model.prepareForScreenCapture = {
+                NSApp.windows.first(where: { $0.title == "Doppiko — " + title })?.orderOut(nil)
+            }
+            model.send("Draw a picture of a red circle.", showConversation: false)
+            await finish(model)
+            defer {
+                if let window = NSApp.windows.first(where: { $0.title == "Doppiko — " + title }) {
+                    window.delegate = nil; window.orderOut(nil); window.close()
+                }
+            }
+            XCTAssertNil(model.lastError)
+            XCTAssertEqual(ScreenFixtureProtocol.requests.count, 4)
+            XCTAssertFalse(workspace.isVisible)
+            let pngURL = "data:image/png;base64," + (try workspace.snapshotPNGData()).base64EncodedString()
+            for request in ScreenFixtureProtocol.requests.dropFirst() {
+                XCTAssertTrue(imageURLs(request).contains(pngURL), "A bookkeeping or desktop round must not drop artwork")
+            }
+            let final = try XCTUnwrap(ScreenFixtureProtocol.requests.last)
+            XCTAssertTrue(imageURLs(final).contains(desktop.dataURL))
+            XCTAssertEqual(imageURLs(final).filter { $0 == pngURL }.count, 1)
+        }
+    }
+
+    @MainActor
+    func testCanvasRenderSurvivesPlanCompletionReminderWithoutScreenPermission() async throws {
+        _ = NSApplication.shared
+        let workspace = DrawingWorkspace()
+        let title = "Canvas reminder " + UUID().uuidString
+        try await withModel(replies: [toolCall("task_state", ["action": "plan", "steps": ["Draw and verify"]]),
+            toolCall("canvas_action", ["action": "create", "title": title, "shapes": [
+                ["type": "rect", "x": 50, "y": 60, "width": 200, "height": 180, "fill": "#2040D0"]]]),
+            answer("Premature completion"),
+            toolCall("task_state", ["action": "update", "step": 1, "status": "completed", "observation": "The attached render shows the blue rectangle."]),
+            answer("Verified blue rectangle")], capture: { _ in XCTFail("Canvas verification needs no screen permission"); throw DesktopError.screenPermission }, workspace: workspace) { model in
+            model.computerEnabled = true; model.screenEnabled = false
+            model.send("Draw a picture of a blue rectangle.", showConversation: false)
+            await finish(model)
+            defer {
+                if let window = NSApp.windows.first(where: { $0.title == "Doppiko — " + title }) {
+                    window.delegate = nil; window.orderOut(nil); window.close()
+                }
+            }
+            XCTAssertNil(model.lastError)
+            XCTAssertEqual(model.messages.last?.text, "Verified blue rectangle")
+            XCTAssertFalse(model.messages.contains { $0.role == .assistant && $0.text == "Premature completion" })
+            let pngURL = "data:image/png;base64," + (try workspace.snapshotPNGData()).base64EncodedString()
+            for request in ScreenFixtureProtocol.requests.dropFirst(2) { XCTAssertTrue(imageURLs(request).contains(pngURL)) }
+        }
+    }
+
+    private func toolCall(_ name: String, _ arguments: [String: Any]) -> [String: Any] {
+        let encoded = (try? JSONSerialization.data(withJSONObject: arguments)).flatMap { String(data: $0, encoding: .utf8) } ?? "{}"
+        return ["id": UUID().uuidString, "status": "completed", "usage": ["input_tokens": 100, "output_tokens": 20],
+                "output": [["type": "function_call", "status": "completed", "name": name, "call_id": UUID().uuidString, "arguments": encoded]]]
+    }
+
     @MainActor
     func testOriginalComparisonEvidenceSurvivesFreshReadScreenWithoutReplacingCurrentActionImage() async throws {
         var original = try makeSnapshot()
@@ -531,6 +628,7 @@ final class ScreenRequestIntegrationTests: XCTestCase {
 
     @MainActor
     private func withModel(replies: [[String:Any]], capture: @escaping (Bool) throws -> DesktopSnapshot,
+                           workspace: DrawingWorkspace? = nil,
                            body: @MainActor (AppModel) async throws -> Void) async throws {
         let suite = "ScreenRequestIntegrationTests.\(UUID())"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
@@ -548,7 +646,7 @@ final class ScreenRequestIntegrationTests: XCTestCase {
         let client = OpenAIClient(ledger: ledger, rateLimitGate: APIRateLimitGate(defaults: defaults),
                                   keyProvider: { "test-key" }, session: session)
         let model = AppModel(persistenceEnabled: false, userDefaults: defaults, networkEnabled: true,
-                             client: client, screenCapture: capture)
+                             client: client, screenCapture: capture, drawingWorkspace: workspace)
         model.soundEnabled = false
         model.computerEnabled = false
         model.decisionsEnabled = false

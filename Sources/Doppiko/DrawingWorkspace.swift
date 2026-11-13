@@ -18,13 +18,17 @@ final class DrawingWorkspace: NSObject, NSWindowDelegate {
     private func t(_ en: String, _ ru: String) -> String { language.text(en, ru) }
     private var title = "Drawing"
 
+    /// A minimized or covered window still owns an editable document and can
+    /// provide its exact rendered artwork for model verification.
+    var hasDocument: Bool { window != nil }
+    private(set) var revision = 0
     var shapeCount: Int { document.shapes.count }
-    var isVisible: Bool { window?.isVisible == true }
+    var isVisible: Bool { window?.isVisible == true && window?.isMiniaturized == false }
 
     func perform(_ arguments: [String: Any]) async throws -> String {
         try Task.checkCancellation()
         guard let action = arguments["action"] as? String else {
-            throw CanvasValidationError.invalid("action must be create, add, clear or undo.")
+            throw CanvasValidationError.invalid("action must be create, add, clear, undo, inspect or reveal.")
         }
         var added = 0
         var duration: TimeInterval = 0
@@ -37,21 +41,21 @@ final class DrawingWorkspace: NSObject, NSWindowDelegate {
             } else { shapes = [] }
             let newTitle = try Self.validatedTitle(arguments["title"])
             // Validate the whole request before replacing unsaved artwork.
+            let changed = !hasDocument || document.shapes != shapes || title != newTitle
             try document.replace(with: shapes)
             title = newTitle
             makeWindowIfNeeded()
+            if changed { revision += 1 }
             window?.title = "Doppiko — " + title
             duration = canvas?.setShapes(document.shapes, animatingFrom: 0) ?? 0
-            window?.makeKeyAndOrderFront(nil)
-            NSApp.activate(ignoringOtherApps: true)
             added = shapes.count
         case "add":
             guard window != nil else { throw CanvasValidationError.invalid("Create a drawing workspace first.") }
             let shapes = try CanvasShape.parseBatch(arguments["shapes"])
             let previousCount = document.shapes.count
             try document.add(shapes)
+            revision += 1
             duration = canvas?.setShapes(document.shapes, animatingFrom: previousCount) ?? 0
-            window?.orderFront(nil)
             added = shapes.count
         case "clear":
             guard window != nil else { throw CanvasValidationError.invalid("No drawing workspace is open.") }
@@ -59,19 +63,31 @@ final class DrawingWorkspace: NSObject, NSWindowDelegate {
         case "undo":
             guard window != nil else { throw CanvasValidationError.invalid("No drawing workspace is open.") }
             undo()
+        case "inspect", "reveal":
+            guard hasDocument else { throw CanvasValidationError.invalid("No drawing workspace is open.") }
         default:
-            throw CanvasValidationError.invalid("action must be create, add, clear or undo.")
+            throw CanvasValidationError.invalid("action must be create, add, clear, undo, inspect or reveal.")
         }
+        if action != "inspect" { revealWindow() }
         refreshControls()
         if duration > 0 {
             do { try await Task.sleep(nanoseconds: UInt64(duration * 1_000_000_000)) }
             catch { canvas?.finishAnimation(); throw error }
         }
         try Task.checkCancellation()
+        if action != "inspect" {
+            canvas?.finishAnimation()
+            window?.displayIfNeeded()
+        }
         let state: [String: Any] = [
             "action": action, "width": 1000, "height": 700,
             "shapeCount": document.shapes.count, "added": added,
             "undoAvailable": document.canUndo, "visible": isVisible,
+            "minimized": window?.isMiniaturized == true,
+            "onActiveSpace": window?.isOnActiveSpace == true,
+            "windowPixelsVisible": window?.occlusionState.contains(.visible) == true,
+            "verificationImageSource": "canvas_document",
+            "revision": revision,
             "title": title, "saved": false
         ]
         let data = try JSONSerialization.data(withJSONObject: state, options: [.sortedKeys])
@@ -81,25 +97,8 @@ final class DrawingWorkspace: NSObject, NSWindowDelegate {
     /// Exact logical resolution, without toolbar, window frame or display scale.
     /// Merely obtaining PNG bytes never exports a file or uploads an image.
     func snapshotPNGData() throws -> Data {
-        guard window != nil else { throw CanvasValidationError.invalid("No drawing workspace is open.") }
-        guard let bitmap = NSBitmapImageRep(bitmapDataPlanes: nil,
-                pixelsWide: 1000, pixelsHigh: 700, bitsPerSample: 8,
-                samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
-                colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0),
-              let bitmapContext = NSGraphicsContext(bitmapImageRep: bitmap) else {
-            throw CanvasValidationError.invalid("Unable to render the drawing.")
-        }
-        let cg = bitmapContext.cgContext
-        cg.translateBy(x: 0, y: 700)
-        cg.scaleBy(x: 1, y: -1)
-        NSGraphicsContext.saveGraphicsState()
-        NSGraphicsContext.current = NSGraphicsContext(cgContext: cg, flipped: true)
-        defer { NSGraphicsContext.restoreGraphicsState() }
-        CanvasRenderer.draw(document.shapes.map { ($0, 1.0) }, in: CGRect(x: 0, y: 0, width: 1000, height: 700))
-        guard let data = bitmap.representation(using: .png, properties: [:]) else {
-            throw CanvasValidationError.invalid("Unable to encode the drawing.")
-        }
-        return data
+        guard hasDocument else { throw CanvasValidationError.invalid("No drawing workspace is open.") }
+        return try CanvasSnapshotRenderer.pngData(for: document.shapes)
     }
 
     /// Explicit QA export only. User exports go through the native save panel.
@@ -114,6 +113,16 @@ final class DrawingWorkspace: NSObject, NSWindowDelegate {
         return false
     }
 
+    private func revealWindow() {
+        guard let window else { return }
+        // Ordering a miniaturized window front does not restore it. Every
+        // explicit canvas operation reveals its result, including after Close.
+        if window.isMiniaturized { window.deminiaturize(nil) }
+        NSApp.unhide(nil)
+        window.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
+    }
+
     private func makeWindowIfNeeded() {
         guard window == nil else { return }
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1000, height: 744),
@@ -121,6 +130,9 @@ final class DrawingWorkspace: NSObject, NSWindowDelegate {
         window.title = "Doppiko — " + title
         window.minSize = NSSize(width: 640, height: 492)
         window.isReleasedWhenClosed = false
+        // A drawing is a primary document in Stage Manager. Move it to the
+        // current Space when explicitly requested, without making it an overlay.
+        window.collectionBehavior = [.primary, .moveToActiveSpace]
         window.backgroundColor = .white
         window.appearance = NSAppearance(named: .darkAqua)
         window.standardWindowButton(.closeButton)?.isHidden = true
@@ -186,12 +198,14 @@ final class DrawingWorkspace: NSObject, NSWindowDelegate {
     }
 
     private func clear() {
+        if !document.shapes.isEmpty { revision += 1 }
         document.clear(); _ = canvas?.setShapes(document.shapes)
         refreshControls()
     }
 
     private func undo() {
-        document.undo(); _ = canvas?.setShapes(document.shapes)
+        if document.undo() { revision += 1 }
+        _ = canvas?.setShapes(document.shapes)
         refreshControls()
     }
 
@@ -219,6 +233,33 @@ final class DrawingWorkspace: NSObject, NSWindowDelegate {
         let title = string.unicodeScalars.filter { !CharacterSet.controlCharacters.contains($0) }
             .map(String.init).joined().trimmingCharacters(in: .whitespacesAndNewlines)
         return title.isEmpty ? DoppikoUserProfile.load().language.text("Drawing", "Рисунок") : title
+    }
+}
+
+/// Render the completed document rather than capturing its window. This works
+/// without a display, during animation, or while another app covers the canvas.
+@MainActor
+enum CanvasSnapshotRenderer {
+    static func pngData(for shapes: [CanvasShape]) throws -> Data {
+        let width = Int(CanvasShape.width), height = Int(CanvasShape.height)
+        guard let colorSpace = CGColorSpace(name: CGColorSpace.sRGB),
+              let cg = CGContext(data: nil, width: width, height: height,
+                bitsPerComponent: 8, bytesPerRow: width * 4, space: colorSpace,
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else {
+            throw CanvasValidationError.invalid("Unable to render the drawing.")
+        }
+        cg.translateBy(x: 0, y: CGFloat(height))
+        cg.scaleBy(x: 1, y: -1)
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = NSGraphicsContext(cgContext: cg, flipped: true)
+        defer { NSGraphicsContext.restoreGraphicsState() }
+        CanvasRenderer.draw(shapes.map { ($0, 1.0) },
+                            in: CGRect(x: 0, y: 0, width: width, height: height))
+        guard let image = cg.makeImage(),
+              let data = NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:]) else {
+            throw CanvasValidationError.invalid("Unable to encode the drawing.")
+        }
+        return data
     }
 }
 
