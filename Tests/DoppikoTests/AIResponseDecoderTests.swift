@@ -100,12 +100,12 @@ final class AIResponseDecoderTests: XCTestCase {
     func testDrawingOutputLimitIsBoundedAndReservationMatchesTheSameLimit() {
         XCTAssertEqual(OpenAIClient.outputTokenLimit(reasoningEffort: "none"), 800)
         XCTAssertEqual(OpenAIClient.outputTokenLimit(reasoningEffort: "low"), 1600)
-        XCTAssertEqual(OpenAIClient.outputTokenLimit(reasoningEffort: "none", maxOutputTokens: 100_000), 4096)
+        XCTAssertEqual(OpenAIClient.outputTokenLimit(reasoningEffort: "none", maxOutputTokens: 100_000), 32_768)
         XCTAssertEqual(OpenAIClient.outputTokenLimit(reasoningEffort: "low", maxOutputTokens: -1), 256)
         let normal = OpenAIClient.reservationEstimate(input: [], tools: [], instructions: "")
-        let drawing = OpenAIClient.reservationEstimate(input: [], tools: [], instructions: "", maxOutputTokens: 4096)
+        let drawing = OpenAIClient.reservationEstimate(input: [], tools: [], instructions: "", maxOutputTokens: 32_768)
         let excessive = OpenAIClient.reservationEstimate(input: [], tools: [], instructions: "", maxOutputTokens: 100_000)
         XCTAssertEqual(drawing, excessive, accuracy: 0.0000001)
-        XCTAssertEqual(drawing - normal, Double(4096 - 800) * 5 / 1_000_000, accuracy: 0.0000001)
+        XCTAssertEqual(drawing - normal, Double(32_768 - 800) * 5 / 1_000_000, accuracy: 0.0000001)
     }
 }

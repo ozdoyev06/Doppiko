@@ -85,7 +85,7 @@ enum OpenAIError: LocalizedError {
         case .keychain: return "Не удалось открыть системный Keychain. Разрешите Doppiko доступ к ключу."
         case .budget(let message): return message
         case .invalidResponse: return "OpenAI вернул ответ в неподдерживаемом формате. Уточните запрос."
-        case .responseOutputLimit: return "Ответ OpenAI достиг лимита длины. Команды этого ответа не выполнены. Разбейте рисунок или задачу на более короткие шаги."
+        case .responseOutputLimit: return "Ответ OpenAI достиг лимита длины. Незавершённые команды не выполнены. Уже выполненные шаги сохранены; продолжите задачу меньшими шагами."
         case .responseIncomplete: return "OpenAI не завершил ответ. Команды этого ответа не выполнены. Уточните следующий короткий шаг."
         case .responseFiltered: return "OpenAI остановил формирование ответа фильтром. Переформулируйте запрос."
         case .responseFailed: return "OpenAI не завершил обработку запроса. Команды этого ответа не выполнены. Попробуйте позже."
@@ -662,32 +662,61 @@ final class OpenAIClient {
                  onPublicSpeech: (@MainActor (AISpeechTextUpdate) -> Void)? = nil) async throws -> AIReply {
         ResponseTransportTrace.note("respond.enter")
         let streaming = onTextDelta != nil || onPublicSpeech != nil
-        let prepared = try prepareResponse(input: input, previousResponseID: previousResponseID, tools: tools,
-                                           instructions: instructions, reasoningEffort: reasoningEffort,
-                                           maxOutputTokens: maxOutputTokens, streaming: streaming)
-        let json: [String: Any]
-        if streaming {
-            json = try await postResponseStream(payload: prepared.payload, key: prepared.key, reservation: prepared.reservation,
-                                                onTextDelta: onTextDelta, onPublicSpeech: onPublicSpeech)
-        } else {
-            json = try await postJSON("responses", payload: prepared.payload, key: prepared.key, reservation: prepared.reservation)
+        var nextLimit = maxOutputTokens
+        var nextInstructions = instructions
+        var recoveryAttempts = 0
+        var totalUsage = AIUsage(model: Self.model)
+        while true {
+            let prepared = try prepareResponse(input: input, previousResponseID: previousResponseID, tools: tools,
+                                               instructions: nextInstructions, reasoningEffort: reasoningEffort,
+                                               maxOutputTokens: nextLimit, streaming: streaming)
+            let json: [String: Any]
+            if streaming {
+                json = try await postResponseStream(payload: prepared.payload, key: prepared.key, reservation: prepared.reservation,
+                                                    onTextDelta: onTextDelta, onPublicSpeech: onPublicSpeech)
+            } else {
+                json = try await postJSON("responses", payload: prepared.payload, key: prepared.key, reservation: prepared.reservation)
+            }
+            let usage = AIUsage(json: json["usage"] as? [String: Any] ?? [:], model: Self.model)
+            let searches = AIWebSearchPricing.counts(in: json)
+            let searchCost = Double(searches.search + searches.uncertain) * AIWebSearchPricing.searchCallUSD
+            // Incomplete generations are billable too. Settle this attempt
+            // before independently reserving any larger recovery request.
+            ledger.settle(prepared.reservation, actual: usage.inputTokens > 0 || usage.outputTokens > 0 ? usage.estimatedCost + searchCost : prepared.reservation.amount)
+            totalUsage.inputTokens += usage.inputTokens
+            totalUsage.outputTokens += usage.outputTokens
+            totalUsage.cachedInputTokens += usage.cachedInputTokens
+            totalUsage.cacheWriteTokens += usage.cacheWriteTokens
+            var metadata = AIResponseMetadata(json: json).diagnosticValues
+            metadata["maxOutputTokens"] = prepared.outputLimit
+            metadata["outputRecoveryAttempts"] = recoveryAttempts
+            metadata["totalInputTokens"] = totalUsage.inputTokens
+            metadata["totalOutputTokens"] = totalUsage.outputTokens
+            metadata["time"] = Date().timeIntervalSince1970
+            UserDefaults.standard.set(metadata, forKey: "doppiko.lastResponseMetadata")
+            try Task.checkCancellation()
+            if let recoveredLimit = AIOutputRecoveryPolicy.recoveryLimit(response: json, tools: tools,
+                    currentLimit: prepared.outputLimit, recoveryAttempts: recoveryAttempts) {
+                recoveryAttempts += 1
+                nextLimit = recoveredLimit
+                nextInstructions = [instructions, AIOutputRecoveryPolicy.retryInstructions].compactMap { $0 }.joined(separator: "\n\n")
+                onTextDelta?("")
+                onStatus?("Ответ не поместился · повторяю с полными командами меньшими шагами")
+                try Task.checkCancellation()
+                continue
+            }
+            let reply = try AIResponseDecoder.decode(json)
+            onTextDelta?(reply.text)
+            if let id = json["id"] as? String {
+                // Only the completed generation belongs to this response ID;
+                // the discarded attempt is usage, not conversation context.
+                contextTokenEstimate[id] = usage.inputTokens > 0 ? usage.inputTokens + usage.outputTokens
+                    : prepared.context + prepared.estimatedTokens + prepared.outputLimit
+                if contextTokenEstimate.count > 40 { contextTokenEstimate = [id: contextTokenEstimate[id]!] }
+            }
+            return AIReply(text: reply.text, calls: reply.calls, responseID: reply.responseID,
+                           usage: totalUsage, citations: reply.citations, searchCallCount: reply.searchCallCount)
         }
-        let usage = AIUsage(json: json["usage"] as? [String: Any] ?? [:], model: Self.model)
-        let searches = AIWebSearchPricing.counts(in: json)
-        let searchCost = Double(searches.search + searches.uncertain) * AIWebSearchPricing.searchCallUSD
-        ledger.settle(prepared.reservation, actual: usage.inputTokens > 0 || usage.outputTokens > 0 ? usage.estimatedCost + searchCost : prepared.reservation.amount)
-        var metadata = AIResponseMetadata(json: json).diagnosticValues
-        metadata["maxOutputTokens"] = prepared.outputLimit
-        metadata["time"] = Date().timeIntervalSince1970
-        UserDefaults.standard.set(metadata, forKey: "doppiko.lastResponseMetadata")
-        let reply = try AIResponseDecoder.decode(json)
-        onTextDelta?(reply.text)
-        if let id = json["id"] as? String {
-            contextTokenEstimate[id] = usage.inputTokens > 0 ? usage.inputTokens + usage.outputTokens
-                : prepared.context + prepared.estimatedTokens + prepared.outputLimit
-            if contextTokenEstimate.count > 40 { contextTokenEstimate = [id: contextTokenEstimate[id]!] }
-        }
-        return reply
     }
 
     private struct PreparedResponse {
@@ -1490,7 +1519,7 @@ final class OpenAIClient {
                                    maxOutputTokens: maxOutputTokens)
     }
     nonisolated static func outputTokenLimit(reasoningEffort: String, maxOutputTokens: Int? = nil) -> Int {
-        min(4096, max(256, maxOutputTokens ?? (reasoningEffort == "none" ? 800 : 1600)))
+        AIOutputRecoveryPolicy.outputLimit(reasoningEffort: reasoningEffort, requested: maxOutputTokens)
     }
     nonisolated private static func reservationEstimate(estimatedInputTokens: Int, tools: [[String:Any]], instructions: String,
                                              reasoningEffort: String, maxOutputTokens: Int? = nil) -> Double {
