@@ -48,7 +48,7 @@ final class GameInputController {
 
     func perform(_ request: GameInputRequest, snapshot: DesktopSnapshot? = nil, targetPID: pid_t? = nil) async throws -> String {
         switch request.action {
-        case .release: stop(); return "{\"status\":\"released\",\"message\":\"Doppiko-owned game keys released.\"}"
+        case .release: stop(); return "{\"status\":\"released\",\"scope\":\"input_lease\",\"taskComplete\":false,\"message\":\"Doppiko-owned game keys released. This does not complete the user's game task.\"}"
         case .status: return statusString
         case .perform: break
         }
@@ -157,6 +157,9 @@ private final class GameInputSessionCore: @unchecked Sendable {
     private var session: Session?
     private var owned: Set<GameInputKey> = []
     private var postedInSession: Set<GameInputKey> = []
+    private var keyDownCount = 0
+    private var controlledSeconds: TimeInterval = 0
+    private var lastControlAccounting: TimeInterval?
     private var lastStatus = "idle"
 
     init(io: GameInputIO, clock: @escaping @Sendable () -> TimeInterval, automaticallySchedules: Bool) {
@@ -166,7 +169,7 @@ private final class GameInputSessionCore: @unchecked Sendable {
     var isRunning: Bool { lock.lock(); defer { lock.unlock() }; return session != nil }
     var statusString: String {
         lock.lock(); defer { lock.unlock() }
-        var object: [String: Any] = ["status": session == nil ? lastStatus : "running",
+        var object: [String: Any] = ["status": session == nil ? lastStatus : "running", "scope": "input_lease", "taskComplete": false,
             "heldKeys": owned.map(\.rawValue).sorted(), "roles": session?.roles.map { $0.lease.role.rawValue } ?? []]
         if let session {
             object["targetBundleID"] = session.bundle
@@ -190,6 +193,9 @@ private final class GameInputSessionCore: @unchecked Sendable {
             guard now.isFinite else { continuation.resume(throwing: GameInputError.invalid("Invalid input clock.")); return }
             guard !Task.isCancelled else { continuation.resume(throwing: CancellationError()); return }
             postedInSession = []
+            keyDownCount = 0
+            controlledSeconds = 0
+            lastControlAccounting = now
             session = .init(generation: generation, pid: targetPID, bundle: bundle, started: now,
                 roles: roles.map { .init(lease: $0, deadline: now + $0.duration) }, continuation: continuation)
             lastStatus = "running"
@@ -252,11 +258,21 @@ private final class GameInputSessionCore: @unchecked Sendable {
             }
             owned.insert(key)
             postedInSession.insert(key)
+            keyDownCount += 1
             io.send(key, true)
         }
     }
     private func release(_ keys: Set<GameInputKey>) {
+        accountControlTime()
         for key in keys.sorted(by: { $0.code < $1.code }) { owned.remove(key); io.send(key, false) }
+    }
+    private func accountControlTime() {
+        let now = clock()
+        guard now.isFinite else { return }
+        if let previous = lastControlAccounting, !owned.isEmpty {
+            controlledSeconds += max(0, now - previous)
+        }
+        lastControlAccounting = now
     }
     private func finish(error: Error?) {
         guard let current = session else { return }
@@ -264,12 +280,15 @@ private final class GameInputSessionCore: @unchecked Sendable {
         timer?.setEventHandler {}; timer?.cancel(); timer = nil
         release(owned)
         postedInSession = []
+        lastControlAccounting = nil
         lastStatus = error == nil ? "completed" : "stopped"
         if let error { current.continuation.resume(throwing: error) }
         else {
-            current.continuation.resume(returning: Self.json(["status": "completed", "targetBundleID": current.bundle,
+            current.continuation.resume(returning: Self.json(["status": "completed", "scope": "input_lease",
+                "taskComplete": false, "requiresObservation": true, "keyDownCount": keyDownCount,
+                "controlledSeconds": controlledSeconds, "targetBundleID": current.bundle,
                 "elapsedSeconds": max(0, clock() - current.started), "heldKeys": [],
-                "message": "Coordinated game key leases completed and all owned keys were released. Inspect a fresh game frame before claiming a driving result."]))
+                "message": "Only this short input lease completed; the user's game task is not marked complete. All owned keys were released. Inspect a fresh game frame, verify actual progress, and continue the original objective as needed. Status/release are not gameplay progress."]))
         }
     }
     private static func json(_ value: [String: Any]) -> String {

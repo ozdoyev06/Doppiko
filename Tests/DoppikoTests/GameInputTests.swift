@@ -18,8 +18,13 @@ final class GameInputTests: XCTestCase {
         XCTAssertEqual(fixture.fake.ups(for: .w), 0)
         fixture.advance(2)
         await eventually { fixture.fake.held.isEmpty }
-        _ = try await task.value
+        let result = try await task.value
+        let report = try JSONDecoder().decode(GameInputExecutionReport.self, from: Data(result.utf8))
         XCTAssertEqual(fixture.fake.ups(for: .w), 1)
+        XCTAssertEqual(report.scope, "input_lease")
+        XCTAssertEqual(report.keyDownCount, 2)
+        XCTAssertEqual(report.controlledSeconds, 3, accuracy: 0.001,
+                       "Concurrent steering and speed time is counted once, not once per role")
     }
 
     func testSharedKeyRemainsDownUntilItsLastRoleExpires() async throws {
@@ -73,6 +78,22 @@ final class GameInputTests: XCTestCase {
         await eventually { fixture.fake.held.isEmpty }
         _ = try await task.value
         XCTAssertEqual(fixture.fake.events.filter { $0.key == .a || $0.key == .d }, [])
+    }
+
+    func testFullyNeutralPlanReportsNoNativeControlProgress() async throws {
+        let fixture = GameInputFixture()
+        defer { fixture.stop() }
+        let task = fixture.start([.init(role: .steering, keys: ["A", "D"], durationSeconds: 1)])
+        await eventually { fixture.controller.statusString.contains("running") }
+        fixture.advance(1)
+        let result = try await task.value
+        let report = try JSONDecoder().decode(GameInputExecutionReport.self, from: Data(result.utf8))
+        XCTAssertTrue(fixture.fake.events.isEmpty)
+        XCTAssertEqual(report.keyDownCount, 0)
+        XCTAssertEqual(report.controlledSeconds, 0)
+        let object = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(result.utf8)) as? [String: Any])
+        XCTAssertEqual(object["taskComplete"] as? Bool, false)
+        XCTAssertEqual(object["requiresObservation"] as? Bool, true)
     }
 
     func testFocusLossLockEscapeAndTargetExitReleaseOnlyOwnedKeys() async {
