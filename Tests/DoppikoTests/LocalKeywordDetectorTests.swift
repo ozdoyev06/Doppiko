@@ -35,6 +35,43 @@ final class LocalKeywordDetectorTests: XCTestCase {
         XCTAssertEqual(try pipe.fileHandleForReading.read(upToCount: 1), Data([42]))
     }
 
+    func testTransportTimeoutDistinguishesWriteBackpressureFromMissingReply() {
+        let metrics = LocalKeywordTransportMetrics()
+        metrics.queued(id: "first", bytes: 192_000, now: 10)
+        metrics.timedOut(id: "first", now: 18)
+        XCTAssertEqual(metrics.diagnostics(now: 19)["transportPhase"] as? String, "write_timed_out")
+        XCTAssertEqual(metrics.diagnostics(now: 19)["lastRequestElapsedMs"] as? Double, 8_000)
+
+        metrics.queued(id: "second", bytes: 96_000, now: 20)
+        metrics.written(id: "second", now: 20.25)
+        metrics.read(bytes: 300, now: 20.5)
+        metrics.timedOut(id: "second", now: 28)
+        let snapshot = metrics.diagnostics(now: 29)
+        XCTAssertEqual(snapshot["transportPhase"] as? String, "reply_timed_out")
+        XCTAssertEqual(snapshot["lastWriteMs"] as? Double, 250)
+        XCTAssertEqual(snapshot["lastPipeReadAgeMs"] as? Double, 8_500)
+        XCTAssertFalse(snapshot.values.contains { ($0 as? String) == "second" })
+    }
+
+    func testLateWriteCallbacksNeverRegressAReplyOrMutateANewerRequest() {
+        let metrics = LocalKeywordTransportMetrics()
+        metrics.queued(id: "first", bytes: 100, now: 1)
+        metrics.replied(id: "first", now: 1.5)
+        metrics.written(id: "first", now: 1.25)
+        XCTAssertEqual(metrics.diagnostics(now: 2)["transportPhase"] as? String, "replied")
+        XCTAssertEqual(metrics.diagnostics(now: 2)["lastResponseMs"] as? Double, 500)
+
+        metrics.queued(id: "second", bytes: 200, now: 2)
+        metrics.written(id: "first", now: 2.25)
+        metrics.replied(id: "first", now: 2.5)
+        metrics.timedOut(id: "first", now: 10)
+        let snapshot = metrics.diagnostics(now: 3)
+        XCTAssertEqual(snapshot["transportPhase"] as? String, "writing")
+        XCTAssertEqual(snapshot["lastRequestBytes"] as? Int, 200)
+        XCTAssertNil(snapshot["lastWriteMs"])
+        XCTAssertNil(snapshot["lastResponseMs"])
+    }
+
     func testSilenceNeverSchedulesInferenceAndRAMWindowsStayBounded() {
         var gate = LocalKeywordWindowGate()
         for _ in 0..<600 { XCTAssertNil(gate.append(chunk(0.05, dbFS: -80))) }

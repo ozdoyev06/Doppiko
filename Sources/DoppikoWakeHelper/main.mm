@@ -35,6 +35,33 @@ static bool wordCharacters(NSString *text) {
     return [text rangeOfCharacterFromSet:NSCharacterSet.alphanumericCharacterSet].location != NSNotFound;
 }
 static void discardLog(enum ggml_log_level, const char *, void *) {}
+static bool stationaryEnvelope(const std::vector<float> &samples) {
+    // Prompted ASR can confidently invent the name in steady broadband noise,
+    // a held musical chord, silence or a DC offset. A spoken name contains
+    // changing syllables. Compare only active 20 ms AC-energy blocks so quiet
+    // padding and microphone gain cannot turn stationary noise into speech.
+    constexpr size_t block = 320;
+    std::vector<double> envelope;
+    double peak = 0;
+    for (size_t begin = 0; begin + block <= samples.size(); begin += block) {
+        double mean = 0, squared = 0;
+        for (size_t index = begin; index < begin + block; ++index) {
+            mean += samples[index]; squared += samples[index] * samples[index];
+        }
+        mean /= block;
+        double energy = std::sqrt(std::max(0.0, squared / block - mean * mean));
+        envelope.push_back(energy); peak = std::max(peak, energy);
+    }
+    if (peak < 0.00001) return true;
+    double sum = 0, squared = 0; size_t active = 0;
+    for (double energy : envelope) {
+        if (energy <= peak * 0.15) continue;
+        ++active; sum += energy; squared += energy * energy;
+    }
+    if (active < 4) return true;
+    double mean = sum / active;
+    return std::sqrt(std::max(0.0, squared / active - mean * mean)) / mean < 0.10;
+}
 static bool stationaryTone(const std::vector<float> &samples) {
     // A stable single-frequency notification/test tone can make a language
     // model invent the prompted name. Speech has changing pitch/formants and
@@ -124,7 +151,7 @@ int main(int argc, char **argv) {
                     size_t lower = (size_t)position; float mix = (float)(position - lower);
                     samples[index] = source(lower) * (1 - mix) + source(lower + 1) * mix;
                 }
-                if (stationaryTone(samples)) {
+                if (stationaryEnvelope(samples) || stationaryTone(samples)) {
                     emit(@{@"event": @"result", @"id": identifier, @"recognized": @NO, @"keyword": @"",
                         @"keywordEndSample": NSNull.null, @"confidence": @0, @"computeMs": @0,
                         @"hasCommandWords": @NO, @"commandEndSample": NSNull.null,
@@ -186,17 +213,22 @@ int main(int argc, char **argv) {
                 NSString *withoutNames = [name stringByReplacingMatchesInString:text options:0 range:NSMakeRange(0, text.length) withTemplate:@""];
                 NSString *tail = match ? [text substringFromIndex:NSMaxRange(match.range)] : @"";
                 tail = [name stringByReplacingMatchesInString:tail options:0 range:NSMakeRange(0, tail.length) withTemplate:@""];
-                bool recognized = match && keywordEnd > first && confidence >= 0.30 && noSpeech <= 0.65;
+                bool speechEvidence = speechEnd > first && noSpeech <= 0.65;
+                bool recognized = match && keywordEnd > first && confidence >= 0.30 && speechEvidence;
+                bool commandWords = recognized && wordCharacters(tail) && commandEnd > keywordEnd;
                 NSMutableDictionary *result = [@{@"event": @"result", @"id": identifier,
                     @"recognized": @(recognized), @"keyword": recognized ? @"Доппико" : @"",
                     @"keywordEndSample": recognized ? @(keywordEnd) : (id)NSNull.null,
                     @"confidence": @(std::isfinite(confidence) ? confidence : 0), @"computeMs": @(milliseconds),
-                    @"hasCommandWords": @(recognized && wordCharacters(tail)),
-                    @"commandEndSample": recognized && wordCharacters(tail) && commandEnd >= 0 ? @(commandEnd) : (id)NSNull.null,
-                    @"hasWords": @(speechEnd > first && wordCharacters(withoutNames)),
+                    @"hasCommandWords": @(commandWords),
+                    @"commandEndSample": commandWords ? @(commandEnd) : (id)NSNull.null,
+                    @"hasWords": @(speechEvidence && wordCharacters(withoutNames)),
                     @"speechEndSample": speechEnd >= 0 ? @(speechEnd) : (id)NSNull.null,
                     @"sampleRate": @(rate)} mutableCopy];
-                if (diagnosticText) result[@"diagnosticText"] = text; // Explicit synthetic-fixture-only CLI flag.
+                if (diagnosticText) {
+                    result[@"diagnosticText"] = text; // Explicit synthetic-fixture-only CLI flag.
+                    result[@"noSpeechProbability"] = @(noSpeech);
+                }
                 emit(result);
             }
         }

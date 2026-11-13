@@ -216,6 +216,67 @@ final class LocalKeywordPipeReader: @unchecked Sendable {
     }
 }
 
+/// Transport timings contain no PCM, text or request identifiers. Keep the last
+/// failed request after transport teardown so a native check can distinguish
+/// pipe backpressure from a slow decode or a response-delivery problem.
+final class LocalKeywordTransportMetrics: @unchecked Sendable {
+    private let lock = NSLock()
+    private var requestID: String?
+    private var queuedAt: TimeInterval?
+    private var writtenAt: TimeInterval?
+    private var repliedAt: TimeInterval?
+    private var timedOutAt: TimeInterval?
+    private var lastReadAt: TimeInterval?
+    private var lastReadBytes = 0
+    private var requestBytes = 0
+
+    func queued(id: String, bytes: Int, now: TimeInterval) {
+        lock.withLock {
+            requestID = id; requestBytes = bytes; queuedAt = now
+            writtenAt = nil; repliedAt = nil; timedOutAt = nil
+        }
+    }
+    func written(id: String, now: TimeInterval) {
+        lock.withLock {
+            guard requestID == id, timedOutAt == nil else { return }
+            writtenAt = now
+        }
+    }
+    func read(bytes: Int, now: TimeInterval) {
+        lock.withLock { lastReadAt = now; lastReadBytes = bytes }
+    }
+    func replied(id: String, now: TimeInterval) {
+        lock.withLock {
+            guard requestID == id, timedOutAt == nil else { return }
+            repliedAt = now
+        }
+    }
+    func timedOut(id: String, now: TimeInterval) {
+        lock.withLock {
+            guard requestID == id, repliedAt == nil else { return }
+            timedOutAt = now
+        }
+    }
+    func diagnostics(now: TimeInterval) -> [String: Any] {
+        lock.withLock {
+            let phase: String
+            if timedOutAt != nil { phase = writtenAt == nil ? "write_timed_out" : "reply_timed_out" }
+            else if repliedAt != nil { phase = "replied" }
+            else if queuedAt != nil { phase = writtenAt == nil ? "writing" : "waiting_for_reply" }
+            else { phase = "idle" }
+            var result: [String: Any] = ["transportPhase": phase, "lastRequestBytes": requestBytes,
+                                      "lastPipeReadBytes": lastReadBytes]
+            if let queuedAt {
+                result["lastRequestElapsedMs"] = max(0, (timedOutAt ?? repliedAt ?? now) - queuedAt) * 1_000
+                if let writtenAt { result["lastWriteMs"] = max(0, writtenAt - queuedAt) * 1_000 }
+                if let repliedAt { result["lastResponseMs"] = max(0, repliedAt - queuedAt) * 1_000 }
+            }
+            if let lastReadAt { result["lastPipeReadAgeMs"] = max(0, now - lastReadAt) * 1_000 }
+            return result
+        }
+    }
+}
+
 @MainActor
 final class LocalKeywordDetector {
     var onObservation: ((LocalKeywordObservation) -> Void)?
@@ -242,13 +303,16 @@ final class LocalKeywordDetector {
     private var submitted = 0
     private var lastComputeMilliseconds: Double = 0
     private var lastFailureCode = "none"
+    private let transportMetrics = LocalKeywordTransportMetrics()
 
     init(resources: LocalKeywordResources = .installed) { self.resources = resources }
     var diagnostics: [String: Any] {
-        ["installed": resources.appearsInstalled, "ready": ready, "active": active,
+        var result: [String: Any] = ["installed": resources.appearsInstalled, "ready": ready, "active": active,
          "workerRunning": process?.isRunning ?? false, "windowsSubmitted": submitted,
          "lastComputeMs": lastComputeMilliseconds, "lastFailure": lastFailureCode,
          "inFlight": inFlight != nil, "pendingLatest": pending != nil]
+        result.merge(transportMetrics.diagnostics(now: ProcessInfo.processInfo.systemUptime)) { _, next in next }
+        return result
     }
 
     func start(language requested: String) async throws {
@@ -370,6 +434,7 @@ final class LocalKeywordDetector {
 
     private func receive(_ bytes: Data, worker: UUID) {
         guard workerGeneration == worker else { return }
+        transportMetrics.read(bytes: bytes.count, now: ProcessInfo.processInfo.systemUptime)
         guard !bytes.isEmpty else { fail(.helperUnavailable); return }
         outputBytes.append(bytes)
         guard outputBytes.count <= LocalKeywordProtocol.maximumResponseBytes else { fail(.protocolFailure); return }
@@ -393,6 +458,7 @@ final class LocalKeywordDetector {
                     inFlight = nil
                     replyTimeout?.cancel(); replyTimeout = nil
                     lastComputeMilliseconds = observation.computeMilliseconds
+                    transportMetrics.replied(id: request.frame.id, now: ProcessInfo.processInfo.systemUptime)
                     if active, activationGeneration == request.activation { onObservation?(observation) }
                     if active, let next = pending { pending = nil; send(next) }
                 } catch { fail(.protocolFailure); return }
@@ -412,9 +478,15 @@ final class LocalKeywordDetector {
         catch { fail(.protocolFailure); return }
         inFlight = (frame, activationGeneration)
         submitted += 1
+        transportMetrics.queued(id: frame.id, bytes: bytes.count, now: ProcessInfo.processInfo.systemUptime)
         let worker = workerGeneration
+        let requestID = frame.id
+        let metrics = transportMetrics
         writer.async { [weak self] in
-            do { try input.write(contentsOf: bytes) }
+            do {
+                try input.write(contentsOf: bytes)
+                metrics.written(id: requestID, now: ProcessInfo.processInfo.systemUptime)
+            }
             catch { Task { @MainActor [weak self] in
                 guard let self, self.workerGeneration == worker else { return }
                 self.fail(.helperUnavailable)
@@ -424,6 +496,7 @@ final class LocalKeywordDetector {
         replyTimeout = Task { @MainActor [weak self] in
             do { try await Task.sleep(for: .seconds(8)) } catch { return }
             guard let self, self.workerGeneration == worker, self.inFlight?.frame.id == frame.id else { return }
+            self.transportMetrics.timedOut(id: frame.id, now: ProcessInfo.processInfo.systemUptime)
             self.fail(.helperTimedOut)
         }
     }
