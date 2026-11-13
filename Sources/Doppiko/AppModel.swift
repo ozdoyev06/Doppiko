@@ -77,6 +77,7 @@ final class AppModel: ObservableObject {
     }
     @Published private(set) var streamingReply = ""
     @Published private(set) var backgroundVoiceOperation = false
+    @Published private(set) var gamePausedForFocus = false
     @Published var activationChord: ActivationChord = .controlOption {
         didSet {
             guard persistenceEnabled, oldValue != activationChord else { return }
@@ -662,6 +663,10 @@ final class AppModel: ObservableObject {
                 }
                 var input: [[String:Any]] = [["role":"user", "content":parts]]
                 var actionLog: [String] = []
+                func logAction(_ entry: String) {
+                    actionLog.append(entry)
+                    if actionLog.count > 8 { actionLog.removeFirst(actionLog.count - 8) }
+                }
                 var actionTarget = target
                 var recovery = ToolRecoveryPolicy()
                 var taskState = AgentTaskState(objective: text)
@@ -669,6 +674,7 @@ final class AppModel: ObservableObject {
                 var gameTask = GameTaskContinuationPolicy(userRequest: gameObjective)
                 var verifiedGamePlanCount: Int?
                 var gameBookkeepingRounds = 0
+                var gameHandoffAvailable = true
                 var nativeUIContext: String?
                 var hasCanvasImage = false
                 var recalledEdit: String?
@@ -814,6 +820,7 @@ final class AppModel: ObservableObject {
                     var requestedScreen = false
                     var requestedUI = false
                     let gamePlansBeforeRound = gameTask.completedPlanCount
+                    var gameFocusResumed = false
                     var completedToolObservations: [AgentExecutedToolObservation] = []
                     var uiObservationStep: Int?
                     for call in reply.calls {
@@ -893,17 +900,25 @@ final class AppModel: ObservableObject {
                             if request.action == .perform, currentScreen == nil || gameTask.hasUnobservedInput {
                                 requestedScreen = true
                                 result = "Game input deferred: inspect a fresh post-action frame before the next control plan. No input sent for this call."
-                                actionLog.append("game_input deferred until a fresh frame")
+                                logAction("game_input deferred until a fresh frame")
                                 continue
                             }
                             if request.action == .perform {
-                                self.prepareForDesktopAction?()
-                                if NSWorkspace.shared.frontmostApplication?.processIdentifier == ProcessInfo.processInfo.processIdentifier,
+                                // Ordering out our window can change the front
+                                // app. Remember who owned focus before hiding.
+                                let ownedFocus = NSWorkspace.shared.frontmostApplication?.processIdentifier == ProcessInfo.processInfo.processIdentifier
+                                if !ownedFocus || gameHandoffAvailable { self.prepareForDesktopAction?() }
+                                if ownedFocus, gameHandoffAvailable,
                                    let target = actionTarget, target.bundleIdentifier == request.targetBundleID, !target.isTerminated {
+                                    gameHandoffAvailable = false
                                     self.isConversationVisible = false
                                     target.activate(options: [])
                                     try await Task.sleep(for: .milliseconds(100))
+                                    requestedScreen = true
+                                    logAction("Game focus handed back after hiding Doppiko. No input sent: inspect a fresh game frame and replan.")
+                                    break
                                 }
+                                gameHandoffAvailable = false
                             }
                             self.game.configure(preferences: self.cursorPreferences, language: requestProfile.language,
                                                 reducedMotion: self.reducedMotion)
@@ -921,15 +936,33 @@ final class AppModel: ObservableObject {
                             } catch is CancellationError { throw CancellationError() }
                             catch let error as GameInputError {
                                 try self.check(token)
-                                if case .interrupted = error {
+                                if case .focusLost(let targetPID) = error, let bundle = request.targetBundleID {
+                                    toolSucceeded = false
+                                    mayReplenishProgress = false
+                                    self.gamePausedForFocus = true
+                                    self.taskDetail = self.ui("Game paused · return to the game to resume · Esc to stop",
+                                                              "Игра на паузе · вернитесь в игру для продолжения · Esc — стоп")
+                                    self.endWorkActivity()
+                                    self.writeDiagnostics()
+                                    // Wait locally: no input, model calls or
+                                    // forced focus while another app is in use.
+                                    try await self.game.waitForFocus(targetBundleID: bundle, targetPID: targetPID)
+                                    try self.check(token)
+                                    self.gamePausedForFocus = false
+                                    self.beginWorkActivity()
+                                    gameFocusResumed = true
+                                    requestedScreen = true
+                                    result = "Game focus returned to the same process after a local pause. All interrupted keys were released; this lease did not complete. Remaining calls from the old frame were discarded. Inspect the fresh screen and choose a NEW plan toward the original objective."
+                                } else if case .interrupted = error {
                                     self.taskDetail = self.ui("Game control stopped", "Игровое управление остановлено")
                                     self.appendMessage(.init(role: .assistant, text: self.ui("Game control stopped: ", "Игровое управление остановлено: ") + error.localizedDescription))
                                     self.finishOperation(token)
                                     return
+                                } else {
+                                    guard recovery.failed(tool: call.name, arguments: call.arguments) else { throw error }
+                                    toolSucceeded = false
+                                    result = "Game input was rejected: " + error.localizedDescription + ". No continuing input is held. Inspect the current screen before retrying."
                                 }
-                                guard recovery.failed(tool: call.name, arguments: call.arguments) else { throw error }
-                                toolSucceeded = false
-                                result = "Game input was rejected: " + error.localizedDescription + ". No continuing input is held. Inspect the current screen before retrying."
                             }
                             catch {
                                 guard recovery.failed(tool: call.name, arguments: call.arguments) else { throw error }
@@ -978,7 +1011,7 @@ final class AppModel: ObservableObject {
                                front != expected, front != ProcessInfo.processInfo.processIdentifier,
                                (call.arguments["action"] as? String) != "open_app" {
                                 requestedScreen = true; requestedUI = true
-                                actionLog.append("Desktop input deferred: foreground changed since observed frame. No input sent; inspect fresh state.")
+                                logAction("Desktop input deferred: foreground changed since observed frame. No input sent; inspect fresh state.")
                                 continue
                             }
                             taskState.invalidatePresentedObservation()
@@ -1007,13 +1040,14 @@ final class AppModel: ObservableObject {
                         let logArguments: [String:Any] = call.name == "edit_memory"
                             ? ["action":call.arguments["action"] ?? "", "checkpoint_id":call.arguments["checkpoint_id"] ?? ""] : call.arguments
                         let encoded = (try? JSONSerialization.data(withJSONObject:logArguments,options:.sortedKeys)).flatMap { String(data:$0,encoding:.utf8) } ?? "{}"
-                        actionLog.append(call.name + " " + String(encoded.prefix(800)) + " -> " + String(result.prefix(400)))
+                        logAction(call.name + " " + String(encoded.prefix(800)) + " -> " + String(result.prefix(400)))
                         if call.name != "read_screen", call.name != "read_ui" {
                             completedToolObservations.append(.init(tool: call.name, summary: result,
                                 progress: mayReplenishProgress && self.completedActionCount > actionsBefore, succeeded: toolSucceeded,
                                 surface: resultSurface, revision: resultRevision, step: executionStep))
                         }
                         self.conversationMemory.rememberAction(tool: call.name, arguments: memoryArguments, result: result)
+                        if gameFocusResumed { break }
                     }
                     // Notes authored in this model round cannot cite results the model has not received yet.
                     for observation in completedToolObservations {
@@ -1022,13 +1056,13 @@ final class AppModel: ObservableObject {
                             revision: observation.revision, step: observation.step, modelVisible: false)
                     }
                     if gameTask.requiresContinuation {
-                        gameBookkeepingRounds = gameTask.completedPlanCount > gamePlansBeforeRound ? 0 : gameBookkeepingRounds + 1
+                        gameBookkeepingRounds = gameFocusResumed || gameTask.completedPlanCount > gamePlansBeforeRound ? 0 : gameBookkeepingRounds + 1
                         if gameBookkeepingRounds >= 5, !taskState.hasBlockedStep {
                             switch gameTask.stalledRoundDecision() {
                             case .recoverTask:
                                 self.game.stop(); requestedScreen = true; requestedUI = true
                                 gameBookkeepingRounds = 0
-                                actionLog.append("Recovery required: inspect pause/menu/focus and controls; change strategy. Original objective remains active.")
+                                logAction("Recovery required: inspect pause/menu/focus and controls; change strategy. Original objective remains active.")
                             case .stopNoProgress, .reportBlocked:
                                 throw NSError(domain: "Doppiko.Agent", code: 3, userInfo: [NSLocalizedDescriptionKey:
                                     self.ui("The game remains blocked after fresh-state recovery. Inputs are released; the objective is unfinished.",
@@ -1785,6 +1819,7 @@ final class AppModel: ObservableObject {
         diagnostic["budgetRemainingUSD"] = BudgetLedger.shared.remaining
         diagnostic["taskTimeLimitEnabled"] = false
         diagnostic["roundLimitEnabled"] = false
+        diagnostic["gamePausedForFocus"] = gamePausedForFocus
         diagnostic["taskSpendingLimitEnabled"] = BudgetLedger.shared.taskLimitEnabled
         diagnostic["dailyLimitEnabled"] = false
         if let operationStarted { diagnostic["taskElapsedSeconds"] = Date().timeIntervalSince(operationStarted) }
@@ -1951,18 +1986,23 @@ final class AppModel: ObservableObject {
         lastPayloadImage = false; lastPayloadTools = false; lastPayloadFocus = false
         lastTranscriptionSeconds = 0; lastFirstAudioSeconds = 0; lastPlaybackScheduledSeconds = 0; transcriptPreview = ""
         microphoneReady = false; lastVoiceStage = "idle"; lastRecordingSeconds = 0; lastRecordingBytes = 0; lastVoiceFailureCode = 0
-        if liveEnabled && workActivity == nil {
-            workActivity = ProcessInfo.processInfo.beginActivity(options: [.userInitiated, .idleDisplaySleepDisabled], reason: "Doppiko выполняет запрос пользователя")
-        }
+        gamePausedForFocus = false
+        beginWorkActivity()
         self.mode = mode
         writeDiagnostics()
         return operationID
+    }
+    private func beginWorkActivity() {
+        if liveEnabled && workActivity == nil {
+            workActivity = ProcessInfo.processInfo.beginActivity(options: [.userInitiated, .idleDisplaySleepDisabled], reason: "Doppiko выполняет запрос пользователя")
+        }
     }
     private func endWorkActivity() {
         if let workActivity { ProcessInfo.processInfo.endActivity(workActivity); self.workActivity = nil }
     }
     private func check(_ token: UUID) throws { try Task.checkCancellation(); guard token == operationID else { throw CancellationError() } }
     private func invalidateOperation(preserveDesktop: Bool = false, saveConversation: Bool = true) {
+        gamePausedForFocus = false
         game.stop()
         fileAccess.cancel()
         if saveConversation { saveCurrentConversation() }
@@ -1983,6 +2023,7 @@ final class AppModel: ObservableObject {
     }
     private func finishOperation(_ token: UUID) {
         guard token == operationID else { return }
+        gamePausedForFocus = false
         game.stop()
         fileAccess.cancel()
         transcriptPreview = ""

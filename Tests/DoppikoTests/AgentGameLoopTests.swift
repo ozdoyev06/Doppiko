@@ -9,6 +9,62 @@ final class AgentGameLoopTests: XCTestCase {
     private let premature = "Fixture premature Done: the whole game task is complete."
 
     @MainActor
+    func testFocusLossPausesLocallyThenReplansFromFreshFrameWithoutReplayingLease() async throws {
+        try await withFixture(replies: [calls([gameCall("W"), gameCall("A")]), calls([gameCall("D")]),
+                                        answer("Verified resumed control")]) { model, game, captures in
+            model.send("Play Motor Coast for 0.2 seconds.", showConversation: false, inputOrigin: .voice)
+            try await waitUntil { game.held == [.w] }
+            game.setForeground(99)
+            game.advance(0.1)
+            try await waitUntil { model.gamePausedForFocus }
+            XCTAssertTrue(model.isBusy)
+            XCTAssertTrue(game.held.isEmpty)
+            let capturesWhilePaused = captures.count
+            try await Task.sleep(for: .milliseconds(350))
+            XCTAssertEqual(AgentGameProtocol.requests.count, 1, "A focus pause must not spend model calls")
+            XCTAssertEqual(captures.count, capturesWhilePaused)
+            game.setForeground(42)
+            await finish(model, advancing: game)
+            XCTAssertNil(model.lastError)
+            XCTAssertFalse(model.gamePausedForFocus)
+            XCTAssertEqual(model.messages.last?.text, "Verified resumed control")
+            XCTAssertEqual(game.downs(.w), 1, "The interrupted W lease must never replay")
+            XCTAssertEqual(game.downs(.a), 0, "Discard remaining calls computed from the old frame")
+            XCTAssertEqual(game.downs(.d), 1)
+            XCTAssertTrue(game.held.isEmpty)
+            let requests = AgentGameProtocol.requests
+            XCTAssertEqual(requests.count, 3)
+            XCTAssertNotEqual(imageURLs(requests[0]), imageURLs(requests[1]))
+            XCTAssertTrue(allInputStrings(requests[1]).contains { $0.contains("choose a NEW plan") })
+        }
+    }
+
+    @MainActor
+    func testStopDuringFocusPauseCannotResumeAfterGameReturns() async throws {
+        try await withFixture(replies: [calls([gameCall("W")]), calls([gameCall("D")])]) { model, game, _ in
+            model.send(request, showConversation: false, inputOrigin: .voice)
+            try await waitUntil { game.held == [.w] }
+            game.setForeground(99); game.advance(0.1)
+            try await waitUntil { model.gamePausedForFocus }
+            model.stop()
+            game.setForeground(42)
+            try await Task.sleep(for: .milliseconds(600))
+            XCTAssertFalse(model.isBusy)
+            XCTAssertFalse(model.gamePausedForFocus)
+            XCTAssertTrue(game.held.isEmpty)
+            XCTAssertEqual(game.downs(.d), 0)
+            XCTAssertEqual(AgentGameProtocol.requests.count, 1)
+        }
+    }
+
+    @MainActor
+    private func waitUntil(_ condition: () -> Bool) async throws {
+        let deadline = Date().addingTimeInterval(3)
+        while !condition(), Date() < deadline { try await Task.sleep(for: .milliseconds(5)) }
+        XCTAssertTrue(condition())
+    }
+
+    @MainActor
     func testRejectedTextRestoreCannotBecomeSuccessfulCompletionEvidence() async throws {
         let plan = taskCall(["action": "plan", "steps": ["Restore the earlier text"]], id: "restore_plan")
         let inspect: [String: Any] = ["type": "function_call", "name": "read_ui", "call_id": "restore_ui", "arguments": "{}"]
@@ -157,7 +213,7 @@ final class AgentGameLoopTests: XCTestCase {
                                   keyProvider: { "offline-game-fixture-key" }, session: session)
         let fake = AgentGameInputFixture()
         let controller = GameInputController(io: .init(send: { fake.send($0, down: $1) },
-            environment: { _ in .init(frontmostPID: 42) }), resolveTarget: { bundle, _ in
+            environment: { _ in .init(frontmostPID: fake.foreground) }), resolveTarget: { bundle, _ in
                 bundle == "test.foreground.game" ? 42 : nil
             }, clock: { fake.now }, automaticallySchedules: false)
         fake.controller = controller
@@ -231,10 +287,13 @@ final class AgentGameLoopTests: XCTestCase {
 private final class AgentGameInputFixture: @unchecked Sendable {
     private let lock = NSLock()
     private var time: TimeInterval = 100
+    private var frontmost: pid_t = 42
     private var keys: Set<GameInputKey> = []
     private var events: [(GameInputKey, Bool)] = []
     @MainActor weak var controller: GameInputController?
     var now: TimeInterval { lock.withLock { time } }
+    var foreground: pid_t { lock.withLock { frontmost } }
+    func setForeground(_ pid: pid_t) { lock.withLock { frontmost = pid } }
     var held: Set<GameInputKey> { lock.withLock { keys } }
     func send(_ key: GameInputKey, down: Bool) {
         lock.withLock {

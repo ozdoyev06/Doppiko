@@ -59,9 +59,11 @@ struct GameInputRequest: Codable, Sendable {
 }
 enum GameInputError: LocalizedError {
     case invalid(String), interrupted(String), busy
+    case focusLost(targetPID: pid_t)
     var errorDescription: String? {
         switch self {
         case .invalid(let value), .interrupted(let value): return value
+        case .focusLost: return "The target game lost focus; owned keys released. The task can pause locally until that same game returns to the foreground."
         case .busy: return "Game input is already running. One coordinated plan owns the input lane."
         }
     }
@@ -128,7 +130,7 @@ enum GameInputPolicy {
 enum GameInputTools {
     static let schemas: [[String: Any]] = [[
         "type": "function", "name": "game_input",
-        "description": "Short coordinated keyboard control for a foreground virtual game. No application is launched or activated. Requires its exact targetBundleID. All roles start together and expire independently; only one controller owns the keyboard lane. For Motor Coast use W/UP throttle, A/D or LEFT/RIGHT steer, S/DOWN brake/reverse, SPACE handbrake. Opposite steering neutralizes; braking overrides throttle. Leases are 0.05–3 seconds, not an overall task limit. A completed result confirms only an input lease, never winning, driving progress or finishing the user's task. Inspect a fresh frame after every plan, adapt, and continue until the requested duration/objective is actually achieved or the user stops/a real blocker occurs. Preserve the current observed state, remaining objective and next action in a concise task_state checkpoint. If control does not change the scene, inspect menus, pause state and actual bindings, then change the approach before reporting a specific blocker. Status/release and repeated notes do not advance gameplay. Real user input/focus loss/Stop releases owned keys. Role cursors are optional visual targets from the CURRENT full screenshot, never extra OS mice. No promise that every game accepts synthetic keyboard input.",
+        "description": "Short coordinated keyboard control for a foreground virtual game. No application is launched or activated. Requires its exact targetBundleID. All roles start together and expire independently; only one controller owns the keyboard lane. For Motor Coast use W/UP throttle, A/D or LEFT/RIGHT steer, S/DOWN brake/reverse, SPACE handbrake. Opposite steering neutralizes; braking overrides throttle. Leases are 0.05–3 seconds, not an overall task limit. A completed result confirms only an input lease, never winning, driving progress or finishing the user's task. Inspect a fresh frame after every plan, adapt, and continue until the requested duration/objective is actually achieved or the user stops/a real blocker occurs. Preserve the current observed state, remaining objective and next action in a concise task_state checkpoint. If control does not change the scene, inspect menus, pause state and actual bindings, then change the approach before reporting a specific blocker. Status/release and repeated notes do not advance gameplay. Focus loss releases owned keys and can pause the task locally without model calls or activating an app; when the same live game returns, inspect a fresh frame and create a new plan rather than replaying stale controls. Physical user input during an active lease, Escape, locking or target exit stops control. During a focus pause the user may use other apps; resume only after the same game is foreground and physical keys/buttons have been released for a quiet interval. Role cursors are optional visual targets from the CURRENT full screenshot, never extra OS mice. No promise that every game accepts synthetic keyboard input.",
         "parameters": [
             "type": "object", "properties": [
                 "action": ["type": "string", "enum": ["perform", "release", "status"]],

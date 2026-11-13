@@ -154,6 +154,137 @@ final class GameInputTests: XCTestCase {
         XCTAssertTrue(fixture.fake.events.isEmpty)
     }
 
+    func testFocusLossReleasesKeysAndReturnsTheExactPausedTarget() async {
+        let fixture = GameInputFixture()
+        defer { fixture.stop() }
+        let task = fixture.start([.init(role: .speed, keys: ["W"], durationSeconds: 2.8)])
+        await eventually { fixture.fake.held == [.w] }
+        fixture.fake.setFocus(43)
+        fixture.controller.pollForTesting()
+        do {
+            _ = try await task.value
+            XCTFail("Focus loss must pause the lease")
+        } catch GameInputError.focusLost(let targetPID) {
+            XCTAssertEqual(targetPID, 42)
+        } catch { XCTFail("Expected typed focus loss, got \(error)") }
+        XCTAssertTrue(fixture.fake.held.isEmpty)
+        XCTAssertEqual(fixture.fake.ups(for: .w), 1)
+    }
+
+    func testBackgroundTargetIsTypedFocusLossBeforeAnyInput() async {
+        let fixture = GameInputFixture()
+        defer { fixture.stop() }
+        fixture.fake.setFocus(43)
+        do {
+            _ = try await fixture.controller.perform(.init(targetBundleID: "test.game", roles: [
+                .init(role: .speed, keys: ["W"], durationSeconds: 1)
+            ]), targetPID: 42)
+            XCTFail("A background game must pause before input")
+        } catch GameInputError.focusLost(let targetPID) {
+            XCTAssertEqual(targetPID, 42)
+        } catch { XCTFail("Expected typed focus loss, got \(error)") }
+        XCTAssertTrue(fixture.fake.events.isEmpty)
+    }
+
+    func testFocusWaitSendsNoInputAndReturnsOnlyForTheOriginalGame() async throws {
+        let fixture = GameInputFixture()
+        defer { fixture.stop() }
+        fixture.fake.setFocus(43)
+        let waiting = Task { try await fixture.controller.waitForFocus(targetBundleID: "test.game", targetPID: 42) }
+        defer { waiting.cancel() }
+        await eventually { fixture.controller.statusString.contains("waiting_for_focus") }
+        try await Task.sleep(for: .milliseconds(280))
+        XCTAssertTrue(fixture.controller.statusString.contains("waiting_for_focus"))
+        XCTAssertTrue(fixture.fake.events.isEmpty)
+        fixture.fake.setFocus(42)
+        try await waiting.value
+        XCTAssertFalse(fixture.controller.statusString.contains("waiting_for_focus"))
+        XCTAssertTrue(fixture.fake.events.isEmpty, "Focus returning must not replay the expired lease")
+    }
+
+    func testFocusWaitCancellationAndStandaloneStopCannotResume() async {
+        for stopController in [false, true] {
+            let fixture = GameInputFixture()
+            defer { fixture.stop() }
+            fixture.fake.setFocus(43)
+            let waiting = Task { try await fixture.controller.waitForFocus(targetBundleID: "test.game", targetPID: 42) }
+            await eventually { fixture.controller.statusString.contains("waiting_for_focus") }
+            if stopController { fixture.controller.stop() } else { waiting.cancel() }
+            fixture.fake.setFocus(42)
+            do {
+                try await waiting.value
+                XCTFail("A cancelled focus wait must never resume")
+            } catch is CancellationError { }
+            catch { XCTFail("Expected cancellation, got \(error)") }
+            XCTAssertTrue(fixture.fake.events.isEmpty)
+        }
+    }
+
+    func testFocusWaitRejectsTargetExitLockAndEscape() async {
+        for interruption in [GameInputFake.Interruption.targetExit, .screenLock, .escape] {
+            let fixture = GameInputFixture()
+            defer { fixture.stop() }
+            fixture.fake.setFocus(43)
+            let waiting = Task { try await fixture.controller.waitForFocus(targetBundleID: "test.game", targetPID: 42) }
+            await eventually { fixture.controller.statusString.contains("waiting_for_focus") }
+            fixture.fake.interrupt(interruption)
+            fixture.fake.setFocus(42)
+            await expectHardInterruption(waiting)
+            XCTAssertTrue(fixture.fake.events.isEmpty)
+        }
+    }
+
+    func testPausedUserInputWaitsForAQuietGameReturn() async throws {
+        for mouseTakeover in [false, true] {
+            let fixture = GameInputFixture()
+            defer { fixture.stop() }
+            fixture.fake.setFocus(43)
+            if mouseTakeover { fixture.fake.setOtherPhysicalInput(true) }
+            else { fixture.fake.setPhysicalKeys([.h]) }
+            let waiting = Task { try await fixture.controller.waitForFocus(targetBundleID: "test.game", targetPID: 42) }
+            defer { waiting.cancel() }
+            await eventually { fixture.controller.statusString.contains("waiting_for_focus") }
+            try await Task.sleep(for: .milliseconds(280))
+            XCTAssertTrue(fixture.controller.statusString.contains("waiting_for_focus"), "Using another app must leave the game task paused")
+            fixture.fake.setFocus(42)
+            try await Task.sleep(for: .milliseconds(280))
+            XCTAssertTrue(fixture.controller.statusString.contains("waiting_for_focus"), "The click or key that returns to the game must finish first")
+            fixture.fake.setOtherPhysicalInput(false)
+            fixture.fake.setPhysicalKeys([])
+            try await Task.sleep(for: .milliseconds(150))
+            XCTAssertTrue(fixture.controller.statusString.contains("waiting_for_focus"), "Returning requires a quiet interval, not one clean sample")
+            try await waiting.value
+            XCTAssertTrue(fixture.fake.events.isEmpty)
+        }
+    }
+
+    func testPhysicalTakeoverWinsOverSimultaneousFocusLoss() async {
+        let fixture = GameInputFixture()
+        defer { fixture.stop() }
+        let task = fixture.start([.init(role: .speed, keys: ["W"], durationSeconds: 2.8)])
+        await eventually { fixture.fake.held == [.w] }
+        fixture.fake.setFocus(43)
+        fixture.fake.setPhysicalKeys([.h])
+        fixture.controller.pollForTesting()
+        do {
+            _ = try await task.value
+            XCTFail("Physical takeover must stop control")
+        } catch GameInputError.interrupted { }
+        catch { XCTFail("Physical takeover must not become a resumable focus pause: \(error)") }
+        XCTAssertTrue(fixture.fake.held.isEmpty)
+        XCTAssertEqual(fixture.fake.ups(for: .w), 1)
+        XCTAssertEqual(fixture.fake.ups(for: .h), 0)
+    }
+
+    private func expectHardInterruption(_ waiting: Task<Void, Error>,
+                                        file: StaticString = #filePath, line: UInt = #line) async {
+        do {
+            try await waiting.value
+            XCTFail("Paused control must not resume after a hard interruption", file: file, line: line)
+        } catch GameInputError.interrupted { }
+        catch { XCTFail("Expected a hard interruption, got \(error)", file: file, line: line) }
+    }
+
     func testTaskCancellationReleasesKeysWithoutWaitingForTheirDeadline() async {
         let fixture = GameInputFixture()
         defer { fixture.stop() }
@@ -303,6 +434,7 @@ private final class GameInputFake: @unchecked Sendable {
     private var emergency = false
     private var alive = true
     private var physical: Set<GameInputKey> = []
+    private var otherPhysical = false
 
     var events: [Event] { lock.lock(); defer { lock.unlock() }; return recorded }
     var held: Set<GameInputKey> { lock.lock(); defer { lock.unlock() }; return owned }
@@ -310,6 +442,8 @@ private final class GameInputFake: @unchecked Sendable {
 
     func advance(_ seconds: TimeInterval) { lock.lock(); defer { lock.unlock() }; time += seconds }
     func setPhysicalKeys(_ keys: Set<GameInputKey>) { lock.lock(); defer { lock.unlock() }; physical = keys }
+    func setFocus(_ pid: pid_t?) { lock.lock(); defer { lock.unlock() }; frontmost = pid }
+    func setOtherPhysicalInput(_ held: Bool) { lock.lock(); defer { lock.unlock() }; otherPhysical = held }
     func send(_ key: GameInputKey, _ down: Bool) {
         lock.lock(); defer { lock.unlock() }
         recorded.append(Event(key: key, down: down))
@@ -319,7 +453,8 @@ private final class GameInputFake: @unchecked Sendable {
     func environment() -> GameInputEnvironment {
         lock.lock(); defer { lock.unlock() }
         return GameInputEnvironment(frontmostPID: frontmost, screenLocked: locked,
-                                    emergencyStop: emergency, physicalHeldKeys: physical, targetAlive: alive)
+                                    emergencyStop: emergency, physicalHeldKeys: physical, targetAlive: alive,
+                                    otherPhysicalKeysHeld: otherPhysical)
     }
     func interrupt(_ reason: Interruption) {
         lock.lock(); defer { lock.unlock() }

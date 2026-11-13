@@ -10,12 +10,15 @@ import Foundation
 final class GameInputController {
     private let core: GameInputSessionCore
     private let resolveTarget: @MainActor (String, pid_t?) -> pid_t?
+    private let environment: @Sendable (pid_t) -> GameInputEnvironment
     private let native: Bool
     private var monitors: [Any] = []
     private var cursors: [GameInputRole: DesktopAIPointer] = [:]
     private var visualTasks: [Task<Void, Never>] = []
     private var visualGeneration = UUID()
     private var performingGeneration: UUID?
+    private var focusWaitGeneration: UUID?
+    private var focusWaitInputGeneration = UUID()
     private var preferences = AICursorPreferences()
     private var language: AppLanguage = .english
     private var reducedMotion = false
@@ -24,11 +27,20 @@ final class GameInputController {
          clock: @escaping @Sendable () -> TimeInterval = { ProcessInfo.processInfo.systemUptime },
          automaticallySchedules: Bool = true) {
         self.native = io == nil
-        core = GameInputSessionCore(io: io ?? NativeGameInput.makeIO(), clock: clock, automaticallySchedules: automaticallySchedules)
+        let inputIO = io ?? NativeGameInput.makeIO()
+        environment = inputIO.environment
+        core = GameInputSessionCore(io: inputIO, clock: clock, automaticallySchedules: automaticallySchedules)
         self.resolveTarget = resolveTarget ?? { bundle, requested in
-            guard let app = NSWorkspace.shared.frontmostApplication, !app.isTerminated, app.bundleIdentifier == bundle,
-                  requested == nil || requested == app.processIdentifier else { return nil }
-            return app.processIdentifier
+            if let requested {
+                guard requested > 0, let app = NSRunningApplication(processIdentifier: requested),
+                      !app.isTerminated, app.bundleIdentifier == bundle else { return nil }
+                return requested
+            }
+            if let app = NSWorkspace.shared.frontmostApplication, !app.isTerminated, app.bundleIdentifier == bundle {
+                return app.processIdentifier
+            }
+            let candidates = NSRunningApplication.runningApplications(withBundleIdentifier: bundle).filter { !$0.isTerminated }
+            return candidates.count == 1 ? candidates[0].processIdentifier : nil
         }
     }
     deinit { core.stop(); for monitor in monitors { NSEvent.removeMonitor(monitor) } }
@@ -36,14 +48,62 @@ final class GameInputController {
     func configure(preferences: AICursorPreferences, language: AppLanguage, reducedMotion: Bool) {
         self.preferences = preferences; self.language = language; self.reducedMotion = reducedMotion
     }
-    var statusString: String { core.statusString }
+    var statusString: String {
+        focusWaitGeneration == nil ? core.statusString
+            : "{\"status\":\"waiting_for_focus\",\"scope\":\"task_pause\",\"taskComplete\":false,\"heldKeys\":[]}"
+    }
     func pollForTesting() { core.poll() }
 
     func stop() {
         performingGeneration = nil
+        focusWaitGeneration = nil
+        focusWaitInputGeneration = UUID()
         core.stop()
         clearVisuals()
         removeMonitors()
+    }
+
+    /// A local pause owns no keys and makes no API calls. Returning only
+    /// authorizes a new observation and plan, never replay of the old lease.
+    func waitForFocus(targetBundleID: String, targetPID: pid_t) async throws {
+        try Task.checkCancellation()
+        guard targetPID > 0, !targetBundleID.isEmpty else { throw GameInputError.invalid("A specific live game target is required.") }
+        guard focusWaitGeneration == nil, performingGeneration == nil, !core.isRunning else { throw GameInputError.busy }
+        let generation = UUID()
+        focusWaitGeneration = generation
+        focusWaitInputGeneration = UUID()
+        var quietInputGeneration: UUID?
+        installMonitors()
+        defer {
+            if focusWaitGeneration == generation {
+                focusWaitGeneration = nil
+                removeMonitors()
+            }
+        }
+        while true {
+            try Task.checkCancellation()
+            guard focusWaitGeneration == generation else { throw CancellationError() }
+            if native, !AXIsProcessTrusted() {
+                throw GameInputError.invalid("Game keyboard control requires Doppiko's existing Accessibility permission.")
+            }
+            guard resolveTarget(targetBundleID, targetPID) == targetPID else {
+                throw GameInputError.interrupted("The original target game exited or no longer matches its process. No replacement game was selected.")
+            }
+            let state = environment(targetPID)
+            if state.screenLocked { throw GameInputError.interrupted("Mac locked while game control was paused.") }
+            if state.emergencyStop { throw GameInputError.interrupted("Escape stopped the paused game task.") }
+            if !state.targetAlive { throw GameInputError.interrupted("The original target game exited while control was paused.") }
+            if state.frontmostPID == targetPID, !state.otherPhysicalKeysHeld, state.physicalHeldKeys.isEmpty {
+                // A click that brings the game back must finish before control
+                // can resume. Two unchanged polls establish a quiet interval;
+                // native input events also reset it even between polls.
+                if quietInputGeneration == focusWaitInputGeneration { return }
+                quietInputGeneration = focusWaitInputGeneration
+            } else {
+                quietInputGeneration = nil
+            }
+            try await Task.sleep(for: .milliseconds(250))
+        }
     }
 
     func perform(_ request: GameInputRequest, snapshot: DesktopSnapshot? = nil, targetPID: pid_t? = nil) async throws -> String {
@@ -59,7 +119,7 @@ final class GameInputController {
         }
         let leases = try GameInputPolicy.leases(request.roles)
         guard let pid = resolveTarget(bundle, targetPID) else {
-            throw GameInputError.invalid("The requested game must already be in front. No input was sent and no application was activated.")
+            throw GameInputError.invalid("The requested live game could not be identified unambiguously. No input was sent and no application was activated.")
         }
         if native, !AXIsProcessTrusted() { throw GameInputError.invalid("Game keyboard control requires Doppiko's existing Accessibility permission.") }
         var points: [GameInputRole: CGPoint] = [:]
@@ -70,7 +130,7 @@ final class GameInputController {
                 points[role.role] = try snapshot.globalPoint(x: x, y: y)
             }
         }
-        guard performingGeneration == nil, !core.isRunning else { throw GameInputError.busy }
+        guard performingGeneration == nil, focusWaitGeneration == nil, !core.isRunning else { throw GameInputError.busy }
         let generation = UUID()
         performingGeneration = generation
         installMonitors()
@@ -125,11 +185,22 @@ final class GameInputController {
         let mask: NSEvent.EventTypeMask = [.keyDown, .keyUp, .flagsChanged, .leftMouseDown, .rightMouseDown,
             .otherMouseDown, .leftMouseDragged, .rightMouseDragged, .otherMouseDragged, .scrollWheel]
         let core = self.core
+        let waiting = focusWaitGeneration
         if let global = NSEvent.addGlobalMonitorForEvents(matching: mask, handler: { event in
-            if !NativeGameInput.isOwn(event) { core.interrupt("User or another controller took over input.", at: event.timestamp) }
+            if !NativeGameInput.isOwn(event) {
+                core.interrupt("User or another controller took over input.", at: event.timestamp)
+                if let waiting { Task { @MainActor [weak self] in
+                    if self?.focusWaitGeneration == waiting { self?.focusWaitInputGeneration = UUID() }
+                } }
+            }
         }) { monitors.append(global) }
         if let local = NSEvent.addLocalMonitorForEvents(matching: mask, handler: { event in
-            if !NativeGameInput.isOwn(event) { core.interrupt("User input took over the game controls.", at: event.timestamp) }
+            if !NativeGameInput.isOwn(event) {
+                core.interrupt("User input took over the game controls.", at: event.timestamp)
+                if let waiting { Task { @MainActor [weak self] in
+                    if self?.focusWaitGeneration == waiting { self?.focusWaitInputGeneration = UUID() }
+                } }
+            }
             return event
         }) { monitors.append(local) }
     }
@@ -188,7 +259,7 @@ private final class GameInputSessionCore: @unchecked Sendable {
             guard !Task.isCancelled else { continuation.resume(throwing: CancellationError()); return }
             let initial = io.environment(targetPID)
             if let reason = invalidEnvironment(initial, targetPID: targetPID, initial: true) {
-                continuation.resume(throwing: GameInputError.interrupted(reason)); return
+                continuation.resume(throwing: reason); return
             }
             let now = clock()
             guard now.isFinite else { continuation.resume(throwing: GameInputError.invalid("Invalid input clock.")); return }
@@ -225,7 +296,7 @@ private final class GameInputSessionCore: @unchecked Sendable {
         release(owned.subtracting(desired))
         if current.roles.isEmpty { finish(error: nil); return }
         if let reason = invalidEnvironment(io.environment(current.pid), targetPID: current.pid, initial: false) {
-            finish(error: GameInputError.interrupted(reason)); return
+            finish(error: reason); return
         }
         apply(desired, targetPID: current.pid)
     }
@@ -240,14 +311,14 @@ private final class GameInputSessionCore: @unchecked Sendable {
         finish(error: GameInputError.interrupted(reason))
     }
 
-    private func invalidEnvironment(_ state: GameInputEnvironment, targetPID: pid_t, initial: Bool) -> String? {
-        if state.screenLocked { return "Mac locked; owned game keys released." }
-        if state.emergencyStop { return "Escape stopped game input; owned keys released." }
-        if !state.targetAlive { return "The target game exited; owned keys released." }
-        if state.frontmostPID != targetPID { return "The target game lost focus; owned keys released. No app was activated." }
+    private func invalidEnvironment(_ state: GameInputEnvironment, targetPID: pid_t, initial: Bool) -> GameInputError? {
+        if state.screenLocked { return .interrupted("Mac locked; owned game keys released.") }
+        if state.emergencyStop { return .interrupted("Escape stopped game input; owned keys released.") }
+        if !state.targetAlive { return .interrupted("The target game exited; owned keys released.") }
         if state.otherPhysicalKeysHeld || !(initial ? state.physicalHeldKeys : state.physicalHeldKeys.subtracting(postedInSession)).isEmpty {
-            return "Physical keyboard input is already active; game control yielded to the user."
+            return .interrupted("Physical keyboard input is already active; game control yielded to the user.")
         }
+        if state.frontmostPID != targetPID { return .focusLost(targetPID: targetPID) }
         return nil
     }
     private func apply(_ desired: Set<GameInputKey>, targetPID: pid_t) {
@@ -256,7 +327,7 @@ private final class GameInputSessionCore: @unchecked Sendable {
             guard session != nil else { return }
             // Never trust a focus observation made before another key-down.
             if let reason = invalidEnvironment(io.environment(targetPID), targetPID: targetPID, initial: false) {
-                finish(error: GameInputError.interrupted(reason)); return
+                finish(error: reason); return
             }
             owned.insert(key)
             updateControlAccountingDeadline()
