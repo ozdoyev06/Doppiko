@@ -28,6 +28,12 @@ enum WakeWordSmoke {
         }
         defer { withExtendedLifetime(inputGuard) {} }
 
+        // Keep this explicitly requested, bounded test visible. Manual locking
+        // still cancels it; no sleep/lock preference is changed.
+        let activity = ProcessInfo.processInfo.beginActivity(options: [.userInitiated, .idleDisplaySleepDisabled],
+            reason: "Doppiko local microphone verification")
+        defer { ProcessInfo.processInfo.endActivity(activity) }
+
         let russian = Locale.preferredLanguages.first?.hasPrefix("ru") == true
         func t(_ en: String, _ ru: String) -> String { russian ? ru : en }
         let panel = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 500, height: 230),
@@ -36,7 +42,8 @@ enum WakeWordSmoke {
         panel.isReleasedWhenClosed = false; panel.hasShadow = true
         panel.backgroundColor = NSColor(calibratedWhite: 0.055, alpha: 1)
         panel.appearance = NSAppearance(named: .darkAqua)
-        panel.level = .floating; panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
+        panel.level = NSWindow.Level(rawValue: NSWindow.Level.statusBar.rawValue + 1)
+        panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
         let heading = NSTextField(labelWithString: t("A local microphone check.", "Локальная проверка микрофона."))
         heading.font = .systemFont(ofSize: 19, weight: .medium)
         heading.frame = NSRect(x: 26, y: 166, width: 448, height: 30)
