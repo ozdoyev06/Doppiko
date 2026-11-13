@@ -19,6 +19,16 @@ final class GameTaskContinuationPolicyTests: XCTestCase {
         XCTAssertEqual(policy.terminalDecision(), .allowFinal)
     }
 
+    func testFractionalControlTimeCompletesWithoutAnExtraPlanForRoundingError() {
+        var policy = GameTaskContinuationPolicy(userRequest: "Play this game for 1 second")
+        for _ in 0..<10 {
+            XCTAssertTrue(policy.recordCompletedPlan(plan(), result: report(seconds: 0.1)))
+            policy.recordObservation()
+        }
+        XCTAssertEqual(policy.remainingControlSeconds, 0)
+        XCTAssertEqual(policy.terminalDecision(), .allowFinal)
+    }
+
     func testOpenEndedPlayContinuesEvenAfterAnObjectiveCheckpoint() {
         var policy = GameTaskContinuationPolicy(userRequest: "Играй в Motor Coast пока я не скажу стоп")
         XCTAssertEqual(policy.intent, .untilStopped)
@@ -45,12 +55,50 @@ final class GameTaskContinuationPolicyTests: XCTestCase {
         XCTAssertEqual(policy.terminalDecision(objectiveVerified: true), .allowFinal)
     }
 
-    func testRepeatedTextOnlyFinalsStopHonestlyInsteadOfSpendingForever() {
+    func testRepeatedTextOnlyFinalsRecoverBeforeStoppingUnfinished() {
         var policy = GameTaskContinuationPolicy(userRequest: "Поиграй в игру")
         XCTAssertEqual(policy.terminalDecision(), .continueTask)
         policy.recordObservation() // Another screenshot is not native progress.
         XCTAssertEqual(policy.terminalDecision(), .continueTask)
+        XCTAssertEqual(policy.terminalDecision(), .recoverTask)
+        XCTAssertEqual(policy.recoveryAttemptCount, 1)
+        XCTAssertTrue(policy.continuationHint.contains("change the failed approach"))
+        XCTAssertEqual(policy.terminalDecision(), .continueTask)
+        XCTAssertEqual(policy.terminalDecision(), .continueTask)
         XCTAssertEqual(policy.terminalDecision(), .stopNoProgress)
+    }
+
+    func testBookkeepingAndPrematureFinalStallsShareRecoveryAllowance() {
+        var policy = GameTaskContinuationPolicy(userRequest: "Play Motor Coast")
+        XCTAssertEqual(policy.stalledRoundDecision(), .recoverTask)
+        XCTAssertEqual(policy.terminalDecision(), .continueTask)
+        XCTAssertEqual(policy.terminalDecision(), .continueTask)
+        XCTAssertEqual(policy.terminalDecision(), .stopNoProgress)
+        XCTAssertTrue(policy.recordCompletedPlan(plan(), result: report(seconds: 1)))
+        XCTAssertEqual(policy.recoveryAttemptCount, 0)
+        policy.recordObservation()
+        XCTAssertEqual(policy.stalledRoundDecision(), .recoverTask)
+        XCTAssertEqual(policy.stalledRoundDecision(), .stopNoProgress)
+    }
+
+    func testCheckpointIsBoundToANewObservedPlanAndDoesNotManufactureProgress() {
+        var policy = GameTaskContinuationPolicy(userRequest: "Доедь до финиша в игре")
+        XCTAssertFalse(policy.recordCheckpoint(observation: "A finish line is visible"))
+        XCTAssertTrue(policy.recordCompletedPlan(plan(), result: report(seconds: 1)))
+        XCTAssertFalse(policy.recordCheckpoint(observation: "I drove"))
+        policy.recordObservation()
+        XCTAssertFalse(policy.recordCheckpoint(observation: "  \n"))
+        XCTAssertTrue(policy.recordCheckpoint(observation: "The car is now past the first bend"))
+        XCTAssertFalse(policy.recordCheckpoint(observation: "A newer note about the same frame"))
+        XCTAssertEqual(policy.lastCheckpoint, "The car is now past the first bend")
+        XCTAssertEqual(policy.completedPlanCount, 1)
+        XCTAssertEqual(policy.controlledSeconds, 1)
+        XCTAssertEqual(policy.terminalDecision(), .continueTask,
+                       "A model-read progress checkpoint is not objective completion")
+        XCTAssertEqual(policy.stalledRoundDecision(), .recoverTask)
+        policy.recordObservation()
+        XCTAssertFalse(policy.recordCheckpoint(observation: "Repeating an observation cannot reset recovery"))
+        XCTAssertEqual(policy.stalledRoundDecision(), .stopNoProgress)
     }
 
     func testActualInputResetsNoProgressButStatusAndReleaseDoNot() {
@@ -68,7 +116,7 @@ final class GameTaskContinuationPolicyTests: XCTestCase {
 
     func testNeutralRejectedAndMalformedReportsCannotCreateGameplayProgress() {
         var policy = GameTaskContinuationPolicy(userRequest: "Поиграй в игру 10 секунд")
-        for invalid in [report(seconds: 2, downs: 0), report(seconds: 0), "{}", "not json",
+        for invalid in [report(seconds: 2, downs: 0), report(seconds: 0), report(seconds: 30), "{}", "not json",
                         #"{"status":"stopped","scope":"input_lease","keyDownCount":1,"controlledSeconds":2}"#,
                         #"{"status":"completed","scope":"task","keyDownCount":1,"controlledSeconds":2}"#] {
             XCTAssertFalse(policy.recordCompletedPlan(plan(), result: invalid))
@@ -102,6 +150,29 @@ final class GameTaskContinuationPolicyTests: XCTestCase {
         XCTAssertEqual(GameTaskContinuationPolicy.intent(for: "Play Motor Coast for 2 minutes"), .duration(120))
         XCTAssertEqual(GameTaskContinuationPolicy.intent(for: "Drive for 1 hour"), .duration(3600))
         XCTAssertEqual(GameTaskContinuationPolicy.intent(for: "Play Motor Coast version 2.1"), .untilStopped)
+    }
+
+    func testRussianRequestsRecognizeObjectiveGrammar() {
+        for text in ["Можешь пройти эту игру", "Хочу чтобы ты прошёл эту игру",
+                     "Нужно доехать до финиша на машине", "Доведи машину до финиша",
+                     "Доберись до цели в игре", "Победи в этой игре"] {
+            XCTAssertEqual(GameTaskContinuationPolicy.intent(for: text), .objective, text)
+        }
+        for text in ["Хочу чтобы ты играл в Motor Coast", "Можешь управлять машиной в игре"] {
+            XCTAssertEqual(GameTaskContinuationPolicy.intent(for: text), .untilStopped, text)
+        }
+        for text in ["Можешь научить меня пройти игру", "Can you teach me how to play this game?",
+                     "Я люблю проходить игры", "Не играй в эту игру"] {
+            XCTAssertEqual(GameTaskContinuationPolicy.intent(for: text), .none, text)
+        }
+    }
+
+    func testTaskLifetimeDoesNotComeFromMentionedInputPulseDuration() {
+        XCTAssertEqual(GameTaskContinuationPolicy.intent(for: "Играй в игру по 1 секунде пока я не скажу стоп"), .untilStopped)
+        XCTAssertEqual(GameTaskContinuationPolicy.intent(for: "Play this game with 1 second key presses until I stop"), .untilStopped)
+        XCTAssertEqual(GameTaskContinuationPolicy.intent(for: "Играй в игру по 1 секунде в течение 30 секунд"), .duration(30))
+        XCTAssertEqual(GameTaskContinuationPolicy.intent(for: "Play this game using 1 second pulses for 30 seconds"), .duration(30))
+        XCTAssertEqual(GameTaskContinuationPolicy.intent(for: "Играй в игру по 1 секунде"), .untilStopped)
     }
 
     private func plan() -> GameInputRequest {

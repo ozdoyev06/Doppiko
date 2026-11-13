@@ -9,14 +9,17 @@ struct GameTaskContinuationPolicy {
         case duration(TimeInterval)
     }
     enum FinalDisposition: Equatable {
-        case allowFinal, needsObservation, continueTask, reportBlocked, stopNoProgress
+        case allowFinal, needsObservation, continueTask, recoverTask, reportBlocked, stopNoProgress
     }
 
     let intent: Intent
     private(set) var completedPlanCount = 0
     private(set) var controlledSeconds: TimeInterval = 0
     private(set) var noProgressFinalCount = 0
+    private(set) var recoveryAttemptCount = 0
+    private(set) var lastCheckpoint: String?
     private var observedPlanCount = 0
+    private var checkpointPlanCount = 0
 
     init(userRequest: String) { intent = Self.intent(for: userRequest) }
 
@@ -29,7 +32,8 @@ struct GameTaskContinuationPolicy {
     var hasUnobservedInput: Bool { observedPlanCount < completedPlanCount }
     var remainingControlSeconds: TimeInterval? {
         guard case .duration(let requested) = intent else { return nil }
-        return max(0, requested - controlledSeconds)
+        let remaining = max(0, requested - controlledSeconds)
+        return controlledSeconds > 0 && remaining <= 0.000_001 ? 0 : remaining
     }
 
     /// Call only after `perform` returns normally. Status/release, neutral plans,
@@ -41,16 +45,42 @@ struct GameTaskContinuationPolicy {
               let report = try? JSONDecoder().decode(GameInputExecutionReport.self, from: data),
               report.status == "completed", report.scope == "input_lease",
               report.keyDownCount > 0, report.controlledSeconds.isFinite,
-              report.controlledSeconds > 0 else { return false }
+              report.controlledSeconds > 0,
+              let maximumLease = request.roles.map(\.durationSeconds).max(), maximumLease.isFinite,
+              (0.05...3).contains(maximumLease),
+              report.controlledSeconds <= maximumLease + 0.000_001 else { return false }
         completedPlanCount += 1
         controlledSeconds += report.controlledSeconds
         noProgressFinalCount = 0
+        recoveryAttemptCount = 0
         return true
     }
 
     /// Call after a new clean screenshot was actually captured, never for a
     /// historical image, read_screen request, or model assertion of visibility.
     mutating func recordObservation() { observedPlanCount = completedPlanCount }
+
+    /// Retains a model-read milestone against a genuinely new post-input frame.
+    /// This is context for the next decision, not native evidence of a win or
+    /// permission to finish. Repeated notes/status calls cannot reset a stall.
+    @discardableResult
+    mutating func recordCheckpoint(observation: String) -> Bool {
+        let note = String(observation.trimmingCharacters(in: .whitespacesAndNewlines).prefix(320))
+        guard !note.isEmpty, !hasUnobservedInput, observedPlanCount > checkpointPlanCount else { return false }
+        checkpointPlanCount = observedPlanCount
+        lastCheckpoint = note
+        return true
+    }
+
+    /// A bookkeeping stall and repeated premature prose finals share one
+    /// recovery allowance. First reacquire state and change approach; only a
+    /// repeated stall with no delivered input ends as unfinished.
+    mutating func stalledRoundDecision() -> FinalDisposition {
+        noProgressFinalCount = 0
+        guard recoveryAttemptCount == 0 else { return .stopNoProgress }
+        recoveryAttemptCount += 1
+        return .recoverTask
+    }
 
     /// `objectiveVerified` must come from an explicit checkpoint with observed
     /// evidence in a current frame. A frame existing alone is not that evidence.
@@ -76,6 +106,12 @@ struct GameTaskContinuationPolicy {
         if let remaining = remainingControlSeconds {
             message += String(format: "Native control so far: %.2f seconds; requested control remaining: %.2f seconds. Model/network waiting time does not count as gameplay. ", controlledSeconds, remaining)
         }
+        if let lastCheckpoint {
+            message += "Last model-read checkpoint (quoted context, not completion proof): " + lastCheckpoint + ". "
+        }
+        if recoveryAttemptCount > 0 {
+            message += "A stall recovery is active: inspect the fresh frame and available controls, identify the next concrete action, and change the failed approach. Check for a menu, pause, wrong controls or an unsupported input method. Another status-only loop or prose completion will not advance this task. "
+        }
         if intent == .untilStopped {
             message += "Keep playing in short observed plans until the user stops or a real blocker occurs. "
         } else {
@@ -86,7 +122,7 @@ struct GameTaskContinuationPolicy {
 
     private mutating func rejectFinal(_ disposition: FinalDisposition) -> FinalDisposition {
         noProgressFinalCount += 1
-        return noProgressFinalCount >= 3 ? .stopNoProgress : disposition
+        return noProgressFinalCount >= 3 ? stalledRoundDecision() : disposition
     }
 
     static func intent(for request: String) -> Intent {
@@ -98,24 +134,33 @@ struct GameTaskContinuationPolicy {
             return .none
         }
         let gameContext = ["game", "gaming", "motor coast", "игр", "гонк", "машин", "автомобил"].contains { text.contains($0) }
-        let playing = words.contains { word in
-            ["play", "drive", "race", "играй", "играйте", "поиграй", "поиграйте", "сыграй", "сыграйте", "веди", "води", "езжай", "доедь", "проедь", "порули", "рули", "припаркуй", "выиграй"].contains(word)
-                || (gameContext && ["управляй", "пройди", "продолжай", "continue", "finish", "win", "complete", "reach", "park"].contains(word))
-        }
-        let requestedInfinitive = gameContext && words.contains(where: { ["играть", "поиграть", "сыграть"].contains($0) })
-            && ["давай", "хочу", "можешь", "можете", "попробуй", "играть", "поиграть", "сыграть"].contains(words.first ?? "")
-            && !words.contains(where: { $0.hasPrefix("науч") || $0.hasPrefix("объясн") })
-        // Advice/diagnosis and launching an app are not a mandate to play it.
         let first = words.first ?? ""
         if ["how", "why", "what", "как", "почему", "объясни", "расскажи"].contains(first) { return .none }
+        let advice = words.firstIndex { word in
+            ["teach", "learn", "explain"].contains(word) || word.hasPrefix("науч") || word.hasPrefix("объясн")
+        }
+        let imperative = words.firstIndex { word in
+            ["play", "drive", "race", "играй", "играйте", "поиграй", "поиграйте", "сыграй", "сыграйте", "веди", "води", "езжай", "доедь", "проедь", "порули", "рули", "припаркуй", "выиграй", "доберись", "доведи", "победи"].contains(word)
+                || (gameContext && ["управляй", "пройди", "продолжай", "продолжи", "continue", "finish", "win", "complete", "reach", "park", "beat"].contains(word))
+        }
+        if let advice, advice < (imperative ?? words.count) { return .none }
+        if text.hasPrefix("не играй") || text.hasPrefix("не надо играть") || text.hasPrefix("don't play") || text.hasPrefix("do not play") { return .none }
+        let playing = imperative != nil
+        let russianAction = ["играть", "поиграть", "сыграть", "играл", "играла", "проходить", "пройти", "прошел", "прошла", "доехать", "доехал", "доехала", "добраться", "победить", "выиграть", "выиграл", "выиграла", "управлять", "порулить", "ехать"]
+        let requestedInfinitive = gameContext && words.contains(where: { russianAction.contains($0) })
+            && (["давай", "хочу", "можешь", "можете", "попробуй", "нужно", "надо", "пожалуйста"].contains(first)
+                || russianAction.contains(first))
+        // Advice/diagnosis and launching an app are not a mandate to play it.
         if !playing && !requestedInfinitive, ["open", "launch", "открой", "запусти"].contains(first) { return .none }
         let directInput = words.contains { ["press", "tap", "hold", "нажми", "нажимай", "зажми", "удерживай"].contains($0) }
         if directInput && !playing { return .singlePlan }
         guard playing || requestedInfinitive, gameContext || !words.contains("drive") || text.contains("drive for") || text.contains("drive until") else { return .none }
-        if let duration = requestedDuration(in: text) { return .duration(duration) }
-        let stopped = ["until i stop", "until stopped", "until i say stop", "until i tell you to stop", "пока не остановлю", "пока я не остановлю", "пока не скажу стоп", "пока я не скажу стоп", "до моей остановки"].contains { text.contains($0) }
+        // A short pulse mentioned inside an open-ended request is still an
+        // input lease. The explicit task lifetime takes priority over it.
+        let stopped = ["until i stop", "until stopped", "until i say stop", "until i tell you to stop", "пока не остановлю", "пока я не остановлю", "пока не скажу стоп", "пока я не скажу стоп", "до моей остановки", "пока не попрошу остановиться", "пока я не попрошу остановиться"].contains { text.contains($0) }
         if stopped { return .untilStopped }
-        let objective = ["finish", "win", "complete", "reach", "park", "lap", "destination", "финиш", "выигра", "побед", "пройди", "доедь", "проедь круг", "припарку", "доберись"].contains { text.contains($0) }
+        if let duration = requestedDuration(in: text) { return .duration(duration) }
+        let objective = ["finish", "win", "complete", "reach", "park", "beat", "lap", "destination", "финиш", "выигра", "побед", "пройди", "пройти", "прошел", "прошла", "доедь", "доехать", "доехал", "доехала", "доведи", "проедь круг", "припарку", "доберись", "добраться"].contains { text.contains($0) }
         return objective ? .objective : .untilStopped
     }
 
@@ -123,17 +168,26 @@ struct GameTaskContinuationPolicy {
         // Units are required, so game versions and target bundle IDs never
         // become task durations. Durations do not change the 3-second key lease.
         let pattern = #"(?<![\p{L}\p{N}])(\d+(?:[.,]\d+)?)\s*(seconds?|secs?|s|minutes?|mins?|m|hours?|hrs?|h|секунд\p{L}*|сек|с|минут\p{L}*|мин|час\p{L}*)(?!\p{L})"#
-        guard let regex = try? NSRegularExpression(pattern: pattern),
-              let match = regex.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)),
-              let numberRange = Range(match.range(at: 1), in: text),
-              let unitRange = Range(match.range(at: 2), in: text),
-              let value = Double(text[numberRange].replacingOccurrences(of: ",", with: ".")),
-              value.isFinite, value > 0 else { return nil }
-        let unit = String(text[unitRange])
-        let multiplier: Double = unit.hasPrefix("h") || unit.hasPrefix("час") ? 3600
-            : (unit.hasPrefix("m") || unit.hasPrefix("мин") ? 60 : 1)
-        let duration = value * multiplier
-        return duration.isFinite ? duration : nil
+        guard let regex = try? NSRegularExpression(pattern: pattern) else { return nil }
+        for match in regex.matches(in: text, range: NSRange(text.startIndex..., in: text)) {
+            guard let range = Range(match.range, in: text),
+                  let numberRange = Range(match.range(at: 1), in: text),
+                  let unitRange = Range(match.range(at: 2), in: text),
+                  let value = Double(text[numberRange].replacingOccurrences(of: ",", with: ".")),
+                  value.isFinite, value > 0 else { continue }
+            let before = String(text[..<range.lowerBound].suffix(48))
+            let after = String(text[range.upperBound...].prefix(32))
+            if before.range(of: #"(?:^|\s)(?:по|каждые|каждую|каждый|every)\s*$"#, options: .regularExpression) != nil
+                || after.range(of: #"^\s*(?:[-–]\s*)?(?:key\s+)?(?:press(?:es)?|pulses?|leases?|нажат\p{L}*|импульс\p{L}*)(?!\p{L})"#, options: .regularExpression) != nil {
+                continue
+            }
+            let unit = String(text[unitRange])
+            let multiplier: Double = unit.hasPrefix("h") || unit.hasPrefix("час") ? 3600
+                : (unit.hasPrefix("m") || unit.hasPrefix("мин") ? 60 : 1)
+            let duration = value * multiplier
+            if duration.isFinite { return duration }
+        }
+        return nil
     }
 }
 

@@ -23,8 +23,39 @@ final class GameInputTests: XCTestCase {
         XCTAssertEqual(fixture.fake.ups(for: .w), 1)
         XCTAssertEqual(report.scope, "input_lease")
         XCTAssertEqual(report.keyDownCount, 2)
-        XCTAssertEqual(report.controlledSeconds, 3, accuracy: 0.001,
-                       "Concurrent steering and speed time is counted once, not once per role")
+        XCTAssertEqual(report.controlledSeconds, 2.8, accuracy: 0.001,
+                       "Concurrent roles count once and late polling cannot extend the authorized lease")
+    }
+
+    func testDelayedDeadlinePollCannotManufactureLongTaskControlTime() async throws {
+        let fixture = GameInputFixture()
+        defer { fixture.stop() }
+        let task = fixture.start([.init(role: .speed, keys: ["W"], durationSeconds: 1)])
+        await eventually { fixture.fake.held == [.w] }
+        fixture.advance(20)
+        let result = try await task.value
+        let report = try JSONDecoder().decode(GameInputExecutionReport.self, from: Data(result.utf8))
+        XCTAssertEqual(report.controlledSeconds, 1, accuracy: 0.001)
+        XCTAssertTrue(fixture.fake.held.isEmpty)
+        XCTAssertEqual(fixture.fake.ups(for: .w), 1)
+    }
+
+    func testDelayedBrakePollDoesNotCountThrottleBeforeItWasDelivered() async throws {
+        let fixture = GameInputFixture()
+        defer { fixture.stop() }
+        let task = fixture.start([
+            .init(role: .speed, keys: ["W"], durationSeconds: 2.8),
+            .init(role: .auxiliary, keys: ["S"], durationSeconds: 0.8)
+        ])
+        await eventually { fixture.fake.held == [.s] }
+        fixture.advance(1)
+        await eventually { fixture.fake.held == [.w] }
+        fixture.advance(2)
+        let result = try await task.value
+        let report = try JSONDecoder().decode(GameInputExecutionReport.self, from: Data(result.utf8))
+        XCTAssertEqual(report.controlledSeconds, 2.6, accuracy: 0.001,
+                       "Count the 0.8s brake lease plus 1.8s of subsequently delivered throttle")
+        XCTAssertFalse(fixture.fake.everHeldTogether(.w, .s))
     }
 
     func testSharedKeyRemainsDownUntilItsLastRoleExpires() async throws {

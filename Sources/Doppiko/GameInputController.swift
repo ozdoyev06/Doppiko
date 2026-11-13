@@ -160,6 +160,7 @@ private final class GameInputSessionCore: @unchecked Sendable {
     private var keyDownCount = 0
     private var controlledSeconds: TimeInterval = 0
     private var lastControlAccounting: TimeInterval?
+    private var controlAccountingDeadline: TimeInterval?
     private var lastStatus = "idle"
 
     init(io: GameInputIO, clock: @escaping @Sendable () -> TimeInterval, automaticallySchedules: Bool) {
@@ -196,6 +197,7 @@ private final class GameInputSessionCore: @unchecked Sendable {
             keyDownCount = 0
             controlledSeconds = 0
             lastControlAccounting = now
+            controlAccountingDeadline = nil
             session = .init(generation: generation, pid: targetPID, bundle: bundle, started: now,
                 roles: roles.map { .init(lease: $0, deadline: now + $0.duration) }, continuation: continuation)
             lastStatus = "running"
@@ -257,6 +259,7 @@ private final class GameInputSessionCore: @unchecked Sendable {
                 finish(error: GameInputError.interrupted(reason)); return
             }
             owned.insert(key)
+            updateControlAccountingDeadline()
             postedInSession.insert(key)
             keyDownCount += 1
             io.send(key, true)
@@ -265,12 +268,19 @@ private final class GameInputSessionCore: @unchecked Sendable {
     private func release(_ keys: Set<GameInputKey>) {
         accountControlTime()
         for key in keys.sorted(by: { $0.code < $1.code }) { owned.remove(key); io.send(key, false) }
+        updateControlAccountingDeadline()
+    }
+    private func updateControlAccountingDeadline() {
+        controlAccountingDeadline = session?.roles.filter { !$0.lease.keys.isDisjoint(with: owned) }.map(\.deadline).max()
     }
     private func accountControlTime() {
         let now = clock()
         guard now.isFinite else { return }
-        if let previous = lastControlAccounting, !owned.isEmpty {
-            controlledSeconds += max(0, now - previous)
+        if let previous = lastControlAccounting, let deadline = controlAccountingDeadline, !owned.isEmpty {
+            // Late polling is not authorized gameplay time. In particular a
+            // stalled deadline queue must not satisfy the user's long task
+            // duration using time beyond this short lease.
+            controlledSeconds += max(0, min(now, deadline) - previous)
         }
         lastControlAccounting = now
     }
