@@ -14,6 +14,8 @@ final class AppModelTests: XCTestCase {
         XCTAssertFalse(AppModel.actionNeedsApplicationFocus(["action":"point","x":100,"y":100,"text":"First object"]))
         XCTAssertFalse(AppModel.actionNeedsApplicationFocus(["action":"batch","actions":[["action":"draw"],["action":"move"]]]))
         XCTAssertTrue(AppModel.actionNeedsApplicationFocus(["action":"key","keys":["CMD","L"]]))
+        XCTAssertTrue(AppModel.actionNeedsApplicationFocus(["action":"click","x":100,"y":100]))
+        XCTAssertTrue(AppModel.actionNeedsApplicationFocus(["action":"batch","actions":[["action":"click","click_method":"application"]]]))
         XCTAssertTrue(AppModel.actionNeedsApplicationFocus(["action":"batch","actions":[["action":"type","text":"hello"]]]))
         XCTAssertTrue(AppModel.requestNeedsScreen("Что изображено на моих обоях?"))
     }

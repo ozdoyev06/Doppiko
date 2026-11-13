@@ -106,6 +106,7 @@ final class AppModel: ObservableObject {
             wakeFailureMessage = nil
             wakeRecovery.reset()
             wakeRetryTask?.cancel(); wakeRetryTask = nil
+            if !wakeWordEnabled { wakeListener.releaseLocalRecognition() }
             reconcileWakeListener()
         }
     }
@@ -493,6 +494,9 @@ final class AppModel: ObservableObject {
         configureWakeListener()
         wakeLifecycleReady = true
         reconcileWakeListener()
+        // The earlier startup snapshot precedes wake lifecycle setup. Persist
+        // the reconciled state too, including an enabled-but-locked pause.
+        writeDiagnostics()
     }
 
     deinit {
@@ -574,7 +578,7 @@ final class AppModel: ObservableObject {
         let originalGestureEvidence = snapshot.flatMap { $0.gestureRegions.count > 1 ? $0 : nil }
         let requestProfile = profile.normalized
         let cursorPolicy = cursorPreferences.controlMode == .independent
-            ? "Independent pointer mode: point, move and draw animate Doppiko's separate visual cursor and never move the user's physical pointer. Clicks and scrolling use supported macOS Accessibility actions. A text-field click focuses the field but does not set a caret at the pixel. If a control or drag is unsupported, do not repeat it or claim success; explain the optional System pointer compatibility setting. Never switch this preference yourself."
+            ? "Independent pointer mode: point, move and draw animate Doppiko's separate visual cursor without moving the user's physical pointer. A single left/right click first uses Accessibility, then automatically uses application-directed native mouse events when that method is deterministically unavailable. Ordinary buttons, including custom app controls, do not require asking the user to switch cursor mode: call the tool and verify the new screen. Application-directed clicks require the intended app/window to be visible and foreground. If necessary activate that app and inspect it first. AX text-field focus does not place the caret at the requested pixel. For a precise pixel click, or after a failed/uncertain AX action whose fresh screen confirms it did not execute, use action=click with click_method=application. Never repeat a potentially completed click without checking. A dispatched native click is not proof the control reacted. Double clicks and dragging still require the explicit System pointer compatibility mode; never change that preference yourself. Scrolling uses supported native Accessibility scrollbars."
             : "System pointer compatibility mode is explicitly enabled; normal mouse actions can move the physical pointer. Use point for communicative gestures: point and draw always use the separate visual cursor without moving the user's physical pointer."
         let requestInstructions = Self.instructions + "\n\n" + requestProfile.systemInstructions + "\n" + cursorPolicy
             + "\nWhen several recorded closed regions are supplied, keep all indicated objects and their order. Use both objects for comparison without asking for a second gesture that is already present. Web search is for requested or necessary up-to-date information; local screen questions normally need no web search. Only use web search when the tool is supplied, and keep supported source citations."
@@ -989,6 +993,7 @@ final class AppModel: ObservableObject {
         wakeRetryTask?.cancel(); wakeRetryTask = nil
         wakeTask?.cancel(); wakeTask = nil
         wakeListener.stop()
+        wakeListener.releaseLocalRecognition()
         invalidateOperation()
     }
 
@@ -1006,6 +1011,13 @@ final class AppModel: ObservableObject {
     }
 
     private func configureWakeListener() {
+        wakeListener.$status.removeDuplicates().sink { [weak self] status in
+            guard let self, self.wakeLifecycleReady, self.wakeWordEnabled,
+                  !self.isShuttingDown, !self.wakeUnavailable, self.mode == .idle,
+                  !DesktopPermissions.screenLocked, status != "Voice activation is off" else { return }
+            self.wakeWordStatus = self.runtimeCopy(status)
+            self.writeDiagnostics()
+        }.store(in: &wakeSubscriptions)
         wakeListener.onAudioReady = { [weak self] in
             guard let self, self.wakeWordEnabled else { return }
             self.wakeFailureMessage = nil
@@ -1058,6 +1070,10 @@ final class AppModel: ObservableObject {
         }
         wakeListener.onFailure = { [weak self] message in
             guard let self else { return }
+            // Finishing a wake command changes mode to idle and reconciles
+            // synchronously. Latch first so that transition cannot queue a
+            // restart ahead of the failure's backoff or permanent-stop policy.
+            self.wakeUnavailable = true
             if self.wakeCommandActive {
                 self.wakeCommandActive = false
                 self.desktop.endPointing()
@@ -1078,10 +1094,12 @@ final class AppModel: ObservableObject {
                             self.wakeTask?.cancel(); self.wakeTask = nil
                             self.wakeListener.stop()
                             if self.wakeCommandActive { self.stop() }
+                            self.reconcileWakeListener()
                         } else {
                             if self.wakeListener.lastFailure?.isRetryable == true { self.wakeUnavailable = false }
                             self.reconcileWakeListener()
                         }
+                        self.writeDiagnostics()
                     }
                 }
                 wakeLockObservers.append(observer)
@@ -1142,14 +1160,21 @@ final class AppModel: ObservableObject {
             wakeWordStatus = wakeWordEnabled
                 ? (wakeFailureMessage ?? ui("Paused", "Приостановлено"))
                 : ui("Voice activation is off", "Голосовой вызов выключен")
+            writeDiagnostics()
             return
         }
         guard !wakeUnavailable, !wakeListener.isArmed, wakeTask == nil else { return }
         let startID = UUID()
         wakeStartID = startID
+        wakeWordStatus = ui("Starting voice activation", "Включаю голосовой вызов")
         wakeTask = Task { [weak self] in
             guard let self else { return }
-            defer { if self.wakeStartID == startID { self.wakeTask = nil } }
+            defer {
+                if self.wakeStartID == startID {
+                    self.wakeTask = nil
+                    self.writeDiagnostics()
+                }
+            }
             do {
                 try Task.checkCancellation()
                 guard self.wakeStartID == startID else { return }
@@ -1164,6 +1189,7 @@ final class AppModel: ObservableObject {
                     retryable: (error as? WakeWordError)?.isRetryable ?? false)
             } }
         }
+        writeDiagnostics()
     }
 
     private func failVoice(_ error: Error, token: UUID) {
@@ -1544,6 +1570,7 @@ final class AppModel: ObservableObject {
         diagnostic["wakeBackend"] = wakeListener.backend?.rawValue ?? "none"
         diagnostic["wakeStatus"] = wakeWordStatus
         diagnostic["wakeDetails"] = wakeListener.diagnosticValues
+        diagnostic["wakeStartPending"] = wakeTask != nil
         diagnostic["backgroundVoiceOperation"] = backgroundVoiceOperation
         diagnostic["webSearchEnabled"] = webSearchEnabled
         diagnostic["independentAICursor"] = cursorPreferences.controlMode == .independent
@@ -1788,9 +1815,10 @@ final class AppModel: ObservableObject {
         if kind == "batch" {
             return (action["actions"] as? [[String:Any]] ?? []).contains(where:actionNeedsApplicationFocus)
         }
-        // Pointer actions address the scene already captured. Activating an
-        // old browser just to mark it would replace that scene underneath us.
-        return ["key", "keypress", "type", "typing", "type_text"].contains(kind)
+        // Native application clicks need the intended app in the foreground
+        // after Doppiko's chat is hidden. Pure visual pointing stays on the
+        // captured scene and must never activate an old application.
+        return ["click", "key", "keypress", "type", "typing", "type_text"].contains(kind)
     }
     static func requestCreatesDrawing(_ text: String) -> Bool {
         let value = text.lowercased().replacingOccurrences(of:"ё",with:"е")
@@ -1834,6 +1862,7 @@ final class AppModel: ObservableObject {
             "x":["type":"number"], "y":["type":"number"], "to_x":["type":"number"], "to_y":["type":"number"],
             "width":["type":"number"], "height":["type":"number"], "delta_x":["type":"number"], "delta_y":["type":"number"],
             "button":["type":"string", "enum":["left","right","middle"]],
+            "click_method":["type":"string", "enum":["auto","application"], "description":"For action=click only. auto prefers Accessibility with a native app-event fallback. application sends a guarded pixel click directly to the foreground app without moving the physical cursor. Use after inspecting an uncertain previous action, or for exact caret placement. Neither method bypasses protected/disabled targets."],
             "keys":["type":"array", "items":["type":"string"], "minItems":1, "maxItems":5],
             "text":["type":"string"], "name":["type":"string"],
             "shape":["type":"string", "enum":["rect","circle","arrow","path"]],
