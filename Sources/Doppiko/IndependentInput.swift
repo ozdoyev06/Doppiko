@@ -3,12 +3,14 @@ import ApplicationServices
 import CoreGraphics
 
 enum IndependentInputError: LocalizedError {
-    case unsupported(String), unavailable(String), failed(Int32)
+    case unsupported(String), unavailable(String), readUnavailable(Int32), failed(Int32)
     var errorDescription: String? {
         switch self {
         case .unsupported(let reason):
             return reason + " The user's pointer was not moved. For this interaction, the user can choose AI pointer → Control → System pointer in settings. Do not change that setting yourself or retry the same unsupported action."
         case .unavailable(let reason): return reason
+        case .readUnavailable(let code):
+            return "The application did not expose a readable accessibility target (code \(code)). No accessibility mutation was attempted."
         case .failed(let code):
             return "Accessibility could not complete the action (code \(code)). Inspect the current screen before retrying; no system mouse fallback was used."
         }
@@ -73,9 +75,10 @@ struct IndependentActivationWait {
 
 enum IndependentClickOutcome: Equatable {
     case activated(processID: pid_t), menuShown(processID: pid_t), textFocused(processID: pid_t)
+    case applicationClickDispatched(processID: pid_t, windowID: CGWindowID)
     var processID: pid_t {
         switch self {
-        case .activated(let pid), .menuShown(let pid), .textFocused(let pid): return pid
+        case .activated(let pid), .menuShown(let pid), .textFocused(let pid), .applicationClickDispatched(let pid, _): return pid
         }
     }
     var toolResult: String {
@@ -83,16 +86,23 @@ enum IndependentClickOutcome: Equatable {
         case .activated: return "Activated the accessibility control without moving the user's pointer. Inspect a fresh screenshot before continuing."
         case .menuShown: return "Opened the control's accessibility context menu without moving the user's pointer. Inspect the menu."
         case .textFocused: return "Focused the editable field through accessibility. The caret was NOT positioned at the requested pixel and no text was selected. Use explicit keyboard selection before replacing text; inspect the focused field first."
+        case .applicationClickDispatched: return "Dispatched one native application-directed click to the verified visible window without moving the user's pointer. Event delivery has no acknowledgement: inspect the fresh screen/native UI before claiming success or repeating it."
         }
     }
 }
 
-/// This backend contains no CGEvent posting, cursor warping or mouse hides.
-/// Unsupported custom controls fail explicitly, rather than taking the mouse.
+/// Prefer AX actions. Deterministically unsupported single clicks may use a
+/// verified application event without moving/hiding the user's physical mouse.
 enum IndependentDesktopInput {
     static func click(at point: CGPoint, button: CGMouseButton, count: Int) async throws -> IndependentClickOutcome {
+        let intent = await NativeApplicationInput.captureIntent(at: point)
         let work = Task.detached(priority: .userInitiated) { try clickSynchronously(at: point, button: button, count: count) }
-        return try await withTaskCancellationHandler(operation: { try await work.value }, onCancel: { work.cancel() })
+        do {
+            return try await withTaskCancellationHandler(operation: { try await work.value }, onCancel: { work.cancel() })
+        } catch let error as IndependentInputError {
+            guard NativeApplicationInputPolicy.allowsFallback(after: error, button: button, count: count) else { throw error }
+            return try await NativeApplicationInput.click(at: point, button: button, count: count, intent: intent)
+        }
     }
 
     private static func clickSynchronously(at point: CGPoint, button: CGMouseButton, count: Int) throws -> IndependentClickOutcome {
@@ -186,13 +196,19 @@ private final class IndependentAXAccess {
     private func ready(_ element: AXUIElement, mutation: Bool = false) throws {
         try Task.checkCancellation()
         let remaining = deadline - ProcessInfo.processInfo.systemUptime
-        guard remaining > 0 else { throw IndependentInputError.failed(AXError.cannotComplete.rawValue) }
+        guard remaining > 0 else {
+            if mutation { throw IndependentInputError.failed(AXError.cannotComplete.rawValue) }
+            throw IndependentInputError.readUnavailable(AXError.cannotComplete.rawValue)
+        }
         // Reads stay short. Native AXPress can include the control's highlight
         // cycle (>100ms for a standard NSButton); timing it out sooner can
         // report failure after the action actually ran. Mutations use only the
         // remaining bounded transaction budget and are never retried here.
         let error = AXUIElementSetMessagingTimeout(element, Float(mutation ? remaining : min(0.10, remaining)))
-        guard error == .success else { throw IndependentInputError.failed(error.rawValue) }
+        guard error == .success else {
+            if mutation { throw IndependentInputError.failed(error.rawValue) }
+            throw IndependentInputError.readUnavailable(error.rawValue)
+        }
     }
     func element(at point: CGPoint) throws -> AXUIElement {
         guard point.x.isFinite, point.y.isFinite else { throw IndependentInputError.unsupported("Invalid target coordinates.") }
@@ -202,7 +218,7 @@ private final class IndependentAXAccess {
         let error = AXUIElementCopyElementAtPosition(system, Float(point.x), Float(point.y), &result)
         guard error == .success, let result else {
             if [.noValue, .notImplemented].contains(error) { throw IndependentInputError.unsupported("No accessibility control exists at this point.") }
-            throw IndependentInputError.failed(error.rawValue)
+            throw IndependentInputError.readUnavailable(error.rawValue)
         }
         return result
     }
@@ -211,7 +227,7 @@ private final class IndependentAXAccess {
         var value: CFTypeRef?
         let error = AXUIElementCopyAttributeValue(element, attribute as CFString, &value)
         if error == .attributeUnsupported || error == .noValue { return nil }
-        guard error == .success else { throw IndependentInputError.failed(error.rawValue) }
+        guard error == .success else { throw IndependentInputError.readUnavailable(error.rawValue) }
         return value
     }
     func string(_ element: AXUIElement, _ attribute: String) throws -> String? { try value(element, attribute) as? String }
@@ -225,7 +241,7 @@ private final class IndependentAXAccess {
         var result: CFArray?
         let error = AXUIElementCopyActionNames(element, &result)
         if error == .notImplemented || error == .actionUnsupported { return [] }
-        guard error == .success else { throw IndependentInputError.failed(error.rawValue) }
+        guard error == .success else { throw IndependentInputError.readUnavailable(error.rawValue) }
         return Set(result as? [String] ?? [])
     }
     func isSettable(_ element: AXUIElement, _ attribute: String) throws -> Bool {
@@ -233,7 +249,7 @@ private final class IndependentAXAccess {
         var settable = DarwinBoolean(false)
         let error = AXUIElementIsAttributeSettable(element, attribute as CFString, &settable)
         if error == .attributeUnsupported || error == .noValue { return false }
-        guard error == .success else { throw IndependentInputError.failed(error.rawValue) }
+        guard error == .success else { throw IndependentInputError.readUnavailable(error.rawValue) }
         return settable.boolValue
     }
     func perform(_ element: AXUIElement, _ action: String) throws {

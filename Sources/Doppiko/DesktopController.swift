@@ -386,6 +386,7 @@ final class DesktopController: ObservableObject {
             }
         }
         let kind = ((action["type"] ?? action["action"]) as? String ?? "").lowercased()
+        let clickMethod = try NativeApplicationInputPolicy.clickMethod(action["click_method"], action: kind)
         let presentationKinds: Set<String> = ["click", "double_click", "doubleclick", "move", "scroll", "key", "keypress", "type", "typing", "type_text", "drag", "draw", "point", "open_app"]
         let batchNeedsPointer = kind == "batch" && (action["actions"] as? [[String:Any]] ?? []).contains {
             presentationKinds.contains((($0["type"] ?? $0["action"]) as? String ?? "").lowercased())
@@ -485,14 +486,26 @@ final class DesktopController: ObservableObject {
             let point = try actionPoint(action, snapshot: snapshot)
             let button = try mouseButton(action["button"] as? String ?? "left")
             let count = kind == "click" ? 1 : 2
-            try await movePointer(to: point)
+            let forceApplication = clickMethod == .application
+            let expectedFrontmostPID = forceApplication ? NSWorkspace.shared.frontmostApplication?.processIdentifier : nil
+            try await movePointer(to: point, systemInput: forceApplication ? false : nil)
             lastInputPoint = point
-            if cursorPreferences.controlMode == .independent {
+            if cursorPreferences.controlMode == .independent || forceApplication {
                 aiPointer.setPhase(.pressed)
                 defer { aiPointer.setPhase(.idle) }
                 do {
                     let originalFrontmostPID = NSWorkspace.shared.frontmostApplication?.processIdentifier
-                    let result = try await withHiddenFeedback { try await IndependentDesktopInput.click(at: point, button: button, count: count) }
+                    let result = try await withHiddenFeedback {
+                        if forceApplication {
+                            guard let expectedFrontmostPID,
+                                  NSWorkspace.shared.frontmostApplication?.processIdentifier == expectedFrontmostPID else {
+                                throw IndependentInputError.unavailable("The foreground application changed while indicating the target. No application click was sent.")
+                            }
+                            let intent = NativeApplicationInput.captureIntent(at: point)
+                            return try await NativeApplicationInput.click(at: point, button: button, count: count, intent: intent)
+                        }
+                        return try await IndependentDesktopInput.click(at: point, button: button, count: count)
+                    }
                     try checkStopped()
                     try await confirmIndependentActivation(result, originalFrontmostPID: originalFrontmostPID)
                     if keyboardBatchID != nil { batchKeyboardTargetPID = result.processID }
