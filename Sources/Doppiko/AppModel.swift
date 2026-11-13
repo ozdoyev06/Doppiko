@@ -414,7 +414,7 @@ final class AppModel: ObservableObject {
         // Legacy wake opt-in is disabled: microphone input requires the shortcut.
         if persistenceEnabled { defaults.set(false, forKey: Self.settingsPrefix + "wakeWordEnabled") }
         if persistenceEnabled, let data = defaults.data(forKey: "doppiko.cursorPreferences.v1"), data.count < 16_384,
-           let saved = try? JSONDecoder().decode(AICursorPreferences.self, from: data) { cursorPreferences = saved }
+           let saved = try? JSONDecoder().decode(AICursorPreferences.self, from: data) { cursorPreferences = saved; cursorPreferences.controlMode = .system }
         desktop.reducedMotion = reducedMotion
         desktop.configureCursor(preferences: cursorPreferences, language: profile.language)
         desktop.setCompanionEnabled(persistenceEnabled && liveEnabled)

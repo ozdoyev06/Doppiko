@@ -39,10 +39,10 @@ struct AICursorPreferences: Codable, Equatable {
     var style: AICursorStyle = .cursor
     var size: AICursorSize = .medium
     var showsCaptions = true
-    var controlMode: AICursorControlMode = .independent
+    var controlMode: AICursorControlMode = .system
 
     init(style: AICursorStyle = .cursor, size: AICursorSize = .medium,
-         showsCaptions: Bool = true, controlMode: AICursorControlMode = .independent) {
+         showsCaptions: Bool = true, controlMode: AICursorControlMode = .system) {
         self.style = style; self.size = size
         self.showsCaptions = showsCaptions; self.controlMode = controlMode
     }
