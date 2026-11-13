@@ -124,26 +124,40 @@ enum IndependentInputSmoke {
                 nativeDownCount: fixture.nativeDownCount, nativeUpCount: fixture.nativeUpCount,
                 fieldFocused: fixture.field.currentEditor() != nil,
                 textUnchanged: fixture.field.stringValue == originalText)
-            guard let data = try? JSONEncoder().encode(status) else { return }
             let url = directory.appendingPathComponent("status.json")
-            try? data.write(to: url, options: .atomic)
-            try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+            do {
+                let data = try JSONEncoder().encode(status)
+                try data.write(to: url, options: .atomic)
+                try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+            } catch {
+                let value = error as NSError
+                let report: [String: Any] = ["stage": "fixture_status_publish", "domain": value.domain, "code": value.code]
+                if let data = try? JSONSerialization.data(withJSONObject: report) {
+                    let path = directory.appendingPathComponent("status-error.json")
+                    try? data.write(to: path, options: .atomic)
+                    try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: path.path)
+                }
+            }
         }
         fixture.show()
-        Task { @MainActor in
-            try? await Task.sleep(for: .milliseconds(180))
-            fixture.publish?()
-            // AX focus may establish the field editor before NSTextField
-            // sends an editing delegate callback. Publish actual focus, not
-            // only delegate notification timing, inside this bounded fixture.
-            let heartbeat = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { _ in
-                MainActor.assumeIsolated { fixture.publish?() }
-            }
-            try? await Task.sleep(for: .seconds(45))
-            heartbeat.invalidate()
-            fixture.window.close()
-            exit(0)
+        // Publishing is part of synchronous fixture construction. A child
+        // whose window already exists must not depend on a nested async task
+        // being resumed before the parent can observe its ready state.
+        fixture.publish?()
+        // Use common modes so native button tracking cannot suppress real
+        // focus/counter publication or the bounded cleanup watchdog.
+        let heartbeat = Timer(timeInterval: 0.1, repeats: true) { _ in
+            MainActor.assumeIsolated { fixture.publish?() }
         }
+        RunLoop.main.add(heartbeat, forMode: .common)
+        let watchdog = Timer(timeInterval: 45, repeats: false) { _ in
+            MainActor.assumeIsolated {
+                heartbeat.invalidate()
+                fixture.window.close()
+                exit(0)
+            }
+        }
+        RunLoop.main.add(watchdog, forMode: .common)
     }
 
     static func run() async -> Int32 {
@@ -297,6 +311,7 @@ enum IndependentInputSmoke {
             fields["actualFrontmostPID"] = NSWorkspace.shared.frontmostApplication?.processIdentifier ?? 0
             if let childPID {
                 fields["fixtureWindowsAtFailure"] = ownedWindows(pid: childPID)
+                fields["fixtureStatusRead"] = statusReadDiagnostic(in: directory)
                 if let data = try? Data(contentsOf: directory.appendingPathComponent("status.json")), data.count < 4096,
                    let state = try? JSONDecoder().decode(Status.self, from: data), state.pid == childPID, state.marker == marker {
                     fields["fixtureReportedFrontmostPID"] = state.frontmostPID
@@ -340,6 +355,28 @@ enum IndependentInputSmoke {
                     "bounds": window[kCGWindowBounds as String] ?? [:],
                     "alpha": window[kCGWindowAlpha as String] ?? 0]
         }
+    }
+
+    private static func statusReadDiagnostic(in directory: URL) -> [String: Any] {
+        let path = directory.appendingPathComponent("status.json")
+        var result: [String: Any] = ["exists": FileManager.default.fileExists(atPath: path.path)]
+        do {
+            let data = try Data(contentsOf: path)
+            result["bytes"] = data.count
+            do {
+                _ = try JSONDecoder().decode(Status.self, from: data)
+                result["decoded"] = true
+            } catch {
+                result["decoded"] = false
+                result["decodeError"] = String(describing: error)
+            }
+        } catch {
+            result["readErrorDomain"] = (error as NSError).domain
+            result["readErrorCode"] = (error as NSError).code
+        }
+        if let data = try? Data(contentsOf: directory.appendingPathComponent("status-error.json")), data.count < 2048,
+           let value = try? JSONSerialization.jsonObject(with: data) { result["childPublishError"] = value }
+        return result
     }
 
     private static func fixtureOwnsHit(at point: CGPoint, pid: pid_t) -> Bool {

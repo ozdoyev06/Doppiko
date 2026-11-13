@@ -9,6 +9,12 @@ struct NativeApplicationWindow: Equatable, Sendable {
     let bounds: CGRect
     let visible: Bool
     let alpha: Double
+    let sharingState: UInt32?
+    init(id: CGWindowID, processID: pid_t, bounds: CGRect, visible: Bool, alpha: Double,
+         sharingState: UInt32? = nil) {
+        self.id = id; self.processID = processID; self.bounds = bounds
+        self.visible = visible; self.alpha = alpha; self.sharingState = sharingState
+    }
 }
 
 struct NativeApplicationClickIntent: Sendable {
@@ -64,24 +70,36 @@ enum NativeApplicationInputPolicy {
     }
 
     static func targetWindow(in windows: [NativeApplicationWindow], processID: pid_t,
-                             point: CGPoint) -> NativeApplicationWindow? {
+                             point: CGPoint, transparentForeignWindowIDs: Set<CGWindowID> = []) -> NativeApplicationWindow? {
         // CGWindowList is front-to-back. Never click through another visible
         // application's window, including when its target app exposes no AX hit.
-        guard let top = windows.first(where: {
-            $0.id != 0 && $0.visible && $0.alpha.isFinite && $0.alpha > 0.01 && valid(point: point, in: $0.bounds)
-        }), top.processID == processID else { return nil }
-        return top
+        for window in windows where window.id != 0 && window.visible && valid(point: point, in: window.bounds) {
+            guard window.alpha.isFinite, window.alpha >= 0 else { return nil }
+            if window.alpha == 0 { continue }
+            if window.processID == processID { return window }
+            guard transparentForeignWindowIDs.contains(window.id) else { return nil }
+        }
+        return nil
     }
 
     static func targetStillMatches(_ expected: NativeApplicationWindow, windows: [NativeApplicationWindow],
-                                   frontmostPID: pid_t?, hitPID: pid_t, point: CGPoint) -> Bool {
+                                   frontmostPID: pid_t?, hitPID: pid_t, point: CGPoint,
+                                   transparentForeignWindowIDs: Set<CGWindowID> = []) -> Bool {
         guard expected.processID > 0, expected.processID == frontmostPID, hitPID == expected.processID,
-              let current = targetWindow(in: windows, processID: expected.processID, point: point),
+              let current = targetWindow(in: windows, processID: expected.processID, point: point,
+                  transparentForeignWindowIDs: transparentForeignWindowIDs),
               current.id == expected.id else { return false }
         return abs(current.bounds.minX - expected.bounds.minX) < 0.5
             && abs(current.bounds.minY - expected.bounds.minY) < 0.5
             && abs(current.bounds.width - expected.bounds.width) < 0.5
             && abs(current.bounds.height - expected.bounds.height) < 0.5
+    }
+
+    static func transparentPatchIsProven(sharingState: UInt32?, screenGranted: Bool,
+                                         sourceHasAlpha: Bool, rgba: [UInt8]) -> Bool {
+        guard screenGranted, sourceHasAlpha, sharingState == 1 || sharingState == 2,
+              rgba.count == 3 * 3 * 4 else { return false }
+        return stride(from: 3, to: rgba.count, by: 4).allSatisfy { rgba[$0] == 0 }
     }
 
     /// NSEvent's public foreign-window constructor flips using the primary
@@ -104,8 +122,10 @@ enum NativeApplicationInputPolicy {
 enum NativeApplicationInput {
     static func captureIntent(at point: CGPoint) -> NativeApplicationClickIntent? {
         guard let app = NSWorkspace.shared.frontmostApplication, !app.isTerminated,
-              NativeApplicationInputPolicy.applicationPermitsInput(bundleID: app.bundleIdentifier, name: app.localizedName),
-              let window = NativeApplicationInputPolicy.targetWindow(in: windows(), processID: app.processIdentifier, point: point) else { return nil }
+              NativeApplicationInputPolicy.applicationPermitsInput(bundleID: app.bundleIdentifier, name: app.localizedName) else { return nil }
+        let stack = verifiedStack(at: point, processID: app.processIdentifier)
+        guard let window = NativeApplicationInputPolicy.targetWindow(in: stack.windows, processID: app.processIdentifier,
+            point: point, transparentForeignWindowIDs: stack.transparent) else { return nil }
         return NativeApplicationClickIntent(processID: app.processIdentifier, window: window)
     }
 
@@ -126,8 +146,10 @@ enum NativeApplicationInput {
         let initial = try await protectedHit(at: point, expectedPID: pid)
         try Task.checkCancellation()
         let target = intent.window
-        guard NativeApplicationInputPolicy.targetStillMatches(target, windows: windows(),
-                  frontmostPID: NSWorkspace.shared.frontmostApplication?.processIdentifier, hitPID: initial, point: point),
+        let firstStack = verifiedStack(at: point, processID: pid)
+        guard NativeApplicationInputPolicy.targetStillMatches(target, windows: firstStack.windows,
+                  frontmostPID: NSWorkspace.shared.frontmostApplication?.processIdentifier, hitPID: initial, point: point,
+                  transparentForeignWindowIDs: firstStack.transparent),
               let location = NativeApplicationInputPolicy.eventLocation(global: point, window: target.bounds,
                   mainDisplayHeight: CGDisplayBounds(CGMainDisplayID()).height) else {
             throw IndependentInputError.unavailable("The visible target window could not be verified in the foreground application. Inspect a fresh screen; no event was sent.")
@@ -137,13 +159,14 @@ enum NativeApplicationInput {
         // dialog, moved window, disabled control or changed focus cancels down.
         let currentHit = try await protectedHit(at: point, expectedPID: pid)
         try Task.checkCancellation()
+        let finalStack = verifiedStack(at: point, processID: pid)
         guard !application.isTerminated, !DesktopPermissions.screenLocked, !DesktopInputOrigin.stopRequested,
               !CGEventSource.buttonState(.combinedSessionState, button: .left),
               !CGEventSource.buttonState(.combinedSessionState, button: .right),
               !CGEventSource.buttonState(.combinedSessionState, button: .center),
-              NativeApplicationInputPolicy.targetStillMatches(target, windows: windows(),
+              NativeApplicationInputPolicy.targetStillMatches(target, windows: finalStack.windows,
                   frontmostPID: NSWorkspace.shared.frontmostApplication?.processIdentifier,
-                  hitPID: currentHit, point: point) else {
+                  hitPID: currentHit, point: point, transparentForeignWindowIDs: finalStack.transparent) else {
             throw IndependentInputError.unavailable("The target or input ownership changed before the click. No event was sent.")
         }
         var downPosted = false
@@ -196,8 +219,57 @@ enum NativeApplicationInput {
                   let bounds = CGRect(dictionaryRepresentation: rawBounds as CFDictionary) else { return nil }
             return NativeApplicationWindow(id: id, processID: pid, bounds: bounds,
                 visible: (value[kCGWindowIsOnscreen as String] as? Bool) != false,
-                alpha: (value[kCGWindowAlpha as String] as? NSNumber)?.doubleValue ?? 1)
+                alpha: (value[kCGWindowAlpha as String] as? NSNumber)?.doubleValue ?? 1,
+                sharingState: (value[kCGWindowSharingState as String] as? NSNumber)?.uint32Value)
         }
+    }
+
+    private static func verifiedStack(at point: CGPoint, processID: pid_t) -> (windows: [NativeApplicationWindow], transparent: Set<CGWindowID>) {
+        let before = windows()
+        guard DesktopPermissions.screenGranted,
+              let intended = before.firstIndex(where: {
+                  $0.processID == processID && $0.visible && $0.alpha > 0
+                      && NativeApplicationInputPolicy.valid(point: point, in: $0.bounds)
+              }) else { return (before, []) }
+        var proven: [CGWindowID: NativeApplicationWindow] = [:]
+        // Only an otherwise blocking foreign window ABOVE the intended
+        // application is sampled. The tiny image is never saved or sent.
+        for window in before[..<intended] where window.processID != processID && window.visible
+            && window.alpha > 0 && NativeApplicationInputPolicy.valid(point: point, in: window.bounds) {
+            if transparentAtPoint(window: window, point: point) { proven[window.id] = window }
+        }
+        guard !proven.isEmpty else { return (before, []) }
+        let latest = windows()
+        let stable = Set(proven.compactMap { element in latest.contains(element.value) ? element.key : nil })
+        return (latest, stable)
+    }
+
+    private static func transparentAtPoint(window: NativeApplicationWindow, point: CGPoint) -> Bool {
+        // CGWindowListCreateImage can return transparent black for an
+        // unreadable window. Require granted capture access AND explicitly
+        // readable sharing metadata before treating zero alpha as evidence.
+        guard DesktopPermissions.screenGranted, window.sharingState == 1 || window.sharingState == 2 else { return false }
+        let patch = CGRect(x: floor(point.x) - 1, y: floor(point.y) - 1, width: 3, height: 3)
+        guard let image = CGWindowListCreateImage(patch, .optionIncludingWindow, window.id,
+                  [.boundsIgnoreFraming, .nominalResolution]), image.width == 3, image.height == 3 else { return false }
+        let hasAlpha: Bool
+        switch image.alphaInfo {
+        case .premultipliedLast, .premultipliedFirst, .last, .first, .alphaOnly: hasAlpha = true
+        default: hasAlpha = false
+        }
+        guard hasAlpha else { return false }
+        var pixels = [UInt8](repeating: 0, count: 36)
+        let rendered = pixels.withUnsafeMutableBytes { bytes -> Bool in
+            guard let context = CGContext(data: bytes.baseAddress, width: 3, height: 3,
+                bitsPerComponent: 8, bytesPerRow: 12, space: CGColorSpaceCreateDeviceRGB(),
+                bitmapInfo: CGBitmapInfo.byteOrder32Big.rawValue | CGImageAlphaInfo.premultipliedLast.rawValue) else { return false }
+            context.interpolationQuality = .none
+            context.draw(image, in: CGRect(x: 0, y: 0, width: 3, height: 3))
+            return true
+        }
+        guard rendered else { return false }
+        return NativeApplicationInputPolicy.transparentPatchIsProven(sharingState: window.sharingState,
+            screenGranted: DesktopPermissions.screenGranted, sourceHasAlpha: hasAlpha, rgba: pixels)
     }
 
     private static func protectedHit(at point: CGPoint, expectedPID: pid_t) async throws -> pid_t {

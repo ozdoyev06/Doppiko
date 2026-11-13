@@ -93,6 +93,22 @@ final class NativeApplicationInputTests: XCTestCase {
         let front = NativeApplicationWindow(id: 1, processID: 20, bounds: bounds, visible: true, alpha: 1)
         let back = NativeApplicationWindow(id: 2, processID: 30, bounds: bounds, visible: true, alpha: 1)
         XCTAssertNil(NativeApplicationInputPolicy.targetWindow(in: [front, back], processID: 30, point: CGPoint(x: 20, y: 30)))
+        XCTAssertEqual(NativeApplicationInputPolicy.targetWindow(in: [front, back], processID: 30,
+            point: CGPoint(x: 20, y: 30), transparentForeignWindowIDs: [1])?.id, 2)
+        XCTAssertNil(NativeApplicationInputPolicy.targetWindow(in: [front, back], processID: 30,
+            point: CGPoint(x: 20, y: 30), transparentForeignWindowIDs: [99]))
+    }
+
+    func testTransparentForeignPixelsRequireCompleteReadableProof() {
+        let clear = [UInt8](repeating: 0, count: 36)
+        XCTAssertTrue(NativeApplicationInputPolicy.transparentPatchIsProven(sharingState: 1, screenGranted: true, sourceHasAlpha: true, rgba: clear))
+        var oneVisible = clear; oneVisible[19] = 1
+        XCTAssertFalse(NativeApplicationInputPolicy.transparentPatchIsProven(sharingState: 1, screenGranted: true, sourceHasAlpha: true, rgba: oneVisible))
+        XCTAssertFalse(NativeApplicationInputPolicy.transparentPatchIsProven(sharingState: 0, screenGranted: true, sourceHasAlpha: true, rgba: clear))
+        XCTAssertFalse(NativeApplicationInputPolicy.transparentPatchIsProven(sharingState: nil, screenGranted: true, sourceHasAlpha: true, rgba: clear))
+        XCTAssertFalse(NativeApplicationInputPolicy.transparentPatchIsProven(sharingState: 1, screenGranted: false, sourceHasAlpha: true, rgba: clear))
+        XCTAssertFalse(NativeApplicationInputPolicy.transparentPatchIsProven(sharingState: 1, screenGranted: true, sourceHasAlpha: false, rgba: clear))
+        XCTAssertFalse(NativeApplicationInputPolicy.transparentPatchIsProven(sharingState: 1, screenGranted: true, sourceHasAlpha: true, rgba: []))
     }
 
     func testAChangedWindowFocusOrAXOwnerCancelsBeforeDown() {
