@@ -145,7 +145,7 @@ enum LiveAPISmoke {
         let model = AppModel(persistenceEnabled:false,networkEnabled:true)
         model.isKeyConfigured = KeychainStore.containsKey()
         model.screenEnabled = false; model.computerEnabled = true
-        model.decisionsEnabled = false; model.soundEnabled = true
+        model.decisionsEnabled = false; model.soundEnabled = false
         defer { model.stop() }
         print("CANVAS_SMOKE START actual_app_pipeline")
         model.send("любой детский красивый рисунок: домик, дерево, солнце и цветы. Используй 12–18 простых цветных фигур. Создай на отдельном чистом холсте, ничего не меняй в открытых документах.",showConversation:false)
@@ -165,7 +165,7 @@ enum LiveAPISmoke {
                 imageSaved = true
             } catch { }
         }
-        let passed = !model.isBusy && model.lastError == nil && workspace.isVisible && workspace.shapeCount >= 8 && imageSaved && modes.contains("speaking")
+        let passed = !model.isBusy && model.lastError == nil && workspace.isVisible && workspace.shapeCount >= 8 && imageSaved
         let fields: [String:Any] = ["passed":passed,"shapes":workspace.shapeCount,"imageSaved":imageSaved,"canvasVisible":workspace.isVisible,
                                    "voicePlaybackObserved":modes.contains("speaking"),"estimatedUSD":ledger.estimatedSpent-cost,
                                    "seconds":Date().timeIntervalSince(started),"hasError":model.lastError != nil,

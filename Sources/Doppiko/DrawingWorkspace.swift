@@ -34,11 +34,7 @@ final class DrawingWorkspace: NSObject, NSWindowDelegate {
         var duration: TimeInterval = 0
         switch action {
         case "create":
-            let shapes: [CanvasShape]
-            if let value = arguments["shapes"] {
-                if let array = value as? [Any], array.isEmpty { shapes = [] }
-                else { shapes = try CanvasShape.parseBatch(value) }
-            } else { shapes = [] }
+            let shapes = try CanvasShape.parseBatch(arguments["shapes"])
             let newTitle = try Self.validatedTitle(arguments["title"])
             // Validate the whole request before replacing unsaved artwork.
             let changed = !hasDocument || document.shapes != shapes || title != newTitle

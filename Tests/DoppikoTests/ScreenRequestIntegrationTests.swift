@@ -35,6 +35,185 @@ final class ScreenRequestIntegrationTests: XCTestCase {
     }
 
     @MainActor
+    func testArtworkRequiresCanvasCreationThenVerifiesItsRenderWithoutScreenAccess() async throws {
+        _ = NSApplication.shared
+        let workspace = DrawingWorkspace()
+        let title = "Forced canvas " + UUID().uuidString
+        defer {
+            if let window = NSApp.windows.first(where: { $0.title == "Doppiko — " + title }) {
+                window.delegate = nil; window.orderOut(nil); window.close()
+            }
+        }
+        var captures = 0
+        try await withModel(replies: [toolCall("canvas_action", ["action": "create", "title": title, "shapes": [
+            ["type": "rect", "x": 40, "y": 50, "width": 200, "height": 160, "fill": "#2040D0"]]]),
+            answer("Verified blue rectangle")], capture: { _ in
+                captures += 1; throw DesktopError.screenPermission
+            }, workspace: workspace) { model in
+            model.computerEnabled = true; model.screenEnabled = false
+            model.send("Draw a picture of a blue rectangle.", showConversation: false)
+            await finish(model)
+            XCTAssertNil(model.lastError)
+            XCTAssertEqual(model.messages.last?.text, "Verified blue rectangle")
+            XCTAssertEqual(captures, 0)
+            XCTAssertTrue(workspace.hasDocument)
+            XCTAssertEqual(workspace.shapeCount, 1)
+            let requests = ScreenFixtureProtocol.requests
+            XCTAssertEqual(requests.count, 2)
+            guard requests.count == 2 else { return }
+            XCTAssertTrue(toolNames(requests[0]).contains("canvas_action"))
+            let choice = try XCTUnwrap(requests[0]["tool_choice"] as? [String: Any])
+            XCTAssertEqual(choice["type"] as? String, "function")
+            XCTAssertEqual(choice["name"] as? String, "canvas_action")
+            XCTAssertTrue(imageURLs(requests[0]).isEmpty)
+            XCTAssertNil(requests[1]["tool_choice"], "A nonempty artifact releases the forced tool choice")
+            let png = try workspace.snapshotPNGData()
+            let image = try XCTUnwrap(NSBitmapImageRep(data: png))
+            XCTAssertEqual(image.pixelsWide, 1000)
+            XCTAssertEqual(image.pixelsHigh, 700)
+            XCTAssertEqual(imageURLs(requests[1]), ["data:image/png;base64," + png.base64EncodedString()])
+        }
+    }
+
+    @MainActor
+    func testRejectedEmptyCanvasCreationStaysForcedUntilCorrectedArtifactExists() async throws {
+        _ = NSApplication.shared
+        let workspace = DrawingWorkspace()
+        let title = "Corrected canvas " + UUID().uuidString
+        defer {
+            if let window = NSApp.windows.first(where: { $0.title == "Doppiko — " + title }) {
+                window.delegate = nil; window.orderOut(nil); window.close()
+            }
+        }
+        try await withModel(replies: [toolCall("canvas_action", ["action": "create", "title": title, "shapes": []]),
+            toolCall("canvas_action", ["action": "create", "title": title, "shapes": [
+                ["type": "ellipse", "x": 50, "y": 60, "width": 200, "height": 180, "fill": "#E02030"]]]),
+            answer("Verified corrected red ellipse")], capture: { _ in
+                XCTFail("Canvas recovery must not request desktop pixels"); throw DesktopError.screenPermission
+            }, workspace: workspace) { model in
+            model.computerEnabled = true; model.screenEnabled = false
+            let firstHeld = expectation(description: "First canvas request reached the transport")
+            ScreenFixtureProtocol.holdNextResponse { firstHeld.fulfill() }
+            model.send("Draw a picture of a red ellipse.", showConversation: false)
+            await fulfillment(of: [firstHeld], timeout: 2)
+            let correctedHeld = expectation(description: "Invalid create rejected before the corrected response")
+            ScreenFixtureProtocol.holdNextResponse { correctedHeld.fulfill() }
+            ScreenFixtureProtocol.releaseHeldResponse()
+            await fulfillment(of: [correctedHeld], timeout: 2)
+            XCTAssertTrue(model.isBusy)
+            XCTAssertNil(model.lastError)
+            XCTAssertFalse(workspace.hasDocument, "Rejecting an empty create must not manufacture fallback artwork")
+            XCTAssertEqual(workspace.shapeCount, 0)
+            XCTAssertEqual(workspace.revision, 0)
+            XCTAssertThrowsError(try workspace.snapshotPNGData())
+            XCTAssertFalse(NSApp.windows.contains { $0.title == "Doppiko — " + title })
+            let pending = ScreenFixtureProtocol.requests
+            XCTAssertEqual(pending.count, 2)
+            for request in pending {
+                XCTAssertTrue(toolNames(request).contains("canvas_action"))
+                let choice = try XCTUnwrap(request["tool_choice"] as? [String: Any])
+                XCTAssertEqual(choice["type"] as? String, "function")
+                XCTAssertEqual(choice["name"] as? String, "canvas_action")
+                XCTAssertTrue(imageURLs(request).isEmpty)
+            }
+            let correctionRequest = try XCTUnwrap(pending.last)
+            let correctionText = String(decoding: try JSONSerialization.data(withJSONObject: correctionRequest), as: UTF8.self)
+            XCTAssertTrue(correctionText.contains("shapes must contain 1–48 items."), "The retry must include the actual validation failure")
+            ScreenFixtureProtocol.releaseHeldResponse()
+            await finish(model)
+            XCTAssertNil(model.lastError)
+            XCTAssertEqual(model.messages.last?.text, "Verified corrected red ellipse")
+            XCTAssertTrue(workspace.hasDocument)
+            XCTAssertEqual(workspace.shapeCount, 1)
+            XCTAssertEqual(workspace.revision, 1)
+            let requests = ScreenFixtureProtocol.requests
+            XCTAssertEqual(requests.count, 3)
+            let final = try XCTUnwrap(requests.last)
+            XCTAssertNil(final["tool_choice"])
+            let pngURL = "data:image/png;base64," + (try workspace.snapshotPNGData()).base64EncodedString()
+            XCTAssertEqual(imageURLs(final), [pngURL])
+        }
+    }
+
+    @MainActor
+    func testExactDesktopDrawingRequestDoesNotRequireOrReplaceExistingCanvas() async throws {
+        _ = NSApplication.shared
+        let workspace = DrawingWorkspace()
+        let title = "Existing canvas " + UUID().uuidString
+        _ = try await workspace.perform(["action": "create", "title": title, "shapes": [
+            ["type": "rect", "x": 40, "y": 50, "width": 200, "height": 160, "fill": "#2040D0"]
+        ]])
+        let window = try XCTUnwrap(NSApp.windows.first { $0.title == "Doppiko — " + title })
+        defer { window.delegate = nil; window.orderOut(nil); window.close() }
+        let before = try workspace.snapshotPNGData()
+        let desktop = try makeSnapshot()
+        var captures = 0
+        try await withModel(replies: [answer("Desktop request received")], capture: { _ in
+            captures += 1; return desktop
+        }, workspace: workspace) { model in
+            model.computerEnabled = true; model.screenEnabled = true
+            model.send("Худопика, короче, я хочу, чтобы ты нарисовал на рабочем столе императора.", showConversation: false)
+            await finish(model)
+            XCTAssertNil(model.lastError, "A screen overlay request must not fail the artwork-document guard")
+            XCTAssertEqual(model.messages.last?.text, "Desktop request received")
+            XCTAssertEqual(ScreenFixtureProtocol.requests.count, 1)
+            let request = try XCTUnwrap(ScreenFixtureProtocol.requests.first)
+            XCTAssertFalse(toolNames(request).contains("canvas_action"), "An old document must not redirect an explicit desktop request")
+            XCTAssertNil(request["tool_choice"])
+            XCTAssertEqual(imageURLs(request), [desktop.dataURL])
+            XCTAssertEqual(captures, 1)
+            XCTAssertEqual(workspace.revision, 1)
+            XCTAssertEqual(workspace.shapeCount, 1)
+            XCTAssertEqual(window.title, "Doppiko — " + title)
+            XCTAssertEqual(try workspace.snapshotPNGData(), before)
+        }
+    }
+
+    @MainActor
+    func testInspectingOldArtworkDoesNotSatisfyNewDrawingCreation() async throws {
+        _ = NSApplication.shared
+        let workspace = DrawingWorkspace()
+        let title = "Old artwork " + UUID().uuidString
+        _ = try await workspace.perform(["action": "create", "title": title, "shapes": [
+            ["type": "rect", "x": 40, "y": 50, "width": 200, "height": 160, "fill": "#2040D0"]
+        ]])
+        let window = try XCTUnwrap(NSApp.windows.first { $0.title == "Doppiko — " + title })
+        defer { window.delegate = nil; window.orderOut(nil); window.close() }
+        let oldPNG = try workspace.snapshotPNGData()
+        try await withModel(replies: [toolCall("canvas_action", ["action": "inspect"]),
+            answer("Prematurely claimed the old artwork was new"),
+            toolCall("canvas_action", ["action": "create", "title": title, "shapes": [
+                ["type": "ellipse", "x": 50, "y": 60, "width": 200, "height": 180, "fill": "#E02030"]]]),
+            answer("Verified the new red ellipse")], capture: { _ in
+                XCTFail("New canvas artwork needs no desktop capture"); throw DesktopError.screenPermission
+            }, workspace: workspace) { model in
+            model.computerEnabled = true; model.screenEnabled = false
+            model.send("Draw a new picture of a red ellipse.", showConversation: false)
+            await finish(model)
+            XCTAssertNil(model.lastError)
+            XCTAssertEqual(model.messages.last?.text, "Verified the new red ellipse")
+            XCTAssertFalse(model.messages.contains { $0.text == "Prematurely claimed the old artwork was new" })
+            let requests = ScreenFixtureProtocol.requests
+            XCTAssertEqual(requests.count, 4)
+            guard requests.count == 4 else { return }
+            for request in requests.prefix(3) {
+                let choice = try XCTUnwrap(request["tool_choice"] as? [String: Any])
+                XCTAssertEqual(choice["type"] as? String, "function")
+                XCTAssertEqual(choice["name"] as? String, "canvas_action")
+            }
+            let oldURL = "data:image/png;base64," + oldPNG.base64EncodedString()
+            XCTAssertEqual(imageURLs(requests[1]), [oldURL])
+            XCTAssertEqual(imageURLs(requests[2]), [oldURL])
+            XCTAssertNil(requests[3]["tool_choice"])
+            XCTAssertEqual(workspace.shapeCount, 1)
+            XCTAssertEqual(workspace.revision, 2)
+            let newPNG = try workspace.snapshotPNGData()
+            XCTAssertNotEqual(newPNG, oldPNG)
+            XCTAssertEqual(imageURLs(requests[3]), ["data:image/png;base64," + newPNG.base64EncodedString()])
+        }
+    }
+
+    @MainActor
     func testDrawingRenderSurvivesBookkeepingAndDesktopCaptureEvenWhenWindowIsHidden() async throws {
         _ = NSApplication.shared
         let workspace = DrawingWorkspace()

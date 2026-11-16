@@ -53,12 +53,16 @@ final class ResponseOutputRecoveryTests: XCTestCase {
         try await withClient([.json(Self.incomplete), .json(Self.completed)]) { client, ledger in
             var statuses: [String] = []
             client.onStatus = { statuses.append($0) }
-            let reply = try await client.respond(input: Self.input, tools: Self.tools, maxOutputTokens: 16_384)
+            let reply = try await client.respond(input: Self.input, tools: Self.tools, maxOutputTokens: 16_384, requiredTool: "canvas_action")
             XCTAssertEqual(reply.calls.map(\.callID), ["only_executable_call"])
             XCTAssertEqual(reply.usage.inputTokens, 300)
             XCTAssertEqual(reply.usage.outputTokens, 4136)
             XCTAssertEqual(ledger.estimatedSpent, reply.usage.estimatedCost, accuracy: 0.0000001)
             XCTAssertEqual(OutputRecoveryFixture.requests.count, 2)
+            for request in OutputRecoveryFixture.requests {
+                XCTAssertEqual(request["tool_choice"] as? [String: String], ["type": "function", "name": "canvas_action"])
+                XCTAssertEqual(request["parallel_tool_calls"] as? Bool, false)
+            }
             XCTAssertEqual(OutputRecoveryFixture.requests[0]["max_output_tokens"] as? Int, 16_384)
             XCTAssertEqual(OutputRecoveryFixture.requests[1]["max_output_tokens"] as? Int, 32_768)
             XCTAssertTrue((OutputRecoveryFixture.requests[1]["instructions"] as? String ?? "").contains("None of its function calls were executed"))
@@ -72,12 +76,27 @@ final class ResponseOutputRecoveryTests: XCTestCase {
     @MainActor
     func testSSEValidEarlierCallCannotEscapeAnIncompleteTerminalEnvelope() async throws {
         try await withClient([.sse(Self.incomplete), .sse(Self.completed)]) { client, ledger in
-            let reply = try await client.respond(input: Self.input, tools: Self.tools, maxOutputTokens: 4096,
+            let reply = try await client.respond(input: Self.input, tools: Self.tools, maxOutputTokens: 4096, requiredTool: "canvas_action",
                                                   onTextDelta: { _ in })
             XCTAssertEqual(reply.calls.map(\.callID), ["only_executable_call"])
             XCTAssertEqual(OutputRecoveryFixture.requests.count, 2)
+            for request in OutputRecoveryFixture.requests {
+                XCTAssertEqual(request["tool_choice"] as? [String: String], ["type": "function", "name": "canvas_action"])
+            }
             XCTAssertEqual(OutputRecoveryFixture.requests[1]["max_output_tokens"] as? Int, 8192)
             XCTAssertEqual(ledger.estimatedSpent, reply.usage.estimatedCost, accuracy: 0.0000001)
+        }
+    }
+
+    @MainActor
+    func testUnavailableRequiredToolIsRejectedBeforeSendingOrReserving() async throws {
+        try await withClient([.json(Self.completed)]) { client, ledger in
+            do {
+                _ = try await client.respond(input: Self.input, tools: Self.tools, requiredTool: "unavailable")
+                XCTFail("A required function must be in the advertised tools")
+            } catch OpenAIError.inputLimit { }
+            XCTAssertTrue(OutputRecoveryFixture.requests.isEmpty)
+            XCTAssertEqual(ledger.estimatedSpent, 0)
         }
     }
 

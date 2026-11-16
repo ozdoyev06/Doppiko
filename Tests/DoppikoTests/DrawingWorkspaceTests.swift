@@ -17,6 +17,82 @@ final class DrawingWorkspaceTests: XCTestCase {
     }
 
     @MainActor
+    func testEmptyOrMissingCreateDoesNotOpenDocumentAndValidCreateCanFollow() async throws {
+        _ = NSApplication.shared
+        let workspace = DrawingWorkspace()
+        let title = "Rejected empty canvas " + UUID().uuidString
+        let rejectedRequests: [[String: Any]] = [
+            ["action": "create", "title": title],
+            ["action": "create", "title": title, "shapes": []]
+        ]
+        for arguments in rejectedRequests {
+            do {
+                _ = try await workspace.perform(arguments)
+                XCTFail("A create request needs a nonempty first batch")
+            } catch {
+                XCTAssertEqual(error as? CanvasValidationError, .invalid("shapes must contain 1–48 items."))
+            }
+            XCTAssertFalse(workspace.hasDocument)
+            XCTAssertFalse(workspace.isVisible)
+            XCTAssertEqual(workspace.revision, 0)
+            XCTAssertEqual(workspace.shapeCount, 0)
+            XCTAssertThrowsError(try workspace.snapshotPNGData())
+            XCTAssertFalse(NSApp.windows.contains { $0.title == "Doppiko — " + title })
+        }
+
+        _ = try await workspace.perform(["action": "create", "title": title, "shapes": [
+            ["type": "rect", "x": 20, "y": 30, "width": 100, "height": 100, "fill": "#E02030"]
+        ]])
+        let window = try XCTUnwrap(NSApp.windows.first { $0.title == "Doppiko — " + title })
+        defer { window.delegate = nil; window.orderOut(nil); window.close() }
+        XCTAssertTrue(workspace.hasDocument)
+        XCTAssertEqual(workspace.revision, 1)
+        XCTAssertEqual(workspace.shapeCount, 1)
+        let image = try XCTUnwrap(NSBitmapImageRep(data: workspace.snapshotPNGData()))
+        assertColor(image, x: 60, y: 60, red: 224, green: 32, blue: 48)
+    }
+
+    @MainActor
+    func testRejectedCreatePreservesExistingDocumentTitleRevisionAndHiddenWindow() async throws {
+        _ = NSApplication.shared
+        let workspace = DrawingWorkspace()
+        let title = "Preserved canvas " + UUID().uuidString
+        let shape: [String: Any] = ["type": "rect", "x": 20, "y": 30,
+                                    "width": 100, "height": 100, "fill": "#E02030"]
+        _ = try await workspace.perform(["action": "create", "title": title, "shapes": [shape]])
+        let window = try XCTUnwrap(NSApp.windows.first { $0.title == "Doppiko — " + title })
+        defer { window.delegate = nil; window.orderOut(nil); window.close() }
+        let before = try workspace.snapshotPNGData()
+        window.orderOut(nil)
+        var invalidShape = shape
+        invalidShape["x"] = -1
+        let rejectedRequests: [[String: Any]] = [
+            ["action": "create", "title": "Must not replace the title"],
+            ["action": "create", "title": "Must not replace the title", "shapes": []],
+            ["action": "create", "title": "Must not replace the title", "shapes": [shape, invalidShape]]
+        ]
+        for arguments in rejectedRequests {
+            do {
+                _ = try await workspace.perform(arguments)
+                XCTFail("An invalid first batch must not replace existing artwork")
+            } catch {
+                XCTAssertNotNil(error as? CanvasValidationError)
+            }
+            XCTAssertTrue(workspace.hasDocument)
+            XCTAssertFalse(workspace.isVisible, "A rejected operation must not reveal or change the window")
+            XCTAssertEqual(window.title, "Doppiko — " + title)
+            XCTAssertEqual(workspace.revision, 1)
+            XCTAssertEqual(workspace.shapeCount, 1)
+            XCTAssertEqual(try workspace.snapshotPNGData(), before)
+            let result = try await workspace.perform(["action": "inspect"])
+            let metadata = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(result.utf8)) as? [String: Any])
+            XCTAssertEqual(metadata["title"] as? String, title)
+            XCTAssertEqual(metadata["revision"] as? Int, 1)
+            XCTAssertEqual(metadata["shapeCount"] as? Int, 1)
+        }
+    }
+
+    @MainActor
     func testMinimizedDocumentStillRendersAndNextOperationRevealsIt() async throws {
         let application = NSApplication.shared
         let previousPolicy = application.activationPolicy()
@@ -28,8 +104,11 @@ final class DrawingWorkspaceTests: XCTestCase {
         XCTAssertFalse(workspace.hasDocument)
         XCTAssertThrowsError(try workspace.snapshotPNGData())
         let title = "Synthetic canvas " + UUID().uuidString
-        _ = try await workspace.perform(["action": "create", "title": title, "shapes": []])
+        _ = try await workspace.perform(["action": "create", "title": title, "shapes": [
+            ["type": "rect", "x": 20, "y": 30, "width": 100, "height": 100, "fill": "#E02030"]
+        ]])
         XCTAssertEqual(workspace.revision, 1)
+        let initial = try workspace.snapshotPNGData()
         let window = try XCTUnwrap(NSApp.windows.first { $0.title == "Doppiko — " + title })
         defer {
             window.delegate = nil
@@ -39,10 +118,12 @@ final class DrawingWorkspaceTests: XCTestCase {
         XCTAssertTrue(window.collectionBehavior.contains(.primary))
         XCTAssertTrue(window.collectionBehavior.contains(.moveToActiveSpace))
         _ = try await workspace.perform(["action": "add", "shapes": [
-            ["type": "rect", "x": 20, "y": 30, "width": 100, "height": 100, "fill": "#E02030"]
+            ["type": "rect", "x": 820, "y": 560, "width": 100, "height": 100, "fill": "#2040D0"]
         ]])
         XCTAssertEqual(workspace.revision, 2)
+        XCTAssertEqual(workspace.shapeCount, 2)
         let before = try workspace.snapshotPNGData()
+        XCTAssertNotEqual(before, initial)
         window.orderOut(nil)
         XCTAssertFalse(workspace.isVisible)
         XCTAssertTrue(workspace.hasDocument)
@@ -73,25 +154,31 @@ final class DrawingWorkspaceTests: XCTestCase {
         let metadata = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(result.utf8)) as? [String: Any])
         XCTAssertFalse(window.isMiniaturized)
         XCTAssertTrue(workspace.isVisible)
-        XCTAssertEqual(workspace.shapeCount, 0)
+        XCTAssertEqual(workspace.shapeCount, 1)
         XCTAssertEqual(workspace.revision, 3)
+        XCTAssertEqual(try workspace.snapshotPNGData(), initial, "Undo must restore the exact prior document render")
         XCTAssertEqual(metadata["minimized"] as? Bool, false)
         XCTAssertEqual(metadata["verificationImageSource"] as? String, "canvas_document")
         XCTAssertEqual(metadata["revision"] as? Int, 3)
         _ = try await workspace.perform(["action": "clear"])
-        XCTAssertEqual(workspace.revision, 3, "Clearing an empty document must keep cached evidence valid.")
+        XCTAssertEqual(workspace.shapeCount, 0)
+        XCTAssertEqual(workspace.revision, 4)
+        let cleared = try workspace.snapshotPNGData()
+        _ = try await workspace.perform(["action": "clear"])
+        XCTAssertEqual(workspace.revision, 4, "Clearing an empty document must keep cached evidence valid.")
+        XCTAssertEqual(try workspace.snapshotPNGData(), cleared)
 
         _ = try await workspace.perform(["action": "add", "shapes": [
             ["type": "rect", "x": 20, "y": 30, "width": 100, "height": 100, "fill": "#E02030"]
         ]])
-        XCTAssertEqual(workspace.revision, 4)
+        XCTAssertEqual(workspace.revision, 5)
         let clearButton = try XCTUnwrap(buttons(in: window.contentView).first {
             $0.action == NSSelectorFromString("clearAction")
         })
         XCTAssertTrue(clearButton.isEnabled)
         let clearAction = try XCTUnwrap(clearButton.action)
         XCTAssertTrue(NSApp.sendAction(clearAction, to: clearButton.target, from: clearButton))
-        XCTAssertEqual(workspace.revision, 5)
+        XCTAssertEqual(workspace.revision, 6)
         XCTAssertEqual(workspace.shapeCount, 0)
         let undoButton = try XCTUnwrap(buttons(in: window.contentView).first {
             $0.action == NSSelectorFromString("undoAction")
@@ -99,8 +186,9 @@ final class DrawingWorkspaceTests: XCTestCase {
         XCTAssertTrue(undoButton.isEnabled)
         let undoAction = try XCTUnwrap(undoButton.action)
         XCTAssertTrue(NSApp.sendAction(undoAction, to: undoButton.target, from: undoButton))
-        XCTAssertEqual(workspace.revision, 6, "Toolbar changes must invalidate the cached image too.")
+        XCTAssertEqual(workspace.revision, 7, "Toolbar changes must invalidate the cached image too.")
         XCTAssertEqual(workspace.shapeCount, 1)
+        XCTAssertEqual(try workspace.snapshotPNGData(), initial)
     }
 
     private func rectangle(x: Double, y: Double, fill: String) throws -> CanvasShape {

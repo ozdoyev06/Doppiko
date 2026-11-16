@@ -688,6 +688,7 @@ final class OpenAIClient {
     func respond(input: [[String: Any]], previousResponseID: String? = nil,
                  tools: [[String: Any]] = [], instructions: String? = nil,
                  reasoningEffort: String = "none", maxOutputTokens: Int? = nil,
+                 requiredTool: String? = nil,
                  onTextDelta: (@MainActor (String) -> Void)? = nil,
                  onPublicSpeech: (@MainActor (AISpeechTextUpdate) -> Void)? = nil) async throws -> AIReply {
         ResponseTransportTrace.note("respond.enter")
@@ -699,7 +700,7 @@ final class OpenAIClient {
         while true {
             let prepared = try prepareResponse(input: input, previousResponseID: previousResponseID, tools: tools,
                                                instructions: nextInstructions, reasoningEffort: reasoningEffort,
-                                               maxOutputTokens: nextLimit, streaming: streaming)
+                                               maxOutputTokens: nextLimit, requiredTool: requiredTool, streaming: streaming)
             let json: [String: Any]
             if streaming {
                 json = try await postResponseStream(payload: prepared.payload, key: prepared.key, reservation: prepared.reservation,
@@ -765,8 +766,13 @@ final class OpenAIClient {
     @MainActor
     private func prepareResponse(input: [[String: Any]], previousResponseID: String?, tools: [[String: Any]],
                                  instructions: String?, reasoningEffort: String, maxOutputTokens: Int?,
-                                 streaming: Bool) throws -> PreparedResponse {
+                                 requiredTool: String?, streaming: Bool) throws -> PreparedResponse {
         try Task.checkCancellation()
+        if let requiredTool {
+            guard tools.contains(where: { $0["type"] as? String == "function" && $0["name"] as? String == requiredTool }) else {
+                throw OpenAIError.inputLimit
+            }
+        }
         try rateLimitGate.check(model: Self.model)
         let key = try apiKey()
         ResponseTransportTrace.note("respond.key.ready")
@@ -789,6 +795,7 @@ final class OpenAIClient {
             "prompt_cache_key": "doppiko-economy-native-v1", "service_tier": "default", "store": false]
         if let previousResponseID { payload["previous_response_id"] = previousResponseID }
         if !tools.isEmpty { payload["tools"] = tools; payload["parallel_tool_calls"] = false }
+        if let requiredTool { payload["tool_choice"] = ["type": "function", "name": requiredTool] }
         for tool in tools where tool["type"] as? String != "function" {
             payload["max_tool_calls"] = 1
             break

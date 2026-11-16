@@ -18,6 +18,10 @@ final class AppModelTests: XCTestCase {
         XCTAssertFalse(AppModel.requestCreatesDrawing("Обведи иконку на экране"))
         XCTAssertFalse(AppModel.requestCreatesDrawing("Нарисуй стрелку на обоях"))
         XCTAssertFalse(AppModel.requestCreatesDrawing("Как нарисовать красивый рисунок?"))
+        XCTAssertFalse(AppModel.requestCreatesDrawing("Худопика, короче, я хочу, чтобы ты нарисовал на рабочем столе императора."))
+        XCTAssertFalse(AppModel.requestCreatesDrawing("Нарисуй портрет прямо на экране"))
+        XCTAssertTrue(AppModel.requestCreatesDrawing("Нарисуй императора по образцу на экране"))
+        XCTAssertTrue(AppModel.requestCreatesDrawing("Нарисуй императора в отдельном окне на экране"))
     }
     @MainActor func testVisualMarksNeverActivateAnUnrelatedApplication() {
         XCTAssertFalse(AppModel.actionNeedsApplicationFocus(["action":"draw","shape":"circle"]))

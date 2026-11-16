@@ -590,10 +590,12 @@ final class AppModel: ObservableObject {
     private func runRequest(_ text: String, snapshot: DesktopSnapshot?, target: NSRunningApplication?, token: UUID, origin: ScreenInputPolicy.Origin) {
         let originalGestureEvidence = snapshot.flatMap { $0.gestureRegions.count > 1 ? $0 : nil }
         let requestProfile = profile.normalized
+        let drawsOnScreen = DrawingRequestPolicy.usesScreenOverlay(text)
         let cursorPolicy = cursorPreferences.controlMode == .independent
             ? "Independent pointer mode: point, move and draw animate Doppiko's separate visual cursor without moving the user's physical pointer. A single left/right click first uses Accessibility, then automatically uses application-directed native mouse events when that method is deterministically unavailable. Ordinary buttons, including custom app controls, do not require asking the user to switch cursor mode: call the tool and verify the new screen. Application-directed clicks require the intended app/window to be visible and foreground. If necessary activate that app and inspect it first. AX text-field focus does not place the caret at the requested pixel. For a precise pixel click, or after a failed/uncertain AX action whose fresh screen confirms it did not execute, use action=click with click_method=application. Never repeat a potentially completed click without checking. A dispatched native click is not proof the control reacted. Double clicks and dragging still require the explicit System pointer compatibility mode; never change that preference yourself. Scrolling uses supported native Accessibility scrollbars."
             : "System pointer compatibility mode is explicitly enabled; normal mouse actions can move the physical pointer. Use point for communicative gestures: point and draw move the system pointer smoothly without pressing a mouse button."
         let requestInstructions = Self.instructions + "\n\n" + requestProfile.systemInstructions + "\n" + cursorPolicy
+            + (drawsOnScreen ? "\nThe user explicitly requests a temporary drawing directly ON the current Mac screen/desktop. Use desktop_action draw for that placement and verify the fresh screen; this task does not require a separate canvas document. Preserve existing artwork documents. Do not move the requested drawing into a new window." : "")
             + "\nWhen several recorded closed regions are supplied, keep all indicated objects and their order. Use both objects for comparison without asking for a second gesture that is already present. Web search is for requested or necessary up-to-date information; local screen questions normally need no web search. Only use web search when the tool is supplied, and keep supported source citations."
         operationTask = Task { [weak self] in
             guard let self else { return }
@@ -604,6 +606,7 @@ final class AppModel: ObservableObject {
                 let createsDrawing = Self.requestCreatesDrawing(text)
                 var canvasEvidence: AgentCanvasEvidence?
                 var canvasInUse = false
+                var canvasContentProduced = false
                 var drawingFinalReminders = 0
                 var desktopRevision = 0
                 var nativeUIRevision = 0
@@ -694,7 +697,8 @@ final class AppModel: ObservableObject {
                     self.currentRound = step + 1
                     self.taskDetail = step == 0 ? self.ui("Thinking", "Думаю") : self.ui("Step \(step + 1) · checking", "Шаг \(step + 1) · проверяю результат")
                     let canOperate = self.computerEnabled && currentScreen != nil && DesktopPermissions.accessibilityGranted
-                    let canUseCanvas = self.computerEnabled && (createsDrawing || self.drawingWorkspace.hasDocument)
+                    let canUseCanvas = self.computerEnabled && !drawsOnScreen && (createsDrawing || self.drawingWorkspace.hasDocument)
+                    let needsCanvasCreation = createsDrawing && canUseCanvas && (!canvasContentProduced || self.drawingWorkspace.shapeCount == 0)
                     if canvasInUse, self.drawingWorkspace.hasDocument,
                        canvasEvidence?.revision != self.drawingWorkspace.revision {
                         canvasEvidence = AgentCanvasEvidence(revision: self.drawingWorkspace.revision,
@@ -748,8 +752,12 @@ final class AppModel: ObservableObject {
                         requestInput.append(["role": "user", "content": reference])
                     }
                     let holdFinalSpeech = createsDrawing || gameTask.requiresContinuation || taskState.isActive || canvasInUse
-                    let reply = try await self.client.respond(input: requestInput, tools: availableTools, instructions: requestInstructions,
+                    let canvasInstructions = needsCanvasCreation
+                        ? "\nThis request creates an artwork document. Call canvas_action now with action=create and 1–12 complete, valid, nonempty shapes for the requested subject. Include shapes in this first call; an empty window or prose promise is not an artwork. After creation, continue adding details as needed and verify the attached CURRENT DRAWING DOCUMENT render."
+                        : ""
+                    let reply = try await self.client.respond(input: requestInput, tools: availableTools, instructions: requestInstructions + canvasInstructions,
                                                              reasoningEffort: (complex || recovery.failureCount > 0 || directFileTask || (self.computerEnabled && currentScreen != nil)) ? "low" : "none", maxOutputTokens: outputLimit,
+                                                             requiredTool: needsCanvasCreation ? "canvas_action" : nil,
                                                              onTextDelta: { [weak self] text in
                         guard let self, self.operationID == token, self.streamingReply != text else { return }
                         self.streamingReply = text
@@ -778,7 +786,7 @@ final class AppModel: ObservableObject {
                                         "Игровая задача не завершена: агент перестал продвигаться. Клавиши отпущены. Уточните цель или продолжите с текущего экрана.")])
                         }
                         if continuation == nil, createsDrawing, self.computerEnabled,
-                           !canvasInUse || canvasEvidence == nil || self.drawingWorkspace.shapeCount == 0 {
+                           !canvasContentProduced || canvasEvidence == nil || self.drawingWorkspace.shapeCount == 0 {
                             guard drawingFinalReminders < 2 else {
                                 throw NSError(domain: "Doppiko.Agent", code: 3, userInfo: [NSLocalizedDescriptionKey:
                                     self.ui("The drawing was not created. No nonempty artwork document was available to verify.",
@@ -988,6 +996,9 @@ final class AppModel: ObservableObject {
                                 if !["inspect", "reveal"].contains(call.arguments["action"] as? String ?? "") { taskState.invalidatePresentedObservation() }
                                 result = try await self.drawingWorkspace.perform(call.arguments)
                                 canvasInUse = true
+                                if ["create", "add"].contains(call.arguments["action"] as? String ?? ""), self.drawingWorkspace.shapeCount > 0 {
+                                    canvasContentProduced = true
+                                }
                                 resultSurface = "canvas"
                                 resultRevision = self.drawingWorkspace.revision
                                 mayReplenishProgress = self.drawingWorkspace.revision != beforeRevision
@@ -2085,6 +2096,7 @@ final class AppModel: ObservableObject {
         let discussesExistingImage = ["что за ", "что я ", "какой ", "какая ", "какое ", "какие ", "показываю", "выделяю", "what ", "which ", "describe ", "explain "].contains(where:value.contains)
         if discussesExistingImage && !asksToCreate { return false }
         let visual = VisualRequestContext(request:text)
+        if DrawingRequestPolicy.usesScreenOverlay(text) { return false }
         if visual.scope == .wallpaper { return false }
         // A circle can be the subject of a new picture, as well as a temporary
         // annotation. Explicit artwork creation takes precedence over its shape.
@@ -2165,11 +2177,13 @@ final class AppModel: ObservableObject {
             "strokeWidth":["type":"number","minimum":1,"maximum":12],
             "text":["type":"string"],"fontSize":["type":"number","minimum":8,"maximum":96]
         ],"required":["type"],"additionalProperties":false]
-        return [["type":"function","name":"canvas_action",
+        // Shapes have different required fields by kind. Keep optional fields
+        // optional instead of letting Responses normalize them all as required.
+        return [["type":"function","name":"canvas_action", "strict":false,
                  "description":"Create original artwork in Doppiko's dedicated blank drawing window, not over an existing PDF or the desktop. Fixed1000x700 canvas, top-left coordinates. Prefer a coherent create batch of8-12 compact shapes, then add detail in subsequent complete add batches. Preserve the requested quality across batches; do not recreate existing artwork. Keep each function call complete within the output allowance. rect/ellipse use x,y,width,height; path uses points, optionalclosed; text uses x,y,text,fontSize. Colors are #RRGGBB or none. Existing artwork is undoable. No file is exported; the user can choose Save PNG. Use add for follow-up shapes, clear or undo only when requested. inspect returns the existing document state; reveal restores its window without changing artwork. Document renders stay attached to every verification round even when the window is hidden.",
                  "parameters":["type":"object","properties":[
                     "action":["type":"string","enum":["create","add","clear","undo","inspect","reveal"]],
-                    "title":["type":"string"],"shapes":["type":"array","items":shape,"maxItems":12]
+                    "title":["type":"string"],"shapes":["type":"array","items":shape,"minItems":1,"maxItems":12]
                  ],"required":["action"],"additionalProperties":false]]]
     }()
 
