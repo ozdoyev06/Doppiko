@@ -121,7 +121,7 @@ final class ResponseStreamingTests: XCTestCase {
     }
 
     @MainActor
-    func testPublicSentenceStartsSpeechBeforeResponseCompletesWithoutAnotherModelRequest() async throws {
+    func testPublicPreviewStaysSilentAndFinalUsesOneSpeechRequest() async throws {
         let first = "The answer is forty-two."
         let final = first + " More detail is available here."
         let prefix = try wire([
@@ -130,35 +130,61 @@ final class ResponseStreamingTests: XCTestCase {
         let suffix = try wire([delta(" More detail is available here."), ["type": "response.completed", "response": answer(final)]])
         try await withClient([.holdStream(prefix)]) { client, _ in
             var spoken: [String] = []
+            var voices: [String] = []
+            var chunks: [Data] = []
+            var captions: [String] = []
+            var previews: [String] = []
+            var publicPreviews: [AISpeechTextUpdate] = []
             let coordinator = SpeechStreamCoordinator(operationID: UUID(), voice: "cedar", synthesize: { text, voice, callback in
-                XCTAssertEqual(voice, "cedar")
                 spoken.append(text)
+                voices.append(voice)
                 callback(Data([0, 0]))
                 return Data([0, 0])
-            }, onPCM: { _, _ in })
+            }, onPCM: { bytes, _ in chunks.append(bytes) }, onUtteranceReady: { captions.append($0) })
             var completed = false
             let operation = Task { @MainActor in
-                let reply = try await client.respond(input: Self.input, onPublicSpeech: { coordinator.receive($0) })
+                let reply = try await client.respond(input: Self.input, onTextDelta: { previews.append($0) }, onPublicSpeech: {
+                    publicPreviews.append($0)
+                    coordinator.receive($0)
+                })
                 completed = true
                 return reply
             }
             defer { operation.cancel(); coordinator.cancel(); ResponseStreamProtocol.finishHeld(with: Data()) }
             let deadline = Date().addingTimeInterval(1)
-            while spoken.isEmpty, Date() < deadline { try await Task.sleep(for: .milliseconds(5)) }
-            XCTAssertEqual(spoken, [first])
+            while !publicPreviews.contains(where: { $0.text == first }) || previews.last != first {
+                guard Date() < deadline else { break }
+                try await Task.sleep(for: .milliseconds(5))
+            }
+            await Task.yield()
+            XCTAssertEqual(previews.last, first, "The public preview must arrive while the stream is held")
+            XCTAssertTrue(publicPreviews.contains { $0.text == first })
             XCTAssertFalse(completed, "The real Responses stream is deliberately still open")
+            XCTAssertTrue(spoken.isEmpty, "Public previews must not start a synthesis request")
+            XCTAssertTrue(voices.isEmpty)
+            XCTAssertTrue(chunks.isEmpty)
+            XCTAssertTrue(captions.isEmpty)
+            XCTAssertEqual(coordinator.utteranceCount, 0)
             XCTAssertEqual(ResponseStreamProtocol.requests.count, 1)
             XCTAssertEqual(ResponseStreamProtocol.requests.first?["stream"] as? Bool, true)
             ResponseStreamProtocol.finishHeld(with: suffix)
             let reply = try await operation.value
+            XCTAssertEqual(reply.text, final)
+            XCTAssertTrue(spoken.isEmpty, "Only explicit acceptance of the final answer starts speech")
             await coordinator.finalize(reply.text)
-            XCTAssertEqual(spoken, [first, "More detail is available here."])
-            XCTAssertEqual(ResponseStreamProtocol.requests.count, 1, "Early speech must not create a second Terra request")
+            await coordinator.finalize(reply.text)
+            XCTAssertEqual(spoken, [final])
+            XCTAssertEqual(voices, ["cedar"])
+            XCTAssertEqual(chunks, [Data([0, 0])])
+            XCTAssertEqual(captions, [final])
+            XCTAssertEqual(coordinator.utteranceCount, 1)
+            XCTAssertEqual(coordinator.spokenText, final)
+            XCTAssertEqual(ResponseStreamProtocol.requests.count, 1, "Final synthesis must not request another model answer")
         }
     }
 
     @MainActor
-    func testAppModelActuallyPlaysTheFirstSentenceWhileItsResponseIsStillStreaming() async throws {
+    func testAppModelSynthesizesOneAcceptedFinalWithTheOperationsOriginalVoice() async throws {
         let first = "The answer is forty-two."
         let final = first + " More detail is available here."
         let prefix = try wire([
@@ -192,33 +218,41 @@ final class ResponseStreamingTests: XCTestCase {
             model.selectedVoice = "cedar"
             defer { model.stop(); ResponseStreamProtocol.finishHeld(with: Data()) }
             model.send("Tell me the answer.", showConversation: false)
-            let speechDeadline = Date().addingTimeInterval(3)
-            while output.chunks.isEmpty, model.isBusy, Date() < speechDeadline {
+            let previewDeadline = Date().addingTimeInterval(3)
+            while model.streamingReply != first, Date() < previewDeadline {
                 try await Task.sleep(for: .milliseconds(5))
             }
-            XCTAssertEqual(utterances, [first])
-            XCTAssertEqual(output.captions, [first])
-            XCTAssertEqual(output.chunks.count, 1)
+            await Task.yield()
+            XCTAssertEqual(model.streamingReply, first, "The public preview must be visible before final delivery")
             XCTAssertTrue(model.isBusy)
+            XCTAssertNil(model.lastError)
+            XCTAssertTrue(utterances.isEmpty, "A displayed preview must not generate TTS")
+            XCTAssertTrue(voices.isEmpty)
+            XCTAssertTrue(output.captions.isEmpty)
+            XCTAssertTrue(output.chunks.isEmpty)
+            XCTAssertFalse(model.speechIsPlaying)
             XCTAssertFalse(model.messages.contains { $0.role == .assistant && $0.text == final })
-            XCTAssertEqual(output.beginCount, 1)
+            XCTAssertEqual(output.beginCount, 1, "The output graph may warm without synthesizing or playing audio")
             XCTAssertEqual(output.finishCount, 0)
             XCTAssertEqual(unexpectedSockets, 0)
             XCTAssertEqual(ResponseStreamProtocol.requests.count, 1)
-            // A setting change must not change the voice halfway through an answer.
+            // The operation keeps its initial voice even if preferences change before final TTS.
             model.selectedVoice = "ash"
+            XCTAssertEqual(model.selectedVoice, "ash")
             ResponseStreamProtocol.finishHeld(with: suffix)
             let finishDeadline = Date().addingTimeInterval(3)
             while model.isBusy, Date() < finishDeadline { try await Task.sleep(for: .milliseconds(5)) }
             XCTAssertFalse(model.isBusy)
             XCTAssertNil(model.lastError)
             XCTAssertEqual(model.messages.last?.text, final)
-            XCTAssertEqual(utterances, [first, "More detail is available here."])
-            XCTAssertEqual(voices, ["cedar", "cedar"])
+            XCTAssertEqual(utterances, [final])
+            XCTAssertEqual(voices, ["cedar"])
+            XCTAssertEqual(model.selectedVoice, "ash", "Capturing the operation's voice must not reset the preference")
+            XCTAssertEqual(output.chunks, [Data([0, 0])])
             XCTAssertLessThanOrEqual(utterances.reduce(0) { $0 + $1.count }, 320)
             XCTAssertEqual(output.beginCount, 1)
             XCTAssertEqual(output.finishCount, 1)
-            XCTAssertEqual(output.captions, utterances)
+            XCTAssertEqual(output.captions, [final])
             XCTAssertEqual(ResponseStreamProtocol.requests.count, 1)
             XCTAssertEqual(unexpectedSockets, 0)
         }
@@ -410,7 +444,7 @@ final class ResponseStreamingTests: XCTestCase {
             }
         }
         let client = OpenAIClient(ledger: ledger, rateLimitGate: APIRateLimitGate(defaults: defaults),
-                                  keyProvider: { "test-key" }, speechSocketFactory: speechSocketFactory, session: session)
+                                  keyProvider: { "test-key" }, speechTransport: speechSocketFactory == nil ? .speechAPI : .realtime, speechSocketFactory: speechSocketFactory, session: session)
         ResponseTransportTrace.note("fixture.helper.before.body")
         try await body(client, ledger)
     }

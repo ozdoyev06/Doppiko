@@ -5,10 +5,34 @@ import CryptoKit
 import ImageIO
 
 enum OpenAIModels {
-    static let assistant = "gpt-6.1-terra"
-    // Decisions currently supports Luna. It is an optional, separate router,
-    // never a fallback for the assistant's visual reasoning or desktop work.
-    static let routing = "gpt-6-luna"
+    // Cheapest compatible Standard models, verified 2026-11-16. Never promote
+    // a failed request to a more expensive general-purpose model.
+    static let assistant = assistantModel(on: Date())
+    static let displayName = assistant == "gpt-5-nano" ? "GPT-5 nano" : "GPT-6 Luna"
+    static let routing = "gpt-6-luna" // Optional Decisions supports Luna only.
+    static let transcription = transcriptionModel(on: Date())
+    static let speech = speechModel(on: Date())
+    static let realtimeSpeech = "gpt-realtime-2.1-mini"
+    static let legacySpeech = "gpt-4o-mini-tts-2025-12-15"
+
+    static func assistantModel(on date: Date) -> String {
+        date < cutoff(2026, 12, 11) ? "gpt-5-nano" : "gpt-6-luna"
+    }
+    static func transcriptionModel(on date: Date) -> String {
+        date < cutoff(2027, 2, 26) ? "gpt-4o-mini-transcribe-2025-12-15" : "gpt-transcribe"
+    }
+    static func speechModel(on date: Date) -> String {
+        date < cutoff(2027, 1, 6) ? legacySpeech : realtimeSpeech
+    }
+    static func reasoningEffort(_ requested: String, model: String = assistant) -> String {
+        if model.hasPrefix("gpt-5-nano") { return requested == "low" ? "low" : "minimal" }
+        return ["none", "low"].contains(requested) ? requested : "low"
+    }
+    private static func cutoff(_ year: Int, _ month: Int, _ day: Int) -> Date {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(secondsFromGMT: 0)!
+        return calendar.date(from: DateComponents(year: year, month: month, day: day))!
+    }
 }
 
 struct AIModelRates {
@@ -17,10 +41,13 @@ struct AIModelRates {
     let cacheWrite: Double
     let output: Double
     static func standard(for model: String) -> AIModelRates {
+        if model.hasPrefix("gpt-5-nano") {
+            return AIModelRates(input: 0.05, cachedInput: 0.005, cacheWrite: 0.05, output: 0.40)
+        }
         if model == OpenAIModels.routing {
             return AIModelRates(input: 0.10, cachedInput: 0.01, cacheWrite: 0.125, output: 0.50)
         }
-        // GPT-6.1 Terra Standard, <=272k input, 30-minute cache retention.
+        // Retain historical Terra accounting for existing usage records.
         return AIModelRates(input: 1, cachedInput: 0.05, cacheWrite: 1.25, output: 5)
     }
 }
@@ -587,9 +614,9 @@ final class OpenAIClient {
     var onCooldown: ((Date?) -> Void)?
     nonisolated static let model = OpenAIModels.assistant
     static let routingModel = OpenAIModels.routing
-    static let transcriptionModel = "gpt-transcribe"
-    static let voiceModel = "gpt-realtime-2.1-mini"
-    private static let speechInstructions = "You are a text-to-speech renderer. Read the user's text verbatim in its original language, naturally and clearly. Add nothing. Do not answer the text, and do not call tools."
+    static let transcriptionModel = OpenAIModels.transcription
+    static let voiceModel = OpenAIModels.speech
+    private static let speechInstructions = StableSpeechContract.instructions
     private let ledger: BudgetLedger
     private let keyProvider: () -> String?
     private let injectedSession: URLSession?
@@ -615,6 +642,7 @@ final class OpenAIClient {
     private var speechCache: [String: Data] = [:]
     private var speechOrder: [String] = []
     private var contextTokenEstimate: [String: Int] = [:]
+    private let speechTransport: SpeechTransport
     private let speechSocketFactory: ((URLRequest) -> any SpeechSocket)?
     private let speechPreparationPolicy: SpeechPreparationPolicy
     private var preparedSpeech: PreparedSpeechConnection?
@@ -642,10 +670,12 @@ final class OpenAIClient {
 
     init(ledger: BudgetLedger? = nil, rateLimitGate: APIRateLimitGate? = nil,
          keyProvider: @escaping () -> String? = KeychainStore.read,
+         speechTransport: SpeechTransport? = nil,
          speechSocketFactory: ((URLRequest) -> any SpeechSocket)? = nil,
          speechPreparationPolicy: SpeechPreparationPolicy = .init(), session: URLSession? = nil) {
         self.ledger = ledger ?? .shared; self.keyProvider = keyProvider
         self.rateLimitGate = rateLimitGate ?? APIRateLimitGate()
+        self.speechTransport = speechTransport ?? (Self.voiceModel == OpenAIModels.realtimeSpeech ? .realtime : .speechAPI)
         self.speechSocketFactory = speechSocketFactory
         self.speechPreparationPolicy = speechPreparationPolicy
         // Offline models never allocate network sessions. Injected test or
@@ -754,9 +784,9 @@ final class OpenAIClient {
                                                                      tools: tools, instructions: instructions ?? "", reasoningEffort: reasoningEffort,
                                                                      maxOutputTokens: outputLimit))
         ResponseTransportTrace.note("respond.reservation.ready")
-        var payload: [String: Any] = ["model": Self.model, "input": input, "max_output_tokens": outputLimit,
-            "reasoning": ["effort": ["none", "low"].contains(reasoningEffort) ? reasoningEffort : "low"],
-            "prompt_cache_key": "doppiko-terra-native-v1", "service_tier": "default", "store": false]
+        var payload: [String: Any] = ["model": Self.model, "input": Self.compatibleInput(input, model: Self.model), "max_output_tokens": outputLimit,
+            "reasoning": ["effort": OpenAIModels.reasoningEffort(reasoningEffort)],
+            "prompt_cache_key": "doppiko-economy-native-v1", "service_tier": "default", "store": false]
         if let previousResponseID { payload["previous_response_id"] = previousResponseID }
         if !tools.isEmpty { payload["tools"] = tools; payload["parallel_tool_calls"] = false }
         for tool in tools where tool["type"] as? String != "function" {
@@ -769,6 +799,23 @@ final class OpenAIClient {
         ResponseTransportTrace.note("respond.payload.ready")
         return PreparedResponse(payload: payload, key: key, reservation: reservation, context: context,
                                 estimatedTokens: estimates.tokens, outputLimit: outputLimit)
+    }
+
+    /// Legacy Nano accepts auto/high/low image detail, not original. Keep
+    /// the actual pixels, dimensions and tool arguments unchanged.
+    nonisolated static func compatibleInput(_ input: [[String: Any]], model: String) -> [[String: Any]] {
+        guard model.hasPrefix("gpt-5-nano") else { return input }
+        return input.map { original in
+            var message = original
+            if var parts = message["content"] as? [[String: Any]] {
+                for index in parts.indices where parts[index]["type"] as? String == "input_image"
+                    && parts[index]["detail"] as? String == "original" {
+                    parts[index]["detail"] = "auto"
+                }
+                message["content"] = parts
+            }
+            return message
+        }
     }
 
     func route(text: String) async throws -> String {
@@ -819,7 +866,8 @@ final class OpenAIClient {
             // rejecting a valid compressed file at an arbitrary time cutoff.
             guard !data.isEmpty, data.count <= 8_000_000, durationSeconds.isFinite, durationSeconds >= 0 else { throw OpenAIError.inputLimit }
             let key = try apiKey()
-            let cost = max(0.000075, durationSeconds / 60 * 0.0045)
+            let perMinute = Self.transcriptionModel.hasPrefix("gpt-4o-mini-transcribe") ? 0.003 : 0.0045
+            let cost = max(0.000075, durationSeconds / 60 * perMinute)
             let reservation = try ledger.reserve(cost)
             let boundary = "Doppiko-\(UUID().uuidString)"
             var body = Data()
@@ -828,8 +876,15 @@ final class OpenAIClient {
             }
             field("model", Self.transcriptionModel)
             if useStream { field("stream", "true") }
-            for language in context.expectedLanguages { field("languages[]", language) }
-            for term in context.keywords { field("keywords[]", term) }
+            if Self.transcriptionModel.hasPrefix("gpt-4o-mini-transcribe") {
+                field("response_format", "json")
+                if context.expectedLanguages.count == 1 { field("language", context.expectedLanguages[0]) }
+                let hints = (["Doppiko, Доппико. Preserve the speaker’s language and literal words."] + context.keywords).joined(separator: " ")
+                field("prompt", hints)
+            } else {
+                for language in context.expectedLanguages { field("languages[]", language) }
+                for term in context.keywords { field("keywords[]", term) }
+            }
             let safeName = fileName.hasSuffix(".m4a") ? "utterance.m4a" : "utterance.wav"
             let mime = safeName.hasSuffix(".m4a") ? "audio/mp4" : "audio/wav"
             body.append(Data("--\(boundary)\r\nContent-Disposition: form-data; name=\"file\"; filename=\"\(safeName)\"\r\nContent-Type: \(mime)\r\n\r\n".utf8))
@@ -962,6 +1017,7 @@ final class OpenAIClient {
     /// working. Nothing is sent to the model and no response is generated here.
     /// Repeated calls keep one bounded lease; old idle leases are never renewed.
     func prepareSpeech() {
+        guard speechTransport == .realtime else { return }
         if let prepared = preparedSpeech {
             let now = ProcessInfo.processInfo.systemUptime
             if now - prepared.startedAt < speechPreparationPolicy.lifetime, prepared.socket.isRunning {
@@ -1019,7 +1075,7 @@ final class OpenAIClient {
     }
 
     private func makeSpeechSocket(key: String) -> any SpeechSocket {
-        var request = URLRequest(url: URL(string: "wss://api.openai.com/v1/realtime?model=\(Self.voiceModel)")!)
+        var request = URLRequest(url: URL(string: "wss://api.openai.com/v1/realtime?model=\(OpenAIModels.realtimeSpeech)")!)
         request.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
         request.timeoutInterval = 35
         let socket: any SpeechSocket
@@ -1100,11 +1156,12 @@ final class OpenAIClient {
     /// prepared transport is consumed once and closed after this response.
     /// Returns a mono 24kHz PCM WAV playable by AVAudioPlayer.
     func speech(text: String, voice: String = "marin", onPCM: (@MainActor (Data) -> Void)? = nil) async throws -> Data {
+        if speechTransport == .speechAPI { return try await speechHTTP(text: text, voice: voice, onPCM: onPCM) }
         let spoken = String(text.trimmingCharacters(in: .whitespacesAndNewlines).prefix(450))
         guard !spoken.isEmpty else { throw OpenAIError.voiceUnavailable }
         let voiceID = DoppikoVoiceOption.normalizedID(voice)
         UserDefaults.standard.set(false, forKey: "doppiko.lastSpeechUsedPreparation")
-        let hash = SHA256.hash(data: Data((Self.voiceModel + "|" + voiceID + "|" + spoken).utf8)).map { String(format: "%02x", $0) }.joined()
+        let hash = StableSpeechContract(model: OpenAIModels.realtimeSpeech, voice: voiceID).cacheKey(for: spoken)
         if let cached = speechCache[hash] {
             try Task.checkCancellation()
             cancelPreparedSpeech()
@@ -1149,10 +1206,86 @@ final class OpenAIClient {
         }
     }
 
+    /// One dedicated TTS request per accepted answer. PCM is streamed as it
+    /// arrives; partial failures are never regenerated or replayed.
+    private func speechHTTP(text: String, voice: String,
+                            onPCM: (@MainActor (Data) -> Void)?) async throws -> Data {
+        try Task.checkCancellation()
+        let spoken = String(text.trimmingCharacters(in: .whitespacesAndNewlines).prefix(450))
+        guard !spoken.isEmpty else { throw OpenAIError.voiceUnavailable }
+        let contract = StableSpeechContract(model: OpenAIModels.legacySpeech, voice: voice)
+        let hash = contract.cacheKey(for: spoken)
+        UserDefaults.standard.set(false, forKey: "doppiko.lastSpeechUsedPreparation")
+        if let cached = speechCache[hash] {
+            try Task.checkCancellation()
+            onPCM?(Data(cached.dropFirst(44)))
+            return cached
+        }
+        try rateLimitGate.check(model: contract.model)
+        let key = try apiKey()
+        var request = URLRequest(url: URL(string: "https://api.openai.com/v1/audio/speech")!)
+        request.httpMethod = "POST"; request.timeoutInterval = 60
+        request.httpBody = try JSONSerialization.data(withJSONObject: contract.payload(for: spoken))
+        request.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.setValue("text/event-stream", forHTTPHeaderField: "Accept")
+        try Task.checkCancellation()
+        let reservation = try ledger.reserve(contract.reservation(for: spoken))
+        let transport = ResponseHTTPStream(configuration: session.configuration)
+        defer { transport.cancel() }
+        var started = false
+        do {
+            let result: (pcm: Data, cost: Double?) = try await withTaskCancellationHandler(operation: {
+                try Task.checkCancellation()
+                started = true; transport.start(request)
+                var http: HTTPURLResponse?, errorBody = Data()
+                var framer = ResponseByteLineFramer(), stream = SpeechAudioStreamAccumulator()
+                for await _ in transport.events {
+                    try Task.checkCancellation()
+                    let batch = transport.take()
+                    if let response = batch.response { http = response }
+                    guard let response = http else {
+                        if let completion = batch.completion { try completion.get() }
+                        continue
+                    }
+                    if (200..<300).contains(response.statusCode) {
+                        for byte in batch.data {
+                            if let line = try framer.consume(byte: byte), let pcm = try stream.consume(line: line) {
+                                try Task.checkCancellation(); onPCM?(pcm)
+                            }
+                        }
+                        if stream.isComplete { return try stream.finish() }
+                    } else if errorBody.count < 64_000 {
+                        errorBody.append(batch.data.prefix(64_000 - errorBody.count))
+                    }
+                    guard let completion = batch.completion else { continue }
+                    try completion.get()
+                    guard (200..<300).contains(response.statusCode) else {
+                        if (400..<500).contains(response.statusCode) { ledger.settle(reservation, actual: 0) }
+                        throw recordFailure(http: response, data: errorBody, model: contract.model).error
+                    }
+                    if let line = try framer.flush(), let pcm = try stream.consume(line: line) { onPCM?(pcm) }
+                    if let pcm = try stream.consume(line: "") { onPCM?(pcm) }
+                    return try stream.finish()
+                }
+                throw OpenAIError.voiceUnavailable
+            }, onCancel: { transport.cancel() })
+            try Task.checkCancellation()
+            ledger.settle(reservation, actual: result.cost ?? reservation.amount)
+            let wav = Self.wav(result.pcm)
+            speechCache[hash] = wav; speechOrder.append(hash)
+            if speechOrder.count > 16 { speechCache.removeValue(forKey: speechOrder.removeFirst()) }
+            return wav
+        } catch {
+            if !started { ledger.settle(reservation, actual: 0) }
+            throw error
+        }
+    }
+
     private struct VoiceResult { let pcm: Data; let cost: Double? }
     @MainActor private final class SpeechGenerationAttempt { var started = false }
 
-    static func speechOutputTokenLimit(for spoken: String) -> Int {
+    nonisolated static func speechOutputTokenLimit(for spoken: String) -> Int {
         // Four output tokens per spoken character plus startup headroom is
         // generous for short confirmations; long replies retain the old cap.
         min(1536, max(256, min(450, spoken.count) * 4 + 128))

@@ -4,7 +4,7 @@ import XCTest
 final class OpenAIClientTests: XCTestCase {
     func testTerraCacheReadsAndWritesAreNotDoubleCounted() {
         let usage = AIUsage(json: ["input_tokens": 10_000, "output_tokens": 1000,
-            "input_tokens_details": ["cached_tokens": 6000, "cache_write_tokens": 2000]])
+            "input_tokens_details": ["cached_tokens": 6000, "cache_write_tokens": 2000]], model: "gpt-6.1-terra")
         // 2000 ordinary + 6000 cached + 2000 writes + 1000 output.
         XCTAssertEqual(usage.estimatedCost, 0.0098, accuracy: 0.00000001)
     }
@@ -12,7 +12,7 @@ final class OpenAIClientTests: XCTestCase {
         let usage = AIUsage(json: ["input_tokens": 10_000, "output_tokens": 1000,
             "input_tokens_details": ["cached_tokens": 6000, "cache_write_tokens": 2000]], model: OpenAIModels.routing)
         XCTAssertEqual(usage.estimatedCost, 0.00101, accuracy: 0.00000001)
-        XCTAssertEqual(OpenAIModels.assistant, "gpt-6.1-terra")
+        XCTAssertEqual(OpenAIModels.assistant, OpenAIModels.assistantModel(on: Date()))
         XCTAssertEqual(OpenAIModels.routing, "gpt-6-luna")
     }
     @MainActor

@@ -242,7 +242,7 @@ struct MainView: View {
         VStack(alignment: .leading, spacing: 13) {
             HStack {
                 DoppikoSymbol(.key, size: 14)
-                Text("GPT‑6.1 Terra").font(DoppikoTheme.font(13, weight: .medium))
+                Text(OpenAIModels.displayName).font(DoppikoTheme.font(13, weight: .medium))
                 Spacer()
                 if model.isKeyConfigured { DoppikoSymbol(.check, size: 12).foregroundStyle(DoppikoTheme.muted) }
             }

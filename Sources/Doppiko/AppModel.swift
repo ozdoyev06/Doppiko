@@ -217,7 +217,7 @@ final class AppModel: ObservableObject {
         }
     }
     @Published var computerEnabled = true { didSet { saveSetting(computerEnabled, for: "computerEnabled") } }
-    @Published var decisionsEnabled = true { didSet { saveSetting(decisionsEnabled, for: "decisionsEnabled") } }
+    @Published var decisionsEnabled = false { didSet { saveSetting(decisionsEnabled, for: "decisionsEnabled") } }
     @Published var spentUSD: Double = 0
     @Published var budgetLimitUSD: Double = 9
     @Published var isKeyConfigured = false {
@@ -441,8 +441,15 @@ final class AppModel: ObservableObject {
             buddyVisible = false
             defaults.set(true,forKey:"doppiko.terraPipelineV1")
         }
+        // Apply the requested economy default once. A later explicit choice to
+        // enable paid routing is preserved across subsequent launches.
+        if persistenceEnabled && !defaults.bool(forKey: "doppiko.economyRoutingPreferenceV1") {
+            decisionsEnabled = false
+            defaults.set(false, forKey: Self.settingsPrefix + "decisionsEnabled")
+            defaults.set(true, forKey: "doppiko.economyRoutingPreferenceV1")
+        }
         isKeyConfigured = persistenceEnabled && liveEnabled && KeychainStore.containsKey()
-        connectionStatus = isKeyConfigured ? "GPT-6.1 Terra" : ui("Add an OpenAI key", "Добавьте ключ OpenAI")
+        connectionStatus = isKeyConfigured ? OpenAIModels.displayName : ui("Add an OpenAI key", "Добавьте ключ OpenAI")
         apiCooldownUntil = liveEnabled ? client.modelCooldownUntil : nil
         activationChord = persistenceEnabled ? ActivationChord.read(from: defaults) : .controlOption
         webSearchEnabled = bool("webSearchEnabled", fallback: persistenceEnabled)
@@ -805,7 +812,7 @@ final class AppModel: ObservableObject {
                             continue
                         }
                         guard !reply.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { throw LiveError.empty }
-                        self.connectionStatus = "GPT-6.1 Terra"
+                        self.connectionStatus = OpenAIModels.displayName
                         self.appendMessage(.init(role: .assistant, text: reply.text, citations: reply.citations))
                         self.taskDetail = self.ui("Done", "Готово")
                         if self.soundEnabled { await self.finishAnswerSpeech(reply.text, token: token, voice: requestProfile.voice) }
@@ -1684,7 +1691,7 @@ final class AppModel: ObservableObject {
                 BudgetLedger.shared.beginTask()
                 let r = try await self.client.respond(input:[["role":"user","content":"Reply exactly: OK"]])
                 try self.check(token)
-                self.connectionStatus = r.text.isEmpty ? "OpenAI ответил без текста" : "GPT-6.1 Terra"
+                self.connectionStatus = r.text.isEmpty ? "OpenAI ответил без текста" : OpenAIModels.displayName
                 self.lastError = nil
             } catch { if self.operationID == token { self.lastError = error.localizedDescription; self.connectionStatus = "Не удалось подключиться" } }
             self.refreshUsage(); self.finishOperation(token)

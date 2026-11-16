@@ -13,7 +13,7 @@ final class SpeechPreparationTests: XCTestCase {
         let ready = expectation(description: "session created received")
         let socket = ScriptedSpeechSocket(onFirstReceive: { ready.fulfill() })
         var connections = 0
-        let client = OpenAIClient(ledger: ledger, keyProvider: { "test-key" }, speechSocketFactory: { _ in
+        let client = OpenAIClient(ledger: ledger, keyProvider: { "test-key" }, speechTransport: .realtime, speechSocketFactory: { _ in
             connections += 1
             return socket
         })
@@ -44,7 +44,7 @@ final class SpeechPreparationTests: XCTestCase {
         let ledger = BudgetLedger(defaults: defaults)
         let closed = expectation(description: "unused socket closed")
         let socket = ScriptedSpeechSocket(onClose: { closed.fulfill() })
-        let client = OpenAIClient(ledger: ledger, keyProvider: { "test-key" }, speechSocketFactory: { _ in socket },
+        let client = OpenAIClient(ledger: ledger, keyProvider: { "test-key" }, speechTransport: .realtime, speechSocketFactory: { _ in socket },
                                   speechPreparationPolicy: .init(lifetime: 0.03))
         client.prepareSpeech()
         await fulfillment(of: [closed], timeout: 1)
@@ -67,7 +67,7 @@ final class SpeechPreparationTests: XCTestCase {
             keyReads += 1
             if keyReads == 2 { started.fulfill() }
             return "test-key"
-        }, speechSocketFactory: { _ in socket })
+        }, speechTransport: .realtime, speechSocketFactory: { _ in socket })
         client.prepareSpeech()
         let speech = Task { try await client.speech(text: "Done.") }
         await fulfillment(of: [started], timeout: 1)
@@ -94,7 +94,7 @@ final class SpeechPreparationTests: XCTestCase {
             .string("{\"type\":\"error\"}")
         ])
         var connections = 0
-        let client = OpenAIClient(ledger: ledger, keyProvider: { "test-key" }, speechSocketFactory: { _ in
+        let client = OpenAIClient(ledger: ledger, keyProvider: { "test-key" }, speechTransport: .realtime, speechSocketFactory: { _ in
             connections += 1
             return socket
         })
@@ -117,7 +117,7 @@ final class SpeechPreparationTests: XCTestCase {
         let ledger = BudgetLedger(defaults: defaults)
         ledger.beginTask()
         var sockets: [ScriptedSpeechSocket] = []
-        let client = OpenAIClient(ledger: ledger, keyProvider: { "test-key" }, speechSocketFactory: { _ in
+        let client = OpenAIClient(ledger: ledger, keyProvider: { "test-key" }, speechTransport: .realtime, speechSocketFactory: { _ in
             let socket = ScriptedSpeechSocket()
             sockets.append(socket)
             return socket

@@ -62,7 +62,8 @@ final class TerraTransportTests: XCTestCase {
         let input: [[String:Any]] = [["role":"user", "content":parts]]
         let cost = OpenAIClient.reservationEstimate(input: input, tools: AppModel.tools,
             instructions: String(repeating:"a",count:4000), reasoningEffort:"low")
-        XCTAssertGreaterThan(cost, 0.008)
+        XCTAssertGreaterThan(cost, 0)
+        XCTAssertLessThan(cost, 0.008, "Economy model reserves this fixture below the previous Terra minimum")
         XCTAssertLessThan(cost, 0.05)
         let suite = "TerraReserveTests.\(UUID())"
         let defaults = try XCTUnwrap(UserDefaults(suiteName:suite))

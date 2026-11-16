@@ -149,7 +149,7 @@ final class ProfileIntegrationTests: XCTestCase {
         let ledger = BudgetLedger(defaults: fixture.defaults)
         ledger.beginTask()
         var sockets: [ProfileSpeechSocket] = []
-        let client = OpenAIClient(ledger: ledger, keyProvider: { "test-key" }, speechSocketFactory: { _ in
+        let client = OpenAIClient(ledger: ledger, keyProvider: { "test-key" }, speechTransport: .realtime, speechSocketFactory: { _ in
             let socket = ProfileSpeechSocket(pcm: Data([UInt8(sockets.count + 1), 0, 1, 0]))
             sockets.append(socket)
             return socket

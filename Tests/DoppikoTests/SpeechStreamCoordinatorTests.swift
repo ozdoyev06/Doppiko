@@ -9,7 +9,7 @@ final class SpeechStreamCoordinatorTests: XCTestCase {
     }
 
     @MainActor
-    func testFirstSentenceStartsBeforeFinalAndFinalDoesNotRepeatItsPrefix() async throws {
+    func testCompletePreviewWaitsAndTheWholeFinalUsesOneSelectedVoice() async {
         let synth = SpeechSynthesisFixture()
         var captions: [String] = []
         var pcm = Data()
@@ -17,45 +17,67 @@ final class SpeechStreamCoordinatorTests: XCTestCase {
             onPCM: { data, _ in pcm.append(data) }, onUtteranceReady: { captions.append($0) })
         let request = UUID()
         coordinator.receive(update("The answer is forty-two. More", request: request))
-        try await waitUntil { synth.calls.count == 1 }
-        XCTAssertEqual(synth.calls.map(\.text), ["The answer is forty-two."])
+        await Task.yield()
+        XCTAssertTrue(synth.calls.isEmpty)
+        XCTAssertTrue(captions.isEmpty)
+        XCTAssertTrue(pcm.isEmpty)
+        let final = "The answer is forty-two. More detail is available here."
+        await coordinator.finalize(final)
+        XCTAssertEqual(synth.calls.map(\.text), [final])
         XCTAssertEqual(synth.calls.map(\.voice), ["cedar"])
-        XCTAssertEqual(captions, ["The answer is forty-two."])
-        await coordinator.finalize("The answer is forty-two. More detail is available here.")
-        XCTAssertEqual(synth.calls.map(\.text), ["The answer is forty-two.", "More detail is available here."])
-        XCTAssertEqual(synth.calls.map(\.voice), ["cedar", "cedar"])
-        XCTAssertEqual(pcm, Data([0, 0, 0, 0]))
-        XCTAssertEqual(coordinator.utteranceCount, 2)
-        XCTAssertEqual(coordinator.spokenText, "The answer is forty-two. More detail is available here.")
+        XCTAssertEqual(captions, [final])
+        XCTAssertEqual(pcm, Data([0, 0]))
+        XCTAssertEqual(coordinator.utteranceCount, 1)
+        XCTAssertEqual(coordinator.spokenText, final)
     }
 
     @MainActor
-    func testToolRoundsShareOnlyOneProgressSlotAndAnAggregateCharacterLimit() async throws {
+    func testToolProgressAcrossRoundsNeverConsumesASeparateUtteranceOrCharacterBudget() async {
         let synth = SpeechSynthesisFixture()
         let coordinator = SpeechStreamCoordinator(operationID: UUID(), voice: "marin", synthesize: synth.generate, onPCM: { _, _ in })
-        coordinator.receive(update("I will inspect the selected window.", phase: .commentary, request: UUID()))
-        try await waitUntil { synth.calls.count == 1 }
-        for _ in 0..<8 { coordinator.receive(update("I will inspect another public item.", phase: .commentary, request: UUID())) }
-        await coordinator.finalize(String(repeating: "The corrected value is available. ", count: 30))
-        XCTAssertEqual(synth.calls.count, 2)
-        XCTAssertEqual(synth.calls.first?.text, "I will inspect the selected window.")
-        XCTAssertTrue(synth.calls.last?.text.hasPrefix("The corrected value") == true)
-        XCTAssertLessThanOrEqual(synth.calls.reduce(0) { $0 + $1.text.count }, 320)
-        XCTAssertLessThanOrEqual(coordinator.spokenCharacterCount, 320)
+        for _ in 0..<20 {
+            coordinator.receive(update("I will inspect the selected window.", phase: .commentary, request: UUID()))
+        }
+        await Task.yield()
+        XCTAssertTrue(synth.calls.isEmpty)
+        XCTAssertEqual(coordinator.utteranceCount, 0)
+        await coordinator.finalize(String(repeating: "The corrected value is available. 👋 ", count: 30))
+        XCTAssertEqual(synth.calls.count, 1)
+        XCTAssertTrue(synth.calls[0].text.hasPrefix("The corrected value"))
+        XCTAssertLessThanOrEqual(synth.calls[0].text.count, 320)
+        XCTAssertEqual(coordinator.spokenCharacterCount, synth.calls[0].text.count)
     }
 
     @MainActor
-    func testFinalArrivingBeforeAnySynthesisCoalescesIntoOnePaidUtterance() async {
+    func testOneSynthesisStreamsPCMBeforeItCompletesAndConcurrentFinalizeDoesNotReplay() async throws {
         let synth = SpeechSynthesisFixture()
-        let coordinator = SpeechStreamCoordinator(operationID: UUID(), voice: "marin", synthesize: synth.generate, onPCM: { _, _ in })
-        coordinator.receive(update("The answer is forty-two.", request: UUID()))
-        await coordinator.finalize("The answer is forty-two. More detail is available here.")
-        XCTAssertEqual(synth.calls.map(\.text), ["The answer is forty-two. More detail is available here."])
+        synth.holdsAfterPCM = true
+        var pcm = Data()
+        var finished = false
+        let coordinator = SpeechStreamCoordinator(operationID: UUID(), voice: "cedar", synthesize: synth.generate,
+                                                  onPCM: { data, _ in pcm.append(data) })
+        let first = Task { @MainActor in
+            await coordinator.finalize("One stable voice renders the accepted answer.")
+            finished = true
+        }
+        defer { synth.release(); first.cancel() }
+        try await waitUntil { !pcm.isEmpty }
+        XCTAssertFalse(finished, "PCM must stream while the same synthesis is still active")
+        let repeated = Task { @MainActor in await coordinator.finalize("This later call must not replace or repeat it.") }
+        await Task.yield()
+        XCTAssertEqual(synth.calls.count, 1)
+        synth.release()
+        await first.value
+        await repeated.value
+        await coordinator.finalize("A third final must also stay silent.")
+        XCTAssertEqual(synth.calls.map(\.text), ["One stable voice renders the accepted answer."])
+        XCTAssertEqual(synth.calls.map(\.voice), ["cedar"])
+        XCTAssertEqual(pcm, Data([0, 0, 1, 0]))
         XCTAssertEqual(coordinator.utteranceCount, 1)
     }
 
     @MainActor
-    func testIncompleteSentenceWaitsAndOneFinalAnswerUsesOnlyOneUtterance() async {
+    func testIncompletePreviewAndUnsupportedVoiceUseOneNormalizedFinalUtterance() async {
         let synth = SpeechSynthesisFixture()
         let coordinator = SpeechStreamCoordinator(operationID: UUID(), voice: "invalid", synthesize: synth.generate, onPCM: { _, _ in })
         coordinator.receive(update("The answer is still arriving", request: UUID()))
@@ -67,70 +89,89 @@ final class SpeechStreamCoordinatorTests: XCTestCase {
     }
 
     @MainActor
-    func testCancellationSuppressesLatePCMAndNeverStartsTheFinalUtterance() async throws {
+    func testCancellationBeforeFinalStartsNoSynthesis() async {
+        let synth = SpeechSynthesisFixture()
+        let coordinator = SpeechStreamCoordinator(operationID: UUID(), voice: "marin", synthesize: synth.generate, onPCM: { _, _ in })
+        coordinator.receive(update("A complete preview must still stay silent.", request: UUID()))
+        coordinator.cancel()
+        await coordinator.finalize("This answer must stay silent.")
+        XCTAssertTrue(synth.calls.isEmpty)
+        XCTAssertEqual(coordinator.utteranceCount, 0)
+    }
+
+    @MainActor
+    func testCancellationSuppressesLatePCMAndNeverRegeneratesTheFinal() async throws {
         let synth = SpeechSynthesisFixture()
         synth.holds = true
-        defer { synth.release() }
         var delivered = Data()
         let coordinator = SpeechStreamCoordinator(operationID: UUID(), voice: "marin", synthesize: synth.generate,
                                                   onPCM: { bytes, _ in delivered.append(bytes) })
-        coordinator.receive(update("I will inspect the selected window.", request: UUID()))
+        let final = Task { @MainActor in await coordinator.finalize("One accepted final answer.") }
+        defer { synth.release(); final.cancel() }
         try await waitUntil { synth.calls.count == 1 }
         coordinator.cancel()
         synth.deliverLatePCM()
         synth.release()
-        await coordinator.finalize("This answer must stay silent.")
+        await final.value
+        await coordinator.finalize("No second voice should start.")
         XCTAssertTrue(delivered.isEmpty)
         XCTAssertEqual(synth.calls.count, 1)
         XCTAssertTrue(coordinator.isCancelled)
     }
 
     @MainActor
-    func testRewrittenPublicPrefixStopsOldPCMAndPreservesAuthoritativeFinal() async throws {
+    func testRewrittenPreviewsAreSilentAndOnlyTheAuthoritativeFinalIsSynthesized() async {
         let synth = SpeechSynthesisFixture()
-        synth.holds = true
-        defer { synth.release() }
         var delivered: [String] = []
         let coordinator = SpeechStreamCoordinator(operationID: UUID(), voice: "marin", synthesize: synth.generate,
                                                   onPCM: { _, text in delivered.append(text) })
         let request = UUID()
         coordinator.receive(update("The selected label is December.", request: request))
-        try await waitUntil { synth.calls.count == 1 }
+        await Task.yield()
         coordinator.receive(update("The selected label is November.", request: request))
-        synth.deliverLatePCM()
-        XCTAssertTrue(delivered.isEmpty)
-        synth.holds = false
-        synth.release()
+        coordinator.receive(update("A stale request has another public sentence.", request: UUID()))
+        XCTAssertTrue(synth.calls.isEmpty)
         await coordinator.finalize("The selected label is November.")
-        XCTAssertEqual(synth.calls.count, 2)
-        XCTAssertEqual(synth.calls.last?.text, "The selected label is November.")
+        XCTAssertEqual(synth.calls.map(\.text), ["The selected label is November."])
         XCTAssertEqual(delivered, ["The selected label is November."])
     }
 
     @MainActor
-    func testPartialAudioFailureIsNeverRegeneratedAndFinalTextRemainsAvailable() async throws {
+    func testPartialAudioFailureIsNeverRegeneratedAndFinalTextRemainsAvailable() async {
         let synth = SpeechSynthesisFixture()
         synth.failAfterPCM = true
         var failures = 0
         let coordinator = SpeechStreamCoordinator(operationID: UUID(), voice: "marin", synthesize: synth.generate,
             onPCM: { _, _ in }, onFailure: { _ in failures += 1 })
-        coordinator.receive(update("The answer is forty-two.", request: UUID()))
-        try await waitUntil { coordinator.hasFailed }
+        await coordinator.finalize("The answer is forty-two. A longer explanation follows.")
+        XCTAssertTrue(coordinator.hasFailed)
         await coordinator.finalize("The answer is forty-two. A longer explanation follows.")
         XCTAssertEqual(synth.calls.count, 1)
         XCTAssertEqual(failures, 1)
-        XCTAssertTrue(coordinator.hasFailed)
+        XCTAssertEqual(coordinator.spokenText, "The answer is forty-two. A longer explanation follows.")
     }
 
     @MainActor
-    func testMarkupNormalizationIsIdenticalForStreamingAndFinalPrefixRemoval() async throws {
+    func testMarkupIsNormalizedOnceForTheWholeFinalAnswer() async {
         let synth = SpeechSynthesisFixture()
         let coordinator = SpeechStreamCoordinator(operationID: UUID(), voice: "marin", synthesize: synth.generate, onPCM: { _, _ in })
         coordinator.receive(update("**The answer is forty-two.** [1]", request: UUID()))
-        try await waitUntil { synth.calls.count == 1 }
         await coordinator.finalize("**The answer is forty-two.** [1] Read [the explanation](https://example.com).")
-        XCTAssertEqual(synth.calls.map(\.text), ["The answer is forty-two.", "Read the explanation."])
+        XCTAssertEqual(synth.calls.map(\.text), ["The answer is forty-two. Read the explanation."])
         XCTAssertEqual(SpeechStreamCoordinator.speechText("# Result\n```swift\nsecret()\n```\nDone. https://example.com 【1†source】"), "Result Done.")
+    }
+
+    @MainActor
+    func testSelectedVoiceIsImmutableForTheAnswerAndAChangedChoiceAppliesToTheNextAnswer() async {
+        let synth = SpeechSynthesisFixture()
+        var selected = "cedar"
+        let current = SpeechStreamCoordinator(operationID: UUID(), voice: selected, synthesize: synth.generate, onPCM: { _, _ in })
+        selected = "marin"
+        current.receive(update("The preview does not start another speaker.", request: UUID()))
+        await current.finalize("Первый ответ остаётся голосом Cedar.")
+        let next = SpeechStreamCoordinator(operationID: UUID(), voice: selected, synthesize: synth.generate, onPCM: { _, _ in })
+        await next.finalize("Следующий ответ использует выбранный Marin.")
+        XCTAssertEqual(synth.calls.map(\.voice), ["cedar", "marin"])
     }
 
     func testCaptionFrameScheduleWaitsForTheSecondSegmentAndBoundsRepeatedLabels() {
@@ -158,6 +199,7 @@ private final class SpeechSynthesisFixture {
     struct Call { let text: String; let voice: String }
     var calls: [Call] = []
     var holds = false
+    var holdsAfterPCM = false
     var failAfterPCM = false
     private var continuation: CheckedContinuation<Void, Never>?
     private var lastPCM: (@MainActor (Data) -> Void)?
@@ -168,6 +210,12 @@ private final class SpeechSynthesisFixture {
         try Task.checkCancellation()
         onPCM(Data([0, 0]))
         if failAfterPCM { throw URLError(.networkConnectionLost) }
+        if holdsAfterPCM {
+            await withCheckedContinuation { continuation = $0 }
+            try Task.checkCancellation()
+            onPCM(Data([1, 0]))
+            return Data([0, 0, 1, 0])
+        }
         return Data([0, 0])
     }
     func deliverLatePCM() { lastPCM?(Data([1, 0])) }

@@ -4,6 +4,11 @@ import XCTest
 
 final class ResponseTransportRetryTests: XCTestCase {
     private static let input: [[String: Any]] = [["role": "user", "content": "Hi"]]
+    @MainActor private static var usesMiniTranscription: Bool {
+        OpenAIClient.transcriptionModel.hasPrefix("gpt-4o-mini-transcribe")
+    }
+    @MainActor private static var transcriptionPerMinute: Double { usesMiniTranscription ? 0.003 : 0.0045 }
+    private static let literalTranscriptionHint = "Doppiko, Доппико. Preserve the speaker’s language and literal words."
     private static var completed: [String: Any] {
         ["id": "response_fixture", "status": "completed", "usage": ["input_tokens": 100, "output_tokens": 10],
          "output": [["type": "message", "status": "completed", "content": [["type": "output_text", "text": "Hello."]]]]]
@@ -152,12 +157,12 @@ final class ResponseTransportRetryTests: XCTestCase {
             XCTAssertEqual(previews, ["Full long instruction"])
             XCTAssertEqual(RetryFixtureProtocol.requestCount, 1)
             XCTAssertEqual(RetryFixtureProtocol.acceptHeaders, ["text/event-stream"])
-            XCTAssertEqual(ledger.estimatedSpent, 125.0 / 60 * 0.0045, accuracy: 0.0000001)
+            XCTAssertEqual(ledger.estimatedSpent, 125.0 / 60 * Self.transcriptionPerMinute, accuracy: 0.0000001)
         }
     }
 
     @MainActor
-    func testUploadedMultipartUsesMixedLanguageAndActualAppHintsWithoutInventedPrompt() async throws {
+    func testUploadedMultipartUsesModelCompatibleMixedLanguageAndLiteralAppHints() async throws {
         try await withClient(steps: [.json(["text": "Открой Visual Studio Code"])]) { client, _ in
             let context = TranscriptionContext(preferredLanguages: ["ru-KZ", "en-US", "ru-RU"],
                                                foregroundApplication: "Visual Studio Code")
@@ -165,11 +170,21 @@ final class ResponseTransportRetryTests: XCTestCase {
                                                     durationSeconds: 2, context: context)
             XCTAssertEqual(text, "Открой Visual Studio Code")
             let fields = try self.multipartFields()
-            XCTAssertEqual(fields["model"], ["gpt-transcribe"])
-            XCTAssertEqual(fields["languages[]"], ["ru", "en"])
-            XCTAssertEqual(fields["keywords[]"], ["Visual Studio Code"])
+            XCTAssertEqual(fields["model"], [OpenAIClient.transcriptionModel])
+            if Self.usesMiniTranscription {
+                XCTAssertEqual(fields["response_format"], ["json"])
+                XCTAssertNil(fields["languages[]"])
+                XCTAssertNil(fields["keywords[]"])
+                XCTAssertEqual(fields["prompt"], [Self.literalTranscriptionHint + " Visual Studio Code"],
+                               "Only literal brand and app hints may bias recognition; no invented command examples")
+            } else {
+                // Preserve the replacement model's contract after the mini shutdown.
+                XCTAssertEqual(fields["languages[]"], ["ru", "en"])
+                XCTAssertEqual(fields["keywords[]"], ["Visual Studio Code"])
+                XCTAssertNil(fields["response_format"])
+                XCTAssertNil(fields["prompt"])
+            }
             XCTAssertNil(fields["language"])
-            XCTAssertNil(fields["prompt"], "Unspoken command examples must not bias recognition")
             XCTAssertNil(fields["stream"])
             XCTAssertEqual(RetryFixtureProtocol.requestCount, 1)
         }
@@ -186,12 +201,19 @@ final class ResponseTransportRetryTests: XCTestCase {
             XCTAssertEqual(text, "Original spoken words")
             XCTAssertEqual(previews, [text])
             let fields = try self.multipartFields()
-            XCTAssertEqual(fields["model"], ["gpt-transcribe"])
+            XCTAssertEqual(fields["model"], [OpenAIClient.transcriptionModel])
             XCTAssertEqual(fields["stream"], ["true"])
             XCTAssertNil(fields["languages[]"])
             XCTAssertNil(fields["keywords[]"])
             XCTAssertNil(fields["language"])
-            XCTAssertNil(fields["prompt"])
+            if Self.usesMiniTranscription {
+                XCTAssertEqual(fields["response_format"], ["json"])
+                XCTAssertEqual(fields["prompt"], [Self.literalTranscriptionHint],
+                               "An unsafe app name must never enter the prompt")
+            } else {
+                XCTAssertNil(fields["response_format"])
+                XCTAssertNil(fields["prompt"])
+            }
             XCTAssertEqual(RetryFixtureProtocol.acceptHeaders, ["text/event-stream"])
             XCTAssertEqual(RetryFixtureProtocol.requestCount, 1)
         }
@@ -223,8 +245,10 @@ final class ResponseTransportRetryTests: XCTestCase {
     func testLongRecordingsStillRespectTheTaskBudgetBeforeUploading() async throws {
         try await withClient(steps: []) { client, ledger in
             ledger.taskLimitEnabled = true
+            let durationSeconds = 1200.0
+            XCTAssertGreaterThan(durationSeconds / 60 * Self.transcriptionPerMinute, ledger.taskLimit)
             do {
-                _ = try await client.transcribe(data: Data([0, 1, 2]), durationSeconds: 1000)
+                _ = try await client.transcribe(data: Data([0, 1, 2]), durationSeconds: durationSeconds)
                 XCTFail("An expensive recording must not bypass the task budget")
             } catch OpenAIError.budget { }
             catch { XCTFail("Expected budget error") }

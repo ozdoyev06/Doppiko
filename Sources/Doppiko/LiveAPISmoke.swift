@@ -246,6 +246,15 @@ enum LiveAPISmoke {
             guard CGImageDestinationFinalize(destination) else { throw OpenAIError.invalidResponse }
             let imageURL = "data:image/png;base64," + (png as Data).base64EncodedString()
             let tool = try await client.respond(input:[["role":"user","content":[["type":"input_text","text":"This is a synthetic test image 320 by 200 pixels. Call desktop_action exactly once to click the center of the blue button in screenshot pixel coordinates. No real desktop action will be executed."],["type":"input_image","image_url":imageURL,"detail":"original"]]]],tools:AppModel.tools)
+            // Only synthetic fixture coordinates and schema labels are reported.
+            // This diagnostic never inspects or acts on the user's desktop.
+            if let call = tool.calls.first {
+                let action = call.arguments["action"] as? String ?? "missing"
+                let knownAction = ["click", "batch", "point", "move"].contains(action) ? action : "other"
+                let x = (call.arguments["x"] as? NSNumber)?.doubleValue ?? -1
+                let y = (call.arguments["y"] as? NSNumber)?.doubleValue ?? -1
+                print("API_SMOKE tool_fixture calls=\(tool.calls.count) desktop=\(call.name == "desktop_action") action=\(knownAction) x=\(x) y=\(y)")
+            }
             guard let call = tool.calls.first, call.name == "desktop_action", call.arguments["action"] as? String == "click", let x = (call.arguments["x"] as? NSNumber)?.doubleValue, let y = (call.arguments["y"] as? NSNumber)?.doubleValue, (100...220).contains(x), (70...130).contains(y) else { throw OpenAIError.invalidResponse }
             print("API_SMOKE PASS computer_use_tool (no desktop action executed)")
             }
