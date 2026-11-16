@@ -174,8 +174,38 @@ async fn completion_cannot_cite_a_result_from_the_same_model_response() {
             .iter()
             .all(|r| r.cache_key == requests[0].cache_key)
     );
+    assert!(requests.iter().all(|request| request.cache_key.len() <= 64));
+    assert_eq!(
+        requests[0].cache_key,
+        production_cache_key(&root, &requests[0].tools).unwrap()
+    );
     assert!(agent.pending().unwrap().is_empty());
     let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn production_cache_key_is_bounded_stable_and_scoped_to_installation_and_tools() {
+    let support = std::path::Path::new("/private/tmp/Доппико offline installation");
+    let tools = vec![
+        json!({"type":"function","name":"read_ui","parameters":{"type":"object","properties":{},"required":[],"additionalProperties":false}}),
+    ];
+    let key = production_cache_key(support, &tools).unwrap();
+    assert_eq!(key.len(), 64);
+    assert!(key.is_ascii());
+    assert!(key.starts_with("doppiko-v1-"));
+    assert_eq!(key, production_cache_key(support, &tools.clone()).unwrap());
+    assert_ne!(
+        key,
+        production_cache_key(
+            std::path::Path::new("/private/tmp/another-installation"),
+            &tools
+        )
+        .unwrap()
+    );
+    let mut changed = tools.clone();
+    changed[0]["parameters"]["properties"] = json!({"scope":{"type":"string"}});
+    assert_ne!(key, production_cache_key(support, &changed).unwrap());
+    assert!(production_cache_key(support, &[]).unwrap().len() <= 64);
 }
 
 #[tokio::test]

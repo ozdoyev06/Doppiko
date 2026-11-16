@@ -26,12 +26,14 @@ pub fn run(directory: &Path) -> Result<()> {
     runtime.block_on(async {
         let before=client.ledger.lock().unwrap().committed();
         let(ui,_)=UiBridge::channel();let cancel=CancellationToken::new();
-        let reply=client.respond(ModelRequest{
+        let mut request=ModelRequest{
             instructions:"Integration check only. Call probe_echo exactly once with value native-rust-ready. Do not execute any other action.".into(),
             input:vec![json!({"role":"user","content":"Return the requested tool call."})],
             tools:vec![json!({"type":"function","name":"probe_echo","description":"Returns the supplied check value; it does not control the computer.","parameters":{"type":"object","properties":{"value":{"type":"string"}},"required":["value"],"additionalProperties":false}})],
-            max_output_tokens:512,cache_key:"doppiko-live-integration-v1".into()
-        },&ui,&cancel).await?;
+            max_output_tokens:512,cache_key:String::new()
+        };
+        request.cache_key=crate::agent::production_cache_key(&Settings::support_directory(),&request.tools)?;
+        let reply=client.respond(request,&ui,&cancel).await?;
         ensure!(reply.calls.len()==1 && reply.calls[0].name=="probe_echo" && reply.calls[0].arguments["value"]=="native-rust-ready","Live function-call check did not produce the expected complete command");
         let mut pcm=Vec::new();
         client.speech("Open a test window.","coral",&cancel,|chunk|pcm.extend_from_slice(chunk)).await?;

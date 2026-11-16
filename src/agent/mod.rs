@@ -274,17 +274,7 @@ impl Agent {
             .iter()
             .filter_map(|tool| tool["name"].as_str().map(str::to_owned))
             .collect::<BTreeSet<_>>();
-        let cache_key = format!(
-            "doppiko-v1-{:x}",
-            Sha256::digest(
-                format!(
-                    "{}{}",
-                    self.support.display(),
-                    serde_json::to_string(&tools)?
-                )
-                .as_bytes()
-            )
-        );
+        let cache_key = production_cache_key(&self.support, &tools)?;
         let mut no_progress_rounds = 0u32;
         let mut model_failures = 0u32;
         loop {
@@ -976,6 +966,19 @@ impl Agent {
         tools.sort_by_key(|v| format!("{}:{}", v["type"], v["name"]));
         tools
     }
+}
+
+/// Stable per installation and selected tool schemas, within the provider's
+/// 64-character cache-key bound. Keep the version prefix without appending an
+/// entire 64-character digest to it.
+pub(crate) fn production_cache_key(support: &std::path::Path, tools: &[Value]) -> Result<String> {
+    let digest = format!(
+        "{:x}",
+        Sha256::digest(
+            format!("{}{}", support.display(), serde_json::to_string(tools)?).as_bytes()
+        )
+    );
+    Ok(format!("doppiko-v1-{}", &digest[..53]))
 }
 
 fn needs_web(request: &str) -> bool {

@@ -1,6 +1,6 @@
 {
   "profile": "release",
-  "passed": 124,
+  "passed": 127,
   "failed": 0,
   "native_decoder_fixture_tests": 8,
   "context_fixture": {

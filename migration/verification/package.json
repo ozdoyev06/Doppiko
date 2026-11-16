@@ -1,9 +1,9 @@
 {
-  "version": "1.0.0",
-  "build": 49,
+  "version": "1.0.1",
+  "build": 50,
   "runtime": "Rust / AppKit",
   "architecture": "x86_64",
-  "main_binary_bytes": 8307808,
+  "main_binary_bytes": 8316144,
   "installed_locations": [
     "/Applications/Doppiko.app",
     "~/Applications/Doppiko.app"

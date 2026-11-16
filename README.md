@@ -1,6 +1,6 @@
 # Doppiko for macOS
 
-**1.0.0 · build 49 · macOS 14+ · native Rust/AppKit**
+**1.0.1 · build 50 · macOS 14+ · native Rust/AppKit**
 
 Hold **Control + Option**, speak, and point at objects with your mouse. Release
 the keys to transcribe the command with OpenAI and let Doppiko answer or carry out
@@ -12,6 +12,14 @@ The app has a black native interface, San Francisco typography, SF Symbols,
 streamed replies, local conversation history and a hovering top island. Pointing
 gestures retain separate regions and chronology rather than one ambiguous line.
 The system pointer performs actions; there is no separate fake clicking cursor.
+
+## 1.0.1
+
+Fixed first-request HTTP 400 failures: production prompt-cache keys now stay within
+the API's 64-character limit. The HTTP client also bounds arbitrary cache keys and
+reports the rejected parameter and sanitized server reason instead of suggesting
+that every malformed request is a key/balance problem. Regression coverage checks
+the actual agent key and a mocked provider rejection.
 
 ## Runtime
 

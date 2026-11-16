@@ -207,13 +207,25 @@ impl OpenAiClient {
         let has_web = request.tools.iter().any(|t| t["type"] == "web_search");
         let mut payload = json!({"model":model,"instructions":instructions,"input":request.input,"tools":request.tools,
             "reasoning":{"effort":if model=="gpt-5-nano" {if has_web{"low"}else{"minimal"}} else {"none"}},
-            "text":{"verbosity":"low"},"max_output_tokens":output,"prompt_cache_key":request.cache_key,
+            "text":{"verbosity":"low"},"max_output_tokens":output,"prompt_cache_key":bounded_cache_key(&request.cache_key),
             "store":false,"stream":true,"service_tier":"default"});
         if request.tools.iter().any(|t| t["type"] == "web_search") {
             payload["max_tool_calls"] = json!(1);
             payload["include"] = json!(["web_search_call.action.sources"]);
         }
         payload
+    }
+    async fn rejection(response: reqwest::Response, cancel: &CancellationToken) -> anyhow::Error {
+        let status = response.status();
+        let mut bytes = Vec::new();
+        let mut stream = response.bytes_stream();
+        while bytes.len() < 16_384 {
+            let next = tokio::select! {biased; _=cancel.cancelled()=>return anyhow!("cancelled"),next=stream.next()=>next};
+            let Some(Ok(chunk)) = next else { break };
+            bytes.extend_from_slice(&chunk[..chunk.len().min(16_384 - bytes.len())]);
+        }
+        let value = serde_json::from_slice::<Value>(&bytes).unwrap_or(Value::Null);
+        anyhow!(rejection_message(status, &value))
     }
     async fn response_body(
         &self,
@@ -580,10 +592,7 @@ impl LanguageModel for OpenAiClient {
                 if status.is_client_error() {
                     self.settle(&reservation, 0.0)?;
                 }
-                bail!(
-                    "OpenAI отклонил запрос (HTTP {}). Проверьте ключ, доступ к модели и баланс.",
-                    status.as_u16()
-                );
+                return Err(Self::rejection(response, cancel).await);
             }
             let json = self
                 .response_body(response, ui, cancel, request.tools.is_empty())
@@ -613,6 +622,51 @@ impl LanguageModel for OpenAiClient {
             return Ok(reply);
         }
     }
+}
+
+// The API accepts at most 64 characters. Hash an oversized caller-provided
+// key rather than sending a malformed request or cutting UTF-8 mid-character.
+fn bounded_cache_key(key: &str) -> String {
+    if key.is_ascii() && key.len() <= 64 {
+        key.into()
+    } else {
+        format!("{:x}", Sha256::digest(key.as_bytes()))
+    }
+}
+fn rejection_message(status: StatusCode, value: &Value) -> String {
+    let error = &value["error"];
+    let param = error["param"].as_str().filter(|s| !s.is_empty()).map(|s| {
+        crate::privacy::sanitize(s)
+            .chars()
+            .take(120)
+            .collect::<String>()
+    });
+    let message = error["message"]
+        .as_str()
+        .filter(|s| !s.trim().is_empty())
+        .map(|s| {
+            crate::privacy::sanitize(s)
+                .chars()
+                .filter(|c| !c.is_control() || *c == ' ')
+                .take(500)
+                .collect::<String>()
+        });
+    let description = match status.as_u16() {
+        400 => "Некорректный запрос к OpenAI",
+        401 => "OpenAI не принял API key",
+        403 => "OpenAI запретил доступ к этому запросу",
+        404 => "OpenAI не нашёл запрошенную модель или ресурс",
+        _ => "OpenAI отклонил запрос",
+    };
+    let mut result = format!("{description} (HTTP {})", status.as_u16());
+    if let Some(param) = param {
+        result.push_str(&format!(", параметр {param}"));
+    }
+    if let Some(message) = message {
+        result.push_str(": ");
+        result.push_str(&message);
+    }
+    result
 }
 
 #[cfg(test)]
@@ -746,6 +800,68 @@ mod tests {
             OpenAiClient::payload(&web, "gpt-5-nano", 1024, false)["reasoning"]["effort"],
             "low"
         );
+    }
+    #[test]
+    fn production_length_cache_keys_cannot_reach_api_invalid() {
+        let key = format!("doppiko-v1-{}", "a".repeat(64));
+        let request = ModelRequest {
+            instructions: String::new(),
+            input: vec![],
+            tools: vec![],
+            max_output_tokens: 512,
+            cache_key: key.clone(),
+        };
+        let body = OpenAiClient::payload(&request, "gpt-5-nano", 512, false);
+        let sent = body["prompt_cache_key"].as_str().unwrap();
+        assert_eq!(key.len(), 75);
+        assert!(sent.is_ascii() && sent.len() <= 64);
+        assert_eq!(sent, bounded_cache_key(&key));
+        assert_ne!(sent, bounded_cache_key(&(key + "different")));
+        assert_eq!(bounded_cache_key("stable-short-key"), "stable-short-key");
+        assert!(bounded_cache_key(&"ключ".repeat(30)).len() <= 64);
+    }
+    #[tokio::test]
+    async fn bad_request_reports_exact_parameter_releases_hold_and_does_not_retry() {
+        let body = json!({"error":{"type":"invalid_request_error","code":"string_above_max_length","param":"prompt_cache_key","message":"Invalid prompt_cache_key: expected at most 64 characters, got 75."}});
+        let (url, rx, worker) = fixture_status(vec![(400, body)]);
+        let support = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        let ledger = Arc::new(Mutex::new(BudgetLedger::open(&support, 0.0, 9.0).unwrap()));
+        let client = OpenAiClient::create(
+            Arc::new(RwLock::new(Settings::default())),
+            support.clone(),
+            ledger.clone(),
+            url,
+            Arc::new(|| Ok(Zeroizing::new("offline-fixture".into()))),
+        )
+        .unwrap();
+        let request = ModelRequest {
+            instructions: "Check".into(),
+            input: vec![],
+            tools: vec![],
+            max_output_tokens: 512,
+            cache_key: "short".into(),
+        };
+        let (ui, _) = UiBridge::channel();
+        let error = client
+            .respond(request, &ui, &CancellationToken::new())
+            .await
+            .unwrap_err()
+            .to_string();
+        worker.join().unwrap();
+        let _ = rx.recv().unwrap();
+        assert!(rx.try_recv().is_err());
+        assert!(error.contains("prompt_cache_key") && error.contains("64 characters"));
+        assert!(!error.contains("Проверьте ключ"));
+        assert_eq!(ledger.lock().unwrap().reserved(), 0.0);
+        let token = format!("sk-proj-{}", "x".repeat(50));
+        assert!(
+            !rejection_message(
+                StatusCode::BAD_REQUEST,
+                &json!({"error":{"message":format!("Unexpected {token}")}})
+            )
+            .contains(&token)
+        );
+        std::fs::remove_dir_all(support).unwrap();
     }
 
     #[tokio::test]
