@@ -24,8 +24,13 @@ enum OpenAIModels {
     static func speechModel(on date: Date) -> String {
         date < cutoff(2027, 1, 6) ? legacySpeech : realtimeSpeech
     }
-    static func reasoningEffort(_ requested: String, model: String = assistant) -> String {
-        if model.hasPrefix("gpt-5-nano") { return requested == "low" ? "low" : "minimal" }
+    static func reasoningEffort(_ requested: String, model: String = assistant, tools: [[String: Any]] = []) -> String {
+        if model.hasPrefix("gpt-5-nano") {
+            // The presence of web search rejects minimal, even if no search is
+            // eventually executed. Resolve compatibility before reserving/sending.
+            let offersSearch = tools.contains { ["web_search", "web_search_preview"].contains($0["type"] as? String ?? "") }
+            return requested == "low" || offersSearch ? "low" : "minimal"
+        }
         return ["none", "low"].contains(requested) ? requested : "low"
     }
     private static func cutoff(_ year: Int, _ month: Int, _ day: Int) -> Date {
@@ -784,14 +789,14 @@ final class OpenAIClient {
         else { context = 0 }
         guard context + estimates.tokens < 180_000 else { throw OpenAIError.inputLimit }
         // Reserve without assuming a cache hit. Reconcile from server usage.
-        let outputLimit = Self.outputTokenLimit(reasoningEffort: reasoningEffort, maxOutputTokens: maxOutputTokens)
+        let outputLimit = Self.outputTokenLimit(reasoningEffort: reasoningEffort, maxOutputTokens: maxOutputTokens, tools: tools)
         ResponseTransportTrace.note("respond.output.limit.ready")
         let reservation = try ledger.reserve(Self.reservationEstimate(estimatedInputTokens: context + estimates.tokens,
                                                                      tools: tools, instructions: instructions ?? "", reasoningEffort: reasoningEffort,
                                                                      maxOutputTokens: outputLimit))
         ResponseTransportTrace.note("respond.reservation.ready")
         var payload: [String: Any] = ["model": Self.model, "input": Self.compatibleInput(input, model: Self.model), "max_output_tokens": outputLimit,
-            "reasoning": ["effort": OpenAIModels.reasoningEffort(reasoningEffort)],
+            "reasoning": ["effort": OpenAIModels.reasoningEffort(reasoningEffort, tools: tools)],
             "prompt_cache_key": "doppiko-economy-native-v1", "service_tier": "default", "store": false]
         if let previousResponseID { payload["previous_response_id"] = previousResponseID }
         if !tools.isEmpty { payload["tools"] = tools; payload["parallel_tool_calls"] = false }
@@ -1586,19 +1591,25 @@ final class OpenAIClient {
             return s
         }
         let code = identifier(apiError["code"]), type = identifier(apiError["type"])
+        let parameter = identifier(apiError["param"])
+        let message = apiError["message"] as? String ?? ""
+        let compatibility = message.contains("cannot be used with reasoning.effort 'minimal'") && message.contains("web_search")
+            ? "web_search_requires_reasoning" : "unknown"
         let header = http.value(forHTTPHeaderField: "Retry-After")
         let dateFormat = DateFormatter(); dateFormat.locale = Locale(identifier: "en_US_POSIX")
         dateFormat.timeZone = TimeZone(secondsFromGMT: 0); dateFormat.dateFormat = "EEE, dd MMM yyyy HH:mm:ss zzz"
         let parsed = header.flatMap { Double($0) ?? dateFormat.date(from: $0).map { max(0, $0.timeIntervalSinceNow) } }
         let retryAfter = parsed.flatMap { $0.isFinite && $0 >= 0 ? $0 : nil }
-        UserDefaults.standard.set(["httpstatus":http.statusCode, "code":code, "type":type, "model":model,
+        UserDefaults.standard.set(["httpstatus":http.statusCode, "code":code, "type":type, "param":parameter, "compatibility":compatibility, "model":model,
                                    "time":Date().timeIntervalSince1970, "retryAfter":retryAfter ?? -1] as [String:Any], forKey:"doppiko.lastAPIError")
         if http.statusCode == 429, ["rate_limit_exceeded", "slow_down"].contains(code), let delay = retryAfter {
             let until = rateLimitGate.record(model: model, delay: delay)
             if model == Self.model { onCooldown?(until) }
         }
         let suffix = retryAfter.flatMap { $0 > 0 ? ":\($0)" : nil } ?? ""
-        let detail = http.statusCode == 429 ? code + suffix : (http.statusCode >= 500 ? "Попробуйте позже." : "Проверьте настройки подключения.")
+        let detail = http.statusCode == 429 ? code + suffix
+            : (http.statusCode == 400 ? "OpenAI отклонил параметры запроса. Причина сохранена в диагностике Doppiko."
+               : (http.statusCode >= 500 ? "Попробуйте позже." : "Проверьте настройки подключения."))
         return HTTPFailure(code: code, retryAfter: retryAfter, error: .service(http.statusCode, detail))
     }
     nonisolated static func inputEstimate(_ input: [[String: Any]]) -> (tokens: Int, images: Int) {
@@ -1658,15 +1669,16 @@ final class OpenAIClient {
                                    tools: tools, instructions: instructions, reasoningEffort: reasoningEffort,
                                    maxOutputTokens: maxOutputTokens)
     }
-    nonisolated static func outputTokenLimit(reasoningEffort: String, maxOutputTokens: Int? = nil) -> Int {
-        AIOutputRecoveryPolicy.outputLimit(reasoningEffort: reasoningEffort, requested: maxOutputTokens)
+    nonisolated static func outputTokenLimit(reasoningEffort: String, maxOutputTokens: Int? = nil, tools: [[String: Any]] = []) -> Int {
+        let effective = OpenAIModels.reasoningEffort(reasoningEffort, tools: tools)
+        return AIOutputRecoveryPolicy.outputLimit(reasoningEffort: effective == "minimal" ? "none" : effective, requested: maxOutputTokens)
     }
     nonisolated private static func reservationEstimate(estimatedInputTokens: Int, tools: [[String:Any]], instructions: String,
                                              reasoningEffort: String, maxOutputTokens: Int? = nil) -> Double {
         ResponseTransportTrace.note("estimate.reserve.enter")
         let schemaBytes = (try? JSONSerialization.data(withJSONObject: tools).count) ?? 0
         let rates = AIModelRates.standard(for: model)
-        let outputLimit = outputTokenLimit(reasoningEffort: reasoningEffort, maxOutputTokens: maxOutputTokens)
+        let outputLimit = outputTokenLimit(reasoningEffort: reasoningEffort, maxOutputTokens: maxOutputTokens, tools: tools)
         let web = AIWebSearchPricing.isEnabled(in: tools)
         let webReserve = web ? AIWebSearchPricing.searchCallUSD + Double(AIWebSearchPricing.contentReservationTokens) * rates.cacheWrite / 1_000_000 : 0
         ResponseTransportTrace.note("estimate.reserve.ready")

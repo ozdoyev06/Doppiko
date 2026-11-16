@@ -39,4 +39,24 @@ final class EconomyModelPolicyTests: XCTestCase {
         XCTAssertEqual(parts[0]["text"] as? String, "Exact screenshot pixels: 1280x800")
         XCTAssertEqual((OpenAIClient.compatibleInput(input, model: "gpt-6-luna")[0]["content"] as! [[String: Any]])[1]["detail"] as? String, "original")
     }
+
+    @MainActor
+    func testSearchRequiresLowReasoningAndMatchingOutputReservationWithoutRaisingPlainChat() {
+        for type in ["web_search", "web_search_preview"] {
+            let tools: [[String: Any]] = [["type": type]]
+            XCTAssertEqual(OpenAIModels.reasoningEffort("none", model: "gpt-5-nano", tools: tools), "low")
+            XCTAssertEqual(OpenAIModels.reasoningEffort("low", model: "gpt-5-nano", tools: tools), "low")
+        }
+        XCTAssertEqual(OpenAIModels.reasoningEffort("none", model: "gpt-5-nano", tools: AppModel.canvasTools), "minimal")
+        XCTAssertEqual(OpenAIModels.reasoningEffort("none", model: "gpt-6-luna", tools: [["type": "web_search"]]), "none")
+        XCTAssertEqual(OpenAIClient.outputTokenLimit(reasoningEffort: "none"), 800)
+        let search: [[String: Any]] = [["type": "web_search"]]
+        if OpenAIClient.model.hasPrefix("gpt-5-nano") {
+            XCTAssertEqual(OpenAIClient.outputTokenLimit(reasoningEffort: "none", tools: search), 1600)
+            XCTAssertEqual(OpenAIClient.reservationEstimate(input: [], tools: search, instructions: ""),
+                           OpenAIClient.reservationEstimate(input: [], tools: search, instructions: "", reasoningEffort: "low"),
+                           accuracy: 0.00000001)
+        }
+        XCTAssertEqual(OpenAIClient.outputTokenLimit(reasoningEffort: "none", maxOutputTokens: 256, tools: search), 256)
+    }
 }

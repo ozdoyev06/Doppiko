@@ -191,6 +191,7 @@ enum LiveAPISmoke {
         model.computerEnabled = false
         model.soundEnabled = true
         model.decisionsEnabled = false
+        model.webSearchEnabled = true // Exercise the ordinary installed chat's offered-search configuration.
         let original = model.messages.count
         let began = Date()
         var modes = Set<String>()
@@ -232,6 +233,14 @@ enum LiveAPISmoke {
             let reply = try await client.respond(input: [["role": "user", "content": "Reply with only OK."]])
             guard reply.text.uppercased().contains("OK"), reply.calls.isEmpty else { throw OpenAIError.invalidResponse }
             print("API_SMOKE PASS responses")
+            try stage("offered_web_search_stream")
+            let searchCompatible = try await client.respond(
+                input: [["role": "user", "content": "Reply with only OK. No web lookup is needed; do not search."]],
+                tools: [["type": "web_search", "search_context_size": "low"]],
+                onTextDelta: { _ in })
+            guard searchCompatible.text.uppercased().contains("OK"), searchCompatible.calls.isEmpty,
+                  searchCompatible.searchCallCount == 0 else { throw OpenAIError.invalidResponse }
+            print("API_SMOKE PASS offered_web_search_stream (no search executed)")
             try stage("decisions")
             let route = try await client.route(text: "Открой калькулятор на моём Mac.")
             guard route == "act" else { throw OpenAIError.invalidResponse }

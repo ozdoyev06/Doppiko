@@ -116,6 +116,39 @@ final class ResponseTransportRetryTests: XCTestCase {
     }
 
     @MainActor
+    func testWebReasoningParameterRejectionKeepsOnlySafeDiagnosticsAndRefundsWithoutRetry() async throws {
+        let privateContent = "PRIVATE_USER_TEXT_7F8C data:image/png;base64,PRIVATE_PIXELS sk-test-private-sentinel"
+        let failure: [String: Any] = ["error": [
+            "message": "The following tools cannot be used with reasoning.effort 'minimal': web_search. " + privateContent,
+            "param": "tools", "type": "invalid_request_error", "code": "unsupported_value"
+        ]]
+        try await withClient(steps: [.http(400, failure), .json(Self.completed)]) { client, ledger in
+            do {
+                _ = try await client.respond(input: Self.input,
+                    tools: [["type": "web_search", "search_context_size": "low"]], reasoningEffort: "minimal")
+                XCTFail("A rejected parameter must stop without retrying the request")
+            } catch OpenAIError.service(let status, let detail) {
+                XCTAssertEqual(status, 400)
+                XCTAssertEqual(detail, "OpenAI отклонил параметры запроса. Причина сохранена в диагностике Doppiko.")
+            } catch { XCTFail("Expected the provider's HTTP 400 parameter rejection") }
+            XCTAssertEqual(RetryFixtureProtocol.requestCount, 1, "A compatibility error must not trigger a second paid attempt")
+            XCTAssertEqual(ledger.estimatedSpent, 0, accuracy: 0.0000001, "A definite HTTP rejection refunds the full request and search reserve")
+            let metadata = try XCTUnwrap(UserDefaults.standard.dictionary(forKey: "doppiko.lastAPIError"))
+            XCTAssertEqual(metadata["httpstatus"] as? Int, 400)
+            XCTAssertEqual(metadata["compatibility"] as? String, "web_search_requires_reasoning")
+            XCTAssertEqual(metadata["param"] as? String, "tools")
+            XCTAssertEqual(metadata["type"] as? String, "invalid_request_error")
+            XCTAssertEqual(metadata["code"] as? String, "unsupported_value")
+            XCTAssertNil(metadata["message"])
+            XCTAssertNil(metadata["body"])
+            let stored = String(decoding: try JSONSerialization.data(withJSONObject: metadata), as: UTF8.self)
+            for forbidden in ["PRIVATE_USER_TEXT_7F8C", "PRIVATE_PIXELS", "sk-test-private-sentinel", "data:image", "cannot be used"] {
+                XCTAssertFalse(stored.contains(forbidden), "Diagnostics must classify the error without retaining the provider message")
+            }
+        }
+    }
+
+    @MainActor
     func testReturnedMalformedToolCallIsNeverRetried() async throws {
         var bad = Self.completed
         bad["output"] = [["type": "function_call", "name": "desktop_action", "call_id": "call_fixture", "arguments": "{\"action\":"]]
@@ -319,7 +352,7 @@ final class ResponseTransportRetryTests: XCTestCase {
 }
 
 private final class RetryFixtureProtocol: URLProtocol {
-    enum Step { case failure(URLError.Code), json([String: Any]) }
+    enum Step { case failure(URLError.Code), json([String: Any]), http(Int, [String: Any]) }
     struct MultipartRequest { let contentType: String; let body: Data }
     private static let lock = NSLock()
     private static var steps: [Step] = []
@@ -346,16 +379,19 @@ private final class RetryFixtureProtocol: URLProtocol {
         }
         switch step {
         case .failure(let code): client?.urlProtocol(self, didFailWithError: URLError(code))
-        case .json(let json):
-            guard let url = request.url, let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil,
-                                                                        headerFields: ["Content-Type": "application/json"]),
-                  let data = try? JSONSerialization.data(withJSONObject: json) else {
-                client?.urlProtocol(self, didFailWithError: URLError(.badServerResponse)); return
-            }
-            client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
-            client?.urlProtocol(self, didLoad: data)
-            client?.urlProtocolDidFinishLoading(self)
+        case .json(let json): deliver(json, status: 200)
+        case .http(let status, let json): deliver(json, status: status)
         }
+    }
+    private func deliver(_ json: [String: Any], status: Int) {
+        guard let url = request.url, let response = HTTPURLResponse(url: url, statusCode: status, httpVersion: nil,
+                                                                    headerFields: ["Content-Type": "application/json"]),
+              let data = try? JSONSerialization.data(withJSONObject: json) else {
+            client?.urlProtocol(self, didFailWithError: URLError(.badServerResponse)); return
+        }
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: data)
+        client?.urlProtocolDidFinishLoading(self)
     }
     private static func body(of request: URLRequest) -> Data {
         if let body = request.httpBody { return body }

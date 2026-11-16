@@ -300,6 +300,100 @@ final class ResponseStreamingTests: XCTestCase {
     }
 
     @MainActor
+    func testJSONWebSearchUsesCompatibleDefaultReasoningAndRefundsUnusedSearchReserve() async throws {
+        let nano = OpenAIClient.model.hasPrefix("gpt-5-nano")
+        for requestedLimit in [nil, 256] as [Int?] {
+            try await withClient([.json(answer())]) { client, ledger in
+                let reserve = OpenAIClient.reservationEstimate(input: Self.input, tools: Self.webTool,
+                                                               instructions: "", maxOutputTokens: requestedLimit)
+                if nano {
+                    XCTAssertEqual(reserve, OpenAIClient.reservationEstimate(input: Self.input, tools: Self.webTool,
+                        instructions: "", reasoningEffort: "low", maxOutputTokens: requestedLimit), accuracy: 0.00000001)
+                }
+                let reply = try await client.respond(input: Self.input, tools: Self.webTool,
+                                                     maxOutputTokens: requestedLimit)
+                XCTAssertEqual(reply.text, "Hello")
+                XCTAssertEqual(ResponseStreamProtocol.requests.count, 1, "Compatibility must not regenerate the answer")
+                let request = try XCTUnwrap(ResponseStreamProtocol.requests.first)
+                XCTAssertEqual(request["model"] as? String, OpenAIClient.model, "Never switch models to enable a tool")
+                XCTAssertEqual((request["tools"] as? [[String: Any]])?.first?["type"] as? String, "web_search")
+                XCTAssertEqual((request["reasoning"] as? [String: Any])?["effort"] as? String, nano ? "low" : "none")
+                XCTAssertEqual(request["max_output_tokens"] as? Int, requestedLimit ?? (nano ? 1600 : 800))
+                XCTAssertEqual(request["max_tool_calls"] as? Int, 1)
+                XCTAssertEqual(request["store"] as? Bool, false)
+                XCTAssertNil(request["stream"])
+                XCTAssertEqual(reply.searchCallCount, 0)
+                XCTAssertEqual(reply.usage.inputTokens, 100)
+                XCTAssertEqual(reply.usage.outputTokens, 10)
+                XCTAssertGreaterThan(reserve, reply.usage.estimatedCost + AIWebSearchPricing.searchCallUSD)
+                XCTAssertEqual(ledger.estimatedSpent, reply.usage.estimatedCost, accuracy: 0.00000001,
+                               "Offering search must not charge an unused search fee or retain its reserve")
+            }
+        }
+    }
+
+    @MainActor
+    func testSSEWebSearchUsesCompatibleDefaultReasoningAndPreservesExplicitOutputLimit() async throws {
+        let nano = OpenAIClient.model.hasPrefix("gpt-5-nano")
+        let body = try wire([added(), delta("Hello"), ["type": "response.completed", "response": answer()]])
+        for requestedLimit in [nil, 256] as [Int?] {
+            try await withClient([.stream(body, nil)]) { client, ledger in
+                var previews: [String] = []
+                let reply = try await client.respond(input: Self.input, tools: Self.webTool,
+                    maxOutputTokens: requestedLimit, onTextDelta: { previews.append($0) })
+                XCTAssertEqual(reply.text, "Hello")
+                XCTAssertEqual(previews.last, "Hello")
+                XCTAssertEqual(ResponseStreamProtocol.requests.count, 1, "SSE must use the same compatible request")
+                let request = try XCTUnwrap(ResponseStreamProtocol.requests.first)
+                XCTAssertEqual(request["model"] as? String, OpenAIClient.model)
+                XCTAssertEqual((request["tools"] as? [[String: Any]])?.first?["type"] as? String, "web_search")
+                XCTAssertEqual((request["reasoning"] as? [String: Any])?["effort"] as? String, nano ? "low" : "none")
+                XCTAssertEqual(request["max_output_tokens"] as? Int, requestedLimit ?? (nano ? 1600 : 800))
+                XCTAssertEqual(request["max_tool_calls"] as? Int, 1)
+                XCTAssertEqual(request["store"] as? Bool, false)
+                XCTAssertEqual(request["stream"] as? Bool, true)
+                XCTAssertEqual(ResponseStreamProtocol.accepts, ["text/event-stream"])
+                XCTAssertEqual(reply.searchCallCount, 0)
+                XCTAssertEqual(ledger.estimatedSpent, reply.usage.estimatedCost, accuracy: 0.00000001,
+                               "A completed stream without search must refund the unused web allowance")
+            }
+        }
+    }
+
+    @MainActor
+    func testPlainAndFunctionOnlyRequestsKeepTheCheapestDefaultReasoningAndOutputAllowance() async throws {
+        let expectedEffort = OpenAIClient.model.hasPrefix("gpt-5-nano") ? "minimal" : "none"
+        let functionTool: [[String: Any]] = [["type": "function", "name": "fixture_inspect", "parameters": [
+            "type": "object", "properties": [:], "required": [], "additionalProperties": false]]]
+        let body = try wire([added(), delta("Hello"), ["type": "response.completed", "response": answer()]])
+        for tools in [[], functionTool] {
+            for streaming in [false, true] {
+                let steps: [ResponseStreamProtocol.Step] = streaming ? [.stream(body, nil)] : [.json(answer())]
+                try await withClient(steps) { client, ledger in
+                    let reply: AIReply
+                    if streaming {
+                        reply = try await client.respond(input: Self.input, tools: tools, onTextDelta: { _ in })
+                    } else {
+                        reply = try await client.respond(input: Self.input, tools: tools)
+                    }
+                    XCTAssertEqual(reply.text, "Hello")
+                    XCTAssertEqual(ResponseStreamProtocol.requests.count, 1)
+                    let request = try XCTUnwrap(ResponseStreamProtocol.requests.first)
+                    XCTAssertEqual(request["model"] as? String, OpenAIClient.model)
+                    XCTAssertEqual((request["tools"] as? [[String: Any]] ?? []).count, tools.count)
+                    XCTAssertEqual((request["reasoning"] as? [String: Any])?["effort"] as? String, expectedEffort)
+                    XCTAssertEqual(request["max_output_tokens"] as? Int, 800)
+                    XCTAssertEqual(request["store"] as? Bool, false)
+                    XCTAssertNil(request["max_tool_calls"])
+                    XCTAssertNil(request["include"])
+                    XCTAssertEqual(reply.searchCallCount, 0)
+                    XCTAssertEqual(ledger.estimatedSpent, reply.usage.estimatedCost, accuracy: 0.00000001)
+                }
+            }
+        }
+    }
+
+    @MainActor
     func testStreamingJSONFallbackUsesTheSameCallAndFlushesFinalText() async throws {
         try await withClient([.json(answer())]) { client, _ in
             var previews: [String] = []
