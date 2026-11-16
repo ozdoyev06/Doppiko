@@ -177,6 +177,52 @@ enum LiveAPISmoke {
         return passed ? 0 : 1
     }
     @MainActor
+    static func runWebReader() async -> Int32 {
+        let reader = BrowserAgent()
+        do {
+            let result = try await reader.execute(["action": "open", "url": "https://example.com/"])
+            let report = try JSONSerialization.jsonObject(with: Data(result.utf8)) as? [String: Any]
+            let text = report?["text"] as? String ?? ""
+            let status = report?["status"] as? String ?? "unknown"
+            let title = report?["title"] as? String ?? ""
+            let passed = status == "ready" && title == "Example Domain" && !text.isEmpty
+            print("WEB_READER_SMOKE \(passed ? "PASS" : "FAIL") status=\(status) text_characters=\(text.count) api_cost=0")
+            return passed ? 0 : 1
+        } catch { print("WEB_READER_SMOKE FAIL reader_unavailable"); return 1 }
+    }
+
+    @MainActor
+    static func runWebResearch() async -> Int32 {
+        let ledger = BudgetLedger.shared, began = Date(), cost = BudgetLedger.shared.estimatedSpent
+        let cap = ledger.taskLimit, enabled = ledger.taskLimitEnabled
+        ledger.taskLimit = min(cap, 0.05); ledger.taskLimitEnabled = true
+        defer { ledger.taskLimit = cap; ledger.taskLimitEnabled = enabled }
+        guard KeychainStore.containsKey() else { print("WEB_RESEARCH_SMOKE FAIL missing_key"); return 1 }
+        let model = AppModel(persistenceEnabled: false, networkEnabled: true)
+        model.isKeyConfigured = true; model.computerEnabled = true
+        model.screenEnabled = false; model.soundEnabled = false
+        model.decisionsEnabled = false; model.webSearchEnabled = true
+        defer { model.stop() }
+        model.send("Открой TradingView, посмотри монеты и проанализируй рынок. Дай условные сценарии по доступным данным, без торговых операций.", showConversation: false)
+        while model.isBusy && Date().timeIntervalSince(began) < 120 {
+            try? await Task.sleep(for: .milliseconds(50))
+        }
+        let reply = model.messages.last(where: { $0.role == .assistant })?.text ?? ""
+        let evidence = model.webResearchMetrics["hasEvidence"] as? Bool ?? false
+        let sources = model.messages.last?.citations.compactMap { $0.validatedURL?.absoluteString } ?? []
+        let passed = !model.isBusy && model.lastError == nil && evidence && !reply.isEmpty && !sources.isEmpty
+        let report: [String: Any] = ["passed": passed, "hasEvidence": evidence, "metrics": model.webResearchMetrics,
+            "reply": reply, "sources": sources, "estimatedUSD": ledger.estimatedSpent-cost]
+        if let data = try? JSONSerialization.data(withJSONObject: report, options: [.prettyPrinted, .sortedKeys]) {
+            let url = URL(fileURLWithPath: ".build/0.11.0-web-research-report.json")
+            try? data.write(to: url, options: .atomic)
+            try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+        }
+        print("WEB_RESEARCH_SMOKE \(passed ? "PASS" : "FAIL") evidence=\(evidence) rounds=\(model.webResearchMetrics["rounds"] ?? 0) error=\(model.lastError == nil ? "none" : "present") estimated_USD=\(String(format:"%.6f",ledger.estimatedSpent-cost)) seconds=\(String(format:"%.2f",Date().timeIntervalSince(began)))")
+        return passed ? 0 : 1
+    }
+
+    @MainActor
     static func runApplicationAgent() async -> Int32 {
         let ledger = BudgetLedger.shared, began = Date(), initialCost = BudgetLedger.shared.estimatedSpent
         let cap = ledger.taskLimit, capped = ledger.taskLimitEnabled

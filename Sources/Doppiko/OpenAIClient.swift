@@ -694,9 +694,11 @@ final class OpenAIClient {
                  tools: [[String: Any]] = [], instructions: String? = nil,
                  reasoningEffort: String = "none", maxOutputTokens: Int? = nil,
                  requiredTool: String? = nil,
+                 responseTimeout: TimeInterval = 300,
                  onTextDelta: (@MainActor (String) -> Void)? = nil,
                  onPublicSpeech: (@MainActor (AISpeechTextUpdate) -> Void)? = nil) async throws -> AIReply {
         ResponseTransportTrace.note("respond.enter")
+        guard responseTimeout.isFinite, (10...300).contains(responseTimeout) else { throw OpenAIError.inputLimit }
         let streaming = onTextDelta != nil || onPublicSpeech != nil
         var nextLimit = maxOutputTokens
         var nextInstructions = instructions
@@ -709,9 +711,9 @@ final class OpenAIClient {
             let json: [String: Any]
             if streaming {
                 json = try await postResponseStream(payload: prepared.payload, key: prepared.key, reservation: prepared.reservation,
-                                                    onTextDelta: onTextDelta, onPublicSpeech: onPublicSpeech)
+                                                    onTextDelta: onTextDelta, onPublicSpeech: onPublicSpeech, responseTimeout: responseTimeout)
             } else {
-                json = try await postJSON("responses", payload: prepared.payload, key: prepared.key, reservation: prepared.reservation)
+                json = try await postJSON("responses", payload: prepared.payload, key: prepared.key, reservation: prepared.reservation, responseTimeout: responseTimeout)
             }
             let usage = AIUsage(json: json["usage"] as? [String: Any] ?? [:], model: Self.model)
             let searches = AIWebSearchPricing.counts(in: json)
@@ -1386,10 +1388,10 @@ final class OpenAIClient {
     }
     private func postResponseStream(payload: [String: Any], key: String, reservation: BudgetLedger.Reservation,
                                     onTextDelta: (@MainActor (String) -> Void)?,
-                                    onPublicSpeech: (@MainActor (AISpeechTextUpdate) -> Void)?) async throws -> [String: Any] {
+                                    onPublicSpeech: (@MainActor (AISpeechTextUpdate) -> Void)?, responseTimeout: TimeInterval) async throws -> [String: Any] {
         ResponseTransportTrace.note("stream.enter")
         var request = URLRequest(url: URL(string: "https://api.openai.com/v1/responses")!)
-        request.timeoutInterval = 300
+        request.timeoutInterval = responseTimeout
         request.httpMethod = "POST"
         request.httpBody = try JSONSerialization.data(withJSONObject: payload)
         request.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
@@ -1486,7 +1488,7 @@ final class OpenAIClient {
         }
         throw OpenAIError.responseIncomplete
     }
-    private func postJSON(_ endpoint: String, payload: [String: Any], key: String, reservation: BudgetLedger.Reservation) async throws -> [String: Any] {
+    private func postJSON(_ endpoint: String, payload: [String: Any], key: String, reservation: BudgetLedger.Reservation, responseTimeout: TimeInterval = 300) async throws -> [String: Any] {
         let data = try JSONSerialization.data(withJSONObject: payload)
         let customToolsOnly: Bool
         if let tools = payload["tools"] {
@@ -1496,7 +1498,7 @@ final class OpenAIClient {
             && payload["stream"] as? Bool != true && payload["background"] as? Bool != true
         let result = try await postData(endpoint, body: data, contentType: "application/json", key: key,
                                         reservation: reservation, model: payload["model"] as? String ?? Self.model,
-                                        retryConnectionLoss: retryConnectionLoss)
+                                        retryConnectionLoss: retryConnectionLoss, responseTimeout: responseTimeout)
         guard let json = (try? JSONSerialization.jsonObject(with: result)) as? [String: Any] else {
             if endpoint == "responses" {
                 UserDefaults.standard.set(["status": "invalid_json", "invalidEnvelopeJSON": true,
@@ -1510,11 +1512,12 @@ final class OpenAIClient {
     private func postData(_ endpoint: String, body: Data, contentType: String, key: String, reservation: BudgetLedger.Reservation,
                           model: String, retryConnectionLoss: Bool = false,
                           retryRateLimit: Bool = true,
+                          responseTimeout: TimeInterval = 300,
                           onHTTPResponse: (@MainActor (HTTPURLResponse) -> Void)? = nil) async throws -> Data {
         ResponseTransportTrace.note("data.enter")
         try Task.checkCancellation()
         var request = URLRequest(url: URL(string: "https://api.openai.com/v1/\(endpoint)")!)
-        request.timeoutInterval = 300
+        request.timeoutInterval = responseTimeout
         request.httpMethod = "POST"; request.httpBody = body
         request.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
         request.setValue(contentType, forHTTPHeaderField: "Content-Type")

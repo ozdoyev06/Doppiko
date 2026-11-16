@@ -14,6 +14,42 @@ final class AgentExecutionGuardTests: XCTestCase {
         if let text { XCTAssertTrue(hint.contains(text), hint, file: file, line: line) }
     }
 
+    func testDeferredGameFocusResumeCreatesNeitherAnActionNorAPermanentFailure() {
+        var guardState = AgentExecutionGuard(request: "Read game status", requiresAction: false)
+        guardState.record(tool: "game_input", arguments: ["action": "perform", "targetBundleID": "test.foreground.game",
+            "roles": [["role": "speed", "keys": ["W"], "durationSeconds": 1]]], succeeded: false,
+            result: "Game focus returned to the original process; inspect a fresh frame and choose a new plan.",
+            deferredGameInput: true)
+        XCTAssertFalse(guardState.hasAction, "A local focus wait is not delivered gameplay")
+        guardState.markReportsPresented()
+        XCTAssertEqual(guardState.finalDecision(), .allow, "A transient deferral must not add a permanent game failure")
+    }
+
+    func testRealGameFailureSurvivesDeferredStatusAndNeutralReportsUntilACompletedNativeLeaseIsPresented() {
+        var guardState = AgentExecutionGuard(request: "Нажми W в игре один раз", requiresAction: true)
+        let arguments: [String: Any] = ["action": "perform", "targetBundleID": "test.foreground.game",
+            "roles": [["role": "speed", "keys": ["W"], "durationSeconds": 1]]]
+        let failure = "Native game plan rejected: unsupported control arguments."
+        guardState.record(tool: "game_input", arguments: arguments, succeeded: false, result: failure)
+        assertContinues(guardState.finalDecision(), containing: failure)
+        guardState.record(tool: "game_input", arguments: arguments, succeeded: false,
+            result: "Focus returned; no input lease completed.", deferredGameInput: true)
+        guardState.record(tool: "game_input", arguments: ["action": "status"], succeeded: true,
+            result: #"{"status":"idle","scope":"input_lease","heldKeys":[]}"#)
+        guardState.record(tool: "read_screen", arguments: [:], succeeded: true, result: "Fresh game frame attached.")
+        guardState.record(tool: "game_input", arguments: arguments, succeeded: true,
+            result: #"{"status":"completed","scope":"input_lease","keyDownCount":0,"controlledSeconds":0,"heldKeys":[]}"#)
+        guardState.markReportsPresented()
+        XCTAssertFalse(guardState.hasAction, "Neither observation nor a neutral lease delivered control")
+        assertContinues(guardState.finalDecision(), containing: failure)
+        guardState.record(tool: "game_input", arguments: arguments, succeeded: true,
+            result: #"{"status":"completed","scope":"input_lease","targetBundleID":"test.foreground.game","keyDownCount":1,"controlledSeconds":0.4,"elapsedSeconds":0.4,"heldKeys":[],"requiresObservation":true,"taskComplete":false}"#)
+        XCTAssertTrue(guardState.hasAction)
+        assertContinues(guardState.finalDecision())
+        guardState.markReportsPresented()
+        XCTAssertEqual(guardState.finalDecision(), .allow, "The real completed lease clears only its matching failure after presentation")
+    }
+
     func testFailedLaunchIsNotResolvedBySuccessfulSearchPointingOrPresentedReports() {
         var guardState = AgentExecutionGuard(request: launchRequest)
         guardState.record(tool: "desktop_action", arguments: ["action": "open_app", "name": "com.example.motorquast.mac"],

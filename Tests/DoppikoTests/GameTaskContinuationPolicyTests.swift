@@ -220,6 +220,86 @@ final class GameTaskContinuationPolicyTests: XCTestCase {
         XCTAssertEqual(GameTaskContinuationPolicy.intent(for: "Играй в игру по 1 секунде"), .untilStopped)
     }
 
+    func testExactAssignedRampRequestCreatesAnActiveObjective() {
+        let request = "Короче, твоя задача сейчас поиграть в Motor Coast, на трамплине дать газ."
+        var policy = GameTaskContinuationPolicy(userRequest: request)
+        XCTAssertEqual(policy.intent, .objective)
+        XCTAssertTrue(policy.requiresContinuation)
+        XCTAssertEqual(policy.terminalDecision(), .continueTask)
+        XCTAssertEqual(policy.completedPlanCount, 0)
+        XCTAssertEqual(policy.controlledSeconds, 0)
+    }
+
+    func testAssignmentAndModalRequestsSurviveRecognizedWakeAndConversationalPrefixes() {
+        for request in ["Доппико, можешь поиграть в Motor Coast три часа?",
+                        "Ну, Допика, давай играть в эту игру три часа",
+                        "Короче, твоя задача поиграть в Motor Coast три часа",
+                        "Я хочу, чтобы ты поиграла в Motor Coast три часа",
+                        "Ты можешь играть в эту игру три часа?"] {
+            XCTAssertEqual(GameTaskContinuationPolicy.intent(for: request), .duration(10_800), request)
+        }
+        for request in ["Доппико, можешь пройти эту игру?", "Добика, хочу, чтобы ты выиграла эту гонку",
+                        "Тебе нужно доехать до финиша на машине"] {
+            XCTAssertEqual(GameTaskContinuationPolicy.intent(for: request), .objective, request)
+        }
+        XCTAssertEqual(GameTaskContinuationPolicy.intent(for: "Допика, можешь продолжить эту игру?"), .untilStopped)
+    }
+
+    func testWakePrefixedAdviceFactsLaunchOnlyAndNegatedGameControlStayInactive() {
+        for request in ["Доппико, не играй в Motor Coast", "Короче, не надо играть в эту игру",
+                        "Допика, можешь не играть в Motor Coast?", "Doppiko, don't play this game",
+                        "Doppiko, do not hold W", "Доппико, не нажимай W", "Доппико, стоп",
+                        "Доппико, как играть в Motor Coast?", "Короче, можешь научить меня играть в Motor Coast?",
+                        "Я люблю играть в игры", "Доппико, я люблю играть в игры", "I enjoy playing this game",
+                        "Доппико, запусти Motor Coast", "Короче, открой игру Motor Coast"] {
+            XCTAssertEqual(GameTaskContinuationPolicy.intent(for: request), .none, request)
+        }
+    }
+
+    func testStopAndDurationRemainTaskLifetimeWhileInputPulseStaysOnlyALease() {
+        XCTAssertEqual(GameTaskContinuationPolicy.intent(for:
+            "Доппико, твоя задача играть в эту игру по 1 секунде пока я не скажу стоп"), .untilStopped)
+        XCTAssertEqual(GameTaskContinuationPolicy.intent(for:
+            "Короче, твоя задача играть в Motor Coast четыре часа и на трамплине дать газ"), .duration(14_400))
+        XCTAssertEqual(GameTaskContinuationPolicy.intent(for:
+            "Допика, можешь поиграть в Motor Coast три часа и нажми W по 1 секунде"), .duration(10_800))
+        XCTAssertEqual(GameTaskContinuationPolicy.intent(for: "Доппико, нажми W на 1 секунду"), .singlePlan)
+        XCTAssertEqual(GameTaskContinuationPolicy.intent(for: "Doppiko, play this game until I stop playing"), .untilStopped)
+        XCTAssertEqual(GameTaskContinuationPolicy.intent(for: "Doppiko, stop playing this game"), .none)
+    }
+
+    func testFocusDeferralAndScreenshotsCannotManufactureObjectiveProgress() {
+        var policy = GameTaskContinuationPolicy(userRequest:
+            "Короче, твоя задача сейчас поиграть в Motor Coast, на трамплине дать газ.")
+        let focusDeferral = #"{"status":"focus_returned","scope":"task_pause","keyDownCount":0,"controlledSeconds":0}"#
+        XCTAssertFalse(policy.recordCompletedPlan(plan(), result: focusDeferral))
+        for _ in 0..<20 { policy.recordObservation() }
+        XCTAssertEqual(policy.completedPlanCount, 0)
+        XCTAssertEqual(policy.controlledSeconds, 0)
+        XCTAssertEqual(policy.terminalDecision(objectiveVerified: true), .continueTask,
+                       "A model claim and a fresh frame cannot replace actual native gameplay")
+        XCTAssertTrue(policy.recordCompletedPlan(plan(), result: report(seconds: 1)))
+        XCTAssertEqual(policy.terminalDecision(objectiveVerified: true), .needsObservation)
+        policy.recordObservation()
+        XCTAssertEqual(policy.terminalDecision(), .continueTask)
+        XCTAssertEqual(policy.terminalDecision(objectiveVerified: true), .allowFinal)
+    }
+
+    func testSharedCompletedControlValidatorRejectsStatusNeutralAndDeferredResults() {
+        let valid = report(seconds: 0.75)
+        XCTAssertEqual(GameTaskContinuationPolicy.completedControlSeconds(plan(), result: valid), 0.75)
+        XCTAssertNil(GameTaskContinuationPolicy.completedControlSeconds(.init(action: .status), result: valid))
+        XCTAssertNil(GameTaskContinuationPolicy.completedControlSeconds(.init(action: .release), result: valid))
+        for invalid in [report(seconds: 0), report(seconds: 1, downs: 0), report(seconds: 3.1), "{}",
+                        #"{"status":"focus_returned","scope":"task_pause","keyDownCount":0,"controlledSeconds":0}"#,
+                        #"{"status":"completed","scope":"task","keyDownCount":1,"controlledSeconds":1}"#] {
+            XCTAssertNil(GameTaskContinuationPolicy.completedControlSeconds(plan(), result: invalid), invalid)
+            var policy = GameTaskContinuationPolicy(userRequest: "Play Motor Coast for 30 seconds")
+            XCTAssertFalse(policy.recordCompletedPlan(plan(), result: invalid), invalid)
+            XCTAssertEqual(policy.controlledSeconds, 0)
+        }
+    }
+
     private func plan() -> GameInputRequest {
         .init(targetBundleID: "test.game", roles: [.init(role: .speed, keys: ["W"], durationSeconds: 3)])
     }

@@ -40,6 +40,79 @@ final class AgentGameLoopTests: XCTestCase {
     }
 
     @MainActor
+    func testBackgroundGamePausesBeforeFirstKeyThenUsesOnlyANewPlanFromAFreshFrame() async throws {
+        let spokenRequest = "Короче, твоя задача сейчас поиграть в Motor Coast, на трамплине дать газ"
+        XCTAssertEqual(GameTaskContinuationPolicy.intent(for: spokenRequest), .objective)
+        let plan = taskCall(["action": "plan", "steps": ["Apply the requested game control at the ramp and inspect the result"]], id: "focus_plan")
+        let verified = taskCall(["action": "update", "step": 1, "status": "completed",
+            "observation": "The fresh synthetic frame after the completed control lease shows the requested game outcome."], id: "focus_verified")
+        try await withFixture(replies: [calls([plan, gameCall("W"), gameCall("A")]), calls([gameCall("D")]),
+                                        calls([verified]), answer("Verified control after the game returned")], initialForeground: 99) { model, game, captures in
+            model.send(spokenRequest, showConversation: false, inputOrigin: .voice)
+            try await waitUntil { model.gamePausedForFocus }
+            XCTAssertTrue(model.isBusy)
+            XCTAssertNil(model.lastError)
+            XCTAssertTrue(game.held.isEmpty)
+            XCTAssertEqual(game.eventCount, 0, "The initial background plan must not post even one key transition")
+            let pausedCaptures = captures.count
+            let pausedReads = game.environmentReadCount
+            // Observe real local polling instead of sleeping for an arbitrary
+            // response delay: no HTTP or captures may occur while focus is away.
+            try await waitUntil { game.environmentReadCount >= pausedReads + 2 }
+            XCTAssertTrue(model.gamePausedForFocus)
+            XCTAssertEqual(AgentGameProtocol.requests.count, 1)
+            XCTAssertEqual(captures.count, pausedCaptures)
+            XCTAssertEqual(game.eventCount, 0)
+            game.setForeground(42)
+            await finish(model, advancing: game)
+            XCTAssertNil(model.lastError)
+            XCTAssertFalse(model.gamePausedForFocus)
+            XCTAssertEqual(model.messages.last?.text, "Verified control after the game returned")
+            XCTAssertEqual(game.downs(.w), 0, "Never replay the old background lease")
+            XCTAssertEqual(game.downs(.a), 0, "Discard the second call based on the old frame")
+            XCTAssertEqual(game.downs(.d), 1)
+            XCTAssertEqual(game.ups(.d), 1)
+            XCTAssertTrue(game.held.isEmpty)
+            let requests = AgentGameProtocol.requests
+            XCTAssertEqual(requests.count, 4)
+            guard requests.count == 4 else { return }
+            XCTAssertFalse(imageURLs(requests[1]).isEmpty)
+            XCTAssertNotEqual(imageURLs(requests[0]), imageURLs(requests[1]))
+            XCTAssertNotEqual(imageURLs(requests[1]), imageURLs(requests[2]))
+            XCTAssertTrue(allInputStrings(requests[1]).contains { $0.contains("choose a NEW plan") })
+        }
+    }
+
+    @MainActor
+    func testRepeatedReadOnlyGameStatusGetsOneRecoveryThenStopsWithoutInputOrFalseCompletion() async throws {
+        let unusedSuccess = "Status-only fixture must never claim game success."
+        let statusReplies = (0..<10).map { index in
+            calls([["type": "function_call", "name": "game_input", "call_id": "status_\(index)",
+                    "arguments": "{\"action\":\"status\"}"]])
+        }
+        var inspections = 0
+        try await withFixture(replies: statusReplies + [answer(unusedSuccess)], uiInspection: { _ in
+            inspections += 1
+            return "Synthetic game controls are unchanged; no gameplay input has been delivered."
+        }) { model, game, captures in
+            model.send(request, showConversation: false, inputOrigin: .voice)
+            await finish(model)
+            XCTAssertTrue(game.held.isEmpty)
+            XCTAssertEqual(game.eventCount, 0)
+            XCTAssertEqual(inspections, 1, "Only one bounded recovery may inspect native controls")
+            XCTAssertEqual(AgentGameProtocol.requests.count, 10, "Five status rounds, one local recovery, then five more rounds must stop")
+            XCTAssertFalse(model.messages.contains { $0.text == unusedSuccess })
+            let error = try XCTUnwrap(model.lastError)
+            XCTAssertTrue(error.contains("fresh-state recovery") || error.contains("После проверки состояния игры"), error)
+            XCTAssertNotEqual(model.taskDetail, "Done")
+            XCTAssertNotEqual(model.taskDetail, "Готово")
+            XCTAssertGreaterThan(captures.count, 1)
+            let afterRecovery = try XCTUnwrap(AgentGameProtocol.requests.dropFirst(5).first)
+            XCTAssertTrue(allInputStrings(afterRecovery).contains { $0.contains("Recovery required") })
+        }
+    }
+
+    @MainActor
     func testStopDuringFocusPauseCannotResumeAfterGameReturns() async throws {
         try await withFixture(replies: [calls([gameCall("W")]), calls([gameCall("D")])]) { model, game, _ in
             model.send(request, showConversation: false, inputOrigin: .voice)
@@ -193,7 +266,7 @@ final class AgentGameLoopTests: XCTestCase {
     }
 
     @MainActor
-    private func withFixture(replies: [[String: Any]], screenEnabled: Bool = true,
+    private func withFixture(replies: [[String: Any]], screenEnabled: Bool = true, initialForeground: pid_t = 42,
                              uiInspection: (@MainActor (DesktopSnapshot?) async throws -> String)? = nil,
                              body: @MainActor (AppModel, AgentGameInputFixture, AgentGameCaptures) async throws -> Void) async throws {
         let suite = "Doppiko.AgentGameLoop.\(UUID())"
@@ -212,8 +285,9 @@ final class AgentGameLoopTests: XCTestCase {
         let client = OpenAIClient(ledger: ledger, rateLimitGate: APIRateLimitGate(defaults: defaults),
                                   keyProvider: { "offline-game-fixture-key" }, session: session)
         let fake = AgentGameInputFixture()
+        fake.setForeground(initialForeground)
         let controller = GameInputController(io: .init(send: { fake.send($0, down: $1) },
-            environment: { _ in .init(frontmostPID: fake.foreground) }), resolveTarget: { bundle, _ in
+            environment: { _ in fake.readEnvironment() }), resolveTarget: { bundle, _ in
                 bundle == "test.foreground.game" ? 42 : nil
             }, clock: { fake.now }, automaticallySchedules: false)
         fake.controller = controller
@@ -290,11 +364,17 @@ private final class AgentGameInputFixture: @unchecked Sendable {
     private var frontmost: pid_t = 42
     private var keys: Set<GameInputKey> = []
     private var events: [(GameInputKey, Bool)] = []
+    private var environmentReads = 0
     @MainActor weak var controller: GameInputController?
     var now: TimeInterval { lock.withLock { time } }
     var foreground: pid_t { lock.withLock { frontmost } }
     func setForeground(_ pid: pid_t) { lock.withLock { frontmost = pid } }
     var held: Set<GameInputKey> { lock.withLock { keys } }
+    var eventCount: Int { lock.withLock { events.count } }
+    var environmentReadCount: Int { lock.withLock { environmentReads } }
+    func readEnvironment() -> GameInputEnvironment {
+        lock.withLock { environmentReads += 1; return .init(frontmostPID: frontmost) }
+    }
     func send(_ key: GameInputKey, down: Bool) {
         lock.withLock {
             events.append((key, down))

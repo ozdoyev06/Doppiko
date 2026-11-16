@@ -25,8 +25,16 @@ struct AgentExecutionGuard {
 
     mutating func recordNativeAmbiguity() { needsUserChoice = true }
 
-    mutating func record(tool: String, arguments: [String: Any], succeeded: Bool, result: String) {
+    mutating func record(tool: String, arguments: [String: Any], succeeded: Bool, result: String, deferredGameInput: Bool = false) {
         if tool == "request_confirmation", !succeeded { declined = true; return }
+        if tool == "game_input", arguments["action"] as? String == "perform" {
+            // Focus recovery owns no keys and is neither failure nor progress.
+            if deferredGameInput { return }
+            if succeeded {
+                guard let request = try? GameInputRequest(arguments: arguments),
+                      GameTaskContinuationPolicy.completedControlSeconds(request, result: result) != nil else { return }
+            }
+        }
         guard let category = Self.category(tool: tool, arguments: arguments) else { return }
         if succeeded {
             if category == "launch", isLaunchTask, !launchMatchesRequest(arguments: arguments, result: result) {

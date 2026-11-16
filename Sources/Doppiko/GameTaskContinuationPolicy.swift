@@ -40,6 +40,17 @@ struct GameTaskContinuationPolicy {
     /// malformed reports and rejected/cancelled input cannot manufacture progress.
     @discardableResult
     mutating func recordCompletedPlan(_ request: GameInputRequest, result: String) -> Bool {
+        guard let seconds = Self.completedControlSeconds(request, result: result) else { return false }
+        completedPlanCount += 1
+        controlledSeconds += seconds
+        noProgressFinalCount = 0
+        recoveryAttemptCount = 0
+        return true
+    }
+
+    /// Shared by task continuation and execution guards. A successful status,
+    /// neutral plan or focus handoff never proves delivered gameplay time.
+    static func completedControlSeconds(_ request: GameInputRequest, result: String) -> TimeInterval? {
         guard request.action == .perform,
               let data = result.data(using: .utf8),
               let report = try? JSONDecoder().decode(GameInputExecutionReport.self, from: data),
@@ -48,12 +59,8 @@ struct GameTaskContinuationPolicy {
               report.controlledSeconds > 0,
               let maximumLease = request.roles.map(\.durationSeconds).max(), maximumLease.isFinite,
               (0.05...3).contains(maximumLease),
-              report.controlledSeconds <= maximumLease + 0.000_001 else { return false }
-        completedPlanCount += 1
-        controlledSeconds += report.controlledSeconds
-        noProgressFinalCount = 0
-        recoveryAttemptCount = 0
-        return true
+              report.controlledSeconds <= maximumLease + 0.000_001 else { return nil }
+        return report.controlledSeconds
     }
 
     /// Call after a new clean screenshot was actually captured, never for a
@@ -92,7 +99,7 @@ struct GameTaskContinuationPolicy {
         case .duration:
             if remainingControlSeconds == 0 { return .allowFinal }
         case .objective:
-            if objectiveVerified { return .allowFinal }
+            if objectiveVerified, completedPlanCount > 0 { return .allowFinal }
         case .untilStopped: break
         }
         return rejectFinal(.continueTask)
@@ -128,14 +135,24 @@ struct GameTaskContinuationPolicy {
     static func intent(for request: String) -> Intent {
         let text = request.folding(options: [.caseInsensitive], locale: Locale(identifier: "en_US_POSIX"))
             .replacingOccurrences(of: "ё", with: "е")
-        let words = text.split { !$0.isLetter && !$0.isNumber }.map(String.init)
+            .split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
+        let preamble: Set<String> = ["доппико", "доппика", "допико", "допика", "добика", "худопика", "doppiko", "doppika",
+                                     "короче", "ну", "слушай", "пожалуйста", "please", "hey"]
+        let words = Array(text.split { !$0.isLetter && !$0.isNumber }.map(String.init).drop(while: preamble.contains))
         guard !words.isEmpty else { return .none }
+        let command = words.joined(separator: " ")
         if ["music", "song", "playlist", "video", "музык", "песн", "видео", "ролик", "piano", "guitar", "пианино", "фортепиано", "гитар"].contains(where: { text.contains($0) }) {
             return .none
         }
-        let gameContext = ["game", "gaming", "motor coast", "игр", "гонк", "машин", "автомобил"].contains { text.contains($0) }
+        let gameContext = ["game", "gaming", "motor coast", "motorcoast", "motorquast", "мотор кваст", "игр", "гонк", "машин", "автомобил"].contains { text.contains($0) }
         let first = words.first ?? ""
         if ["how", "why", "what", "как", "почему", "объясни", "расскажи"].contains(first) { return .none }
+        if ["stop", "остановись", "прекрати", "перестань"].contains(first) { return .none }
+        if ["я люблю ", "я умею ", "мне нравится ", "i like ", "i love ", "i enjoy "].contains(where: command.hasPrefix) { return .none }
+        // Negation belongs to the requested game/control verb, not the Stop
+        // clause in an otherwise positive task ("пока я не скажу стоп").
+        if command.range(of: #"(?<!\p{L})(?:не\s+(?:(?:надо|нужно|следует|стоит)\s+)?(?:игр|поигр|сыгр|управл|прохо|прой|ехать|выигр|побед|рул|нажим|нажм|зажим|удержив)\p{L}*|(?:don\s+t|do\s+not|never)\s+(?:play\p{L}*|driv\p{L}*|race\p{L}*|press|tap|hold)|not\s+(?:to\s+)?(?:play|drive|race))(?!\p{L})"#,
+                         options: .regularExpression) != nil { return .none }
         let advice = words.firstIndex { word in
             ["teach", "learn", "explain"].contains(word) || word.hasPrefix("науч") || word.hasPrefix("объясн")
         }
@@ -144,16 +161,16 @@ struct GameTaskContinuationPolicy {
                 || (gameContext && ["управляй", "пройди", "продолжай", "продолжи", "continue", "finish", "win", "complete", "reach", "park", "beat"].contains(word))
         }
         if let advice, advice < (imperative ?? words.count) { return .none }
-        if text.hasPrefix("не играй") || text.hasPrefix("не надо играть") || text.hasPrefix("don't play") || text.hasPrefix("do not play") { return .none }
         let playing = imperative != nil
-        let russianAction = ["играть", "поиграть", "сыграть", "играл", "играла", "проходить", "пройти", "прошел", "прошла", "доехать", "доехал", "доехала", "добраться", "победить", "выиграть", "выиграл", "выиграла", "управлять", "порулить", "ехать"]
+        let russianAction = ["играть", "поиграть", "поиграл", "поиграла", "сыграть", "сыграл", "сыграла", "играл", "играла", "проходить", "пройти", "прошел", "прошла", "доехать", "доехал", "доехала", "добраться", "победить", "победил", "победила", "выиграть", "выиграл", "выиграла", "управлять", "порулить", "ехать", "продолжить"]
+        let assigned = command.range(of: #"^(?:(?:(?:я|мы|ты|вы)\s+)?(?:давай|давайте|хочу|хотим|можешь|можете|попробуй|нужно|надо|прошу|поручаю|начни|начните)|(?:твоя|ваша)\s+задача|(?:твое|ваше)\s+задание|(?:тебе|вам)\s+(?:надо|нужно|поручено))(?!\p{L})"#,
+                                     options: .regularExpression) != nil
         let requestedInfinitive = gameContext && words.contains(where: { russianAction.contains($0) })
-            && (["давай", "хочу", "можешь", "можете", "попробуй", "нужно", "надо", "пожалуйста"].contains(first)
-                || russianAction.contains(first))
+            && (assigned || russianAction.contains(first))
         // Advice/diagnosis and launching an app are not a mandate to play it.
         if !playing && !requestedInfinitive, ["open", "launch", "открой", "запусти"].contains(first) { return .none }
         let directInput = words.contains { ["press", "tap", "hold", "нажми", "нажимай", "зажми", "удерживай"].contains($0) }
-        if directInput && !playing { return .singlePlan }
+        if directInput && !playing && !requestedInfinitive { return .singlePlan }
         guard playing || requestedInfinitive, gameContext || !words.contains("drive") || text.contains("drive for") || text.contains("drive until") else { return .none }
         // A short pulse mentioned inside an open-ended request is still an
         // input lease. The explicit task lifetime takes priority over it.
@@ -161,7 +178,9 @@ struct GameTaskContinuationPolicy {
         if stopped { return .untilStopped }
         if let duration = requestedDuration(in: text) { return .duration(duration) }
         let objective = ["finish", "win", "complete", "reach", "park", "beat", "lap", "destination", "финиш", "выигра", "побед", "пройди", "пройти", "прошел", "прошла", "доедь", "доехать", "доехал", "доехала", "доведи", "проедь круг", "припарку", "доберись", "добраться"].contains { text.contains($0) }
-        return objective ? .objective : .untilStopped
+        let rampManeuver = ["трамплин", "ramp"].contains(where: text.contains)
+            && ["дать газ", "дай газ", "разгон", "прыг", "jump", "throttle", "accelerat"].contains(where: text.contains)
+        return objective || rampManeuver ? .objective : .untilStopped
     }
 
     private static func requestedDuration(in text: String) -> TimeInterval? {

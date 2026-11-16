@@ -118,6 +118,14 @@ struct DoppikoMain {
             Task { @MainActor in let code = await LiveAPISmoke.runApplicationAgent(); exit(code) }
             app.run(); return
         }
+        if arguments.contains("--web-reader-smoke") {
+            Task { @MainActor in let code = await LiveAPISmoke.runWebReader(); exit(code) }
+            app.run(); return
+        }
+        if arguments.contains("--web-research-smoke") {
+            Task { @MainActor in let code = await LiveAPISmoke.runWebResearch(); exit(code) }
+            app.run(); return
+        }
         if CommandLine.arguments.contains("--api-smoke") {
             Task { @MainActor in
                 let code = await LiveAPISmoke.run()
