@@ -33,14 +33,14 @@ fn run() -> Result<()> {
     }
     if arguments.iter().any(|s| s == "--help" || s == "-h") {
         println!(
-            "Doppiko — native Rust macOS voice and desktop agent\n\nDoppiko                      Launch the application\nDoppiko --hotkey-launch      Background hotkey launch\nDoppiko --preview            Offline interface preview (no API requests)\nDoppiko --snapshot DIRECTORY Export owned-interface QA images offline\nDoppiko --native-check DIR   Check native services using disposable owned windows\nDoppiko --audio-check DIR    Local microphone/silent-playback check, no API\nDoppiko --api-check DIR      Small live function/speech/transcription check (paid API)\nDoppiko --web-check DIR      One live web search with citations (paid API)\nDoppiko --version            Show the installed version"
+            "Doppiko — native Rust macOS voice and desktop agent\n\nDoppiko                      Launch the application\nDoppiko --hotkey-launch      Background hotkey launch\nDoppiko --preview            Offline interface preview (no API requests)\nDoppiko --snapshot DIRECTORY Export owned-interface QA images offline\nDoppiko --stream-check DIR   Offline chat stream delivery and responsiveness check\nDoppiko --native-check DIR   Check native services using disposable owned windows\nDoppiko --audio-check DIR    Local microphone/silent-playback check, no API\nDoppiko --api-check DIR      Small live function/speech/transcription check (paid API)\nDoppiko --web-check DIR      One live web search with citations (paid API)\nDoppiko --version            Show the installed version"
         );
         return Ok(());
     }
     let preview = arguments.iter().any(|s| {
         matches!(
             s.as_str(),
-            "--preview" | "--snapshot" | "--native-check" | "--native-fixture"
+            "--preview" | "--snapshot" | "--native-check" | "--native-fixture" | "--stream-check"
         )
     });
     let hotkey = arguments.iter().any(|s| s == "--hotkey-launch");

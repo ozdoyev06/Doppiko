@@ -157,6 +157,16 @@ struct Chat {
     rendered: String,
     width: f64,
     recording_icon: bool,
+    rows: Vec<ChatRow>,
+    placeholder: Vec<Retained<NSTextField>>,
+    paints: u64,
+    created_rows: u64,
+}
+struct ChatRow {
+    signature: String,
+    heading: Retained<NSTextField>,
+    text: Retained<NSTextView>,
+    height: f64,
 }
 struct SettingsForm {
     name: Retained<NSTextField>,
@@ -219,6 +229,7 @@ struct UiState {
     mode: String,
     detail: String,
     streaming: String,
+    chat_dirty: bool,
     transcript: String,
     capture_depth: usize,
     capture_main: bool,
@@ -477,6 +488,10 @@ impl UiState {
                 mic,
                 latest,
                 rendered: String::new(),
+                rows: Vec::new(),
+                placeholder: Vec::new(),
+                paints: 0,
+                created_rows: 0,
                 recording_icon: false,
                 width: size.width - margin * 2.,
             }
@@ -532,6 +547,13 @@ impl UiState {
         Ok(())
     }
     fn refresh_chat(&mut self) {
+        self.chat_dirty = true;
+    }
+    fn paint_chat(&mut self) {
+        if !self.chat_dirty {
+            return;
+        }
+        self.chat_dirty = false;
         let history = self
             .fixture_history
             .clone()
@@ -1619,14 +1641,24 @@ impl UiState {
         alert.runModal() == 1000
     }
     fn tick(&mut self) {
+        objc2::rc::autoreleasepool(|_| self.tick_frame());
+    }
+    fn drain_messages(&mut self) -> usize {
+        let started = Instant::now();
+        let mut consumed = 0;
+        while consumed < 256 && started.elapsed() < Duration::from_millis(6) {
+            let Ok(message) = self.rx.try_recv() else {
+                break;
+            };
+            self.message(message);
+            consumed += 1;
+        }
+        consumed
+    }
+    fn tick_frame(&mut self) {
         unsafe {
             crate::platform::tick_ui();
-            for _ in 0..96 {
-                let Ok(message) = self.rx.try_recv() else {
-                    break;
-                };
-                self.message(message);
-            }
+            self.drain_messages();
             if let Some(pending) = self.pending.as_ref() {
                 if pending.cancel.is_cancelled() {
                     NSApplication::sharedApplication(self.mtm)
@@ -1859,6 +1891,7 @@ impl UiState {
                 self.last_resize = current;
                 self.refresh_chat();
             }
+            self.paint_chat();
         }
     }
     fn set_island_expanded(&mut self, expanded: bool) {
@@ -1908,6 +1941,7 @@ impl UiState {
         }
     }
     fn snapshot_views(&mut self, directory: &std::path::Path) -> Result<()> {
+        self.paint_chat();
         crate::storage::private_directory(directory)?;
         let mut records = vec![snapshot_view(&self.content, directory, "chat-empty.png")?];
         let messages = json!([
@@ -1924,6 +1958,7 @@ impl UiState {
             .composer
             .setString(&NSString::from_str("Let’s make a little room for ideas…"));
         self.refresh_chat();
+        self.paint_chat();
         for (name, page) in [
             ("chat", Page::Chat),
             ("history", Page::History),
@@ -1981,6 +2016,7 @@ impl UiState {
             .composer
             .setString(&NSString::from_str("Ask anything…"));
         self.refresh_chat();
+        self.paint_chat();
         let screen = self.screen.frame();
         let visible = self.screen.visibleFrame();
         let safe = self.screen.safeAreaInsets().top;
@@ -2392,132 +2428,183 @@ fn render_chat(chat: &mut Chat, messages: &[Value], settings: &Settings, mtm: Ma
     unsafe {
         let width = chat.scroll.contentSize().width.max(100.);
         let signature = format!(
-            "{width:.0}:{}",
+            "{width:.0}:{}:{}",
+            settings.language,
             serde_json::to_string(messages).unwrap_or_default()
         );
         if chat.rendered == signature {
             return;
         }
+        let resized = (chat.width - width).abs() > 0.5;
         chat.rendered = signature;
         chat.width = width;
+        chat.paints = chat.paints.saturating_add(1);
         let clip = chat.scroll.contentView();
         let visible = clip.bounds();
         let follow =
             chat.document.frame().size.height - visible.origin.y - visible.size.height <= 44.;
-        for child in chat.document.subviews().to_vec() {
-            child.removeFromSuperview();
+        // Keep stable native text/layout objects. Removing every row on each
+        // token leaves thousands of TextKit frame observers alive until the
+        // enclosing event pool drains and can starve the final message.
+        while chat.rows.len() > messages.len() {
+            if let Some(row) = chat.rows.pop() {
+                row.heading.removeFromSuperview();
+                row.text.removeFromSuperview();
+            }
         }
         let mut y = 12.;
         if messages.is_empty() {
-            chat.document.addSubview(&label(
-                mtm,
-                settings.text("How can I help?", "Чем помочь?"),
-                25.,
-                false,
-                rect(10., 50., width - 20., 42.),
-            ));
-            chat.document.addSubview(&label(
-                mtm,
-                settings.text(
-                    "Type below, or hold your voice shortcut and point.",
-                    "Напишите ниже или удерживайте сочетание и покажите курсором.",
-                ),
-                12.,
-                true,
-                rect(10., 103., width - 20., 48.),
-            ));
-            y = 170.;
-        }
-        for message in messages {
-            let user = message["role"] == "user";
-            let name = if user {
-                settings.text("YOU", "ВЫ")
-            } else {
-                "DOPPIKO"
-            };
-            chat.document
-                .addSubview(&label(mtm, name, 10., true, rect(5., y, width - 10., 20.)));
-            y += 25.;
-            let text = message["text"].as_str().unwrap_or("");
-            let mut full = text.to_string();
-            let mut links = vec![];
-            for citation in message["citations"].as_array().into_iter().flatten() {
-                let url = citation["url"].as_str().unwrap_or("");
-                if !(url.starts_with("https://") || url.starts_with("http://")) {
-                    continue;
+            if chat.placeholder.is_empty() {
+                chat.placeholder
+                    .push(label(mtm, "", 25., false, rect(10., 50., width - 20., 42.)));
+                chat.placeholder
+                    .push(label(mtm, "", 12., true, rect(10., 103., width - 20., 48.)));
+                for view in &chat.placeholder {
+                    chat.document.addSubview(view);
                 }
-                let title = citation["title"]
-                    .as_str()
-                    .filter(|s| !s.is_empty())
-                    .unwrap_or("Source");
-                full.push_str("\n");
-                let start = full.encode_utf16().count();
-                full.push_str(title);
-                links.push((start, title.encode_utf16().count(), url.to_string()));
             }
-            let view =
-                NSTextView::initWithFrame(NSTextView::alloc(mtm), rect(0., y, width - 8., 100.));
-            view.setEditable(false);
-            view.setSelectable(true);
-            let link_attributes = objc2_foundation::NSDictionary::from_slices(
-                &[
-                    NSForegroundColorAttributeName,
-                    NSUnderlineStyleAttributeName,
-                ],
-                &[
-                    &*color(0.82) as &AnyObject,
-                    &*objc2_foundation::NSNumber::new_isize(1) as &AnyObject,
-                ],
-            );
-            view.setLinkTextAttributes(Some(&link_attributes));
-            view.setDrawsBackground(false);
-            view.setTextContainerInset(NSSize::new(4., 0.));
-            view.setHorizontallyResizable(false);
-            view.setVerticallyResizable(false);
-            view.setAutoresizingMask(NSAutoresizingMaskOptions::ViewWidthSizable);
-            let attributed = NSMutableAttributedString::initWithString(
-                NSMutableAttributedString::alloc(),
-                &NSString::from_str(&full),
-            );
-            let range = NSRange::new(0, full.encode_utf16().count());
-            attributed.addAttribute_value_range(
-                NSFontAttributeName,
-                &NSFont::systemFontOfSize(if user { 14. } else { 14.5 }),
-                range,
-            );
-            attributed.addAttribute_value_range(
-                NSForegroundColorAttributeName,
-                &color(if user { 0.85 } else { 0.96 }),
-                range,
-            );
-            for (start, len, url) in links {
-                attributed.addAttribute_value_range(
-                    NSLinkAttributeName,
-                    &NSString::from_str(&url),
-                    NSRange::new(start, len),
-                );
+            chat.placeholder[0].setStringValue(&NSString::from_str(
+                settings.text("How can I help?", "Чем помочь?"),
+            ));
+            chat.placeholder[1].setStringValue(&NSString::from_str(settings.text(
+                "Type below, or hold your voice shortcut and point.",
+                "Напишите ниже или удерживайте сочетание и покажите курсором.",
+            )));
+            chat.placeholder[0].setFrame(rect(10., 50., width - 20., 42.));
+            chat.placeholder[1].setFrame(rect(10., 103., width - 20., 48.));
+            y = 170.;
+        } else {
+            for view in chat.placeholder.drain(..) {
+                view.removeFromSuperview();
             }
-            if let Some(storage) = view.textStorage() {
-                storage.setAttributedString(&attributed);
-            }
-            let mut height = (full.lines().count().max(1) as f64 * 20.).max(24.);
-            if let (Some(container), Some(layout)) = (view.textContainer(), view.layoutManager()) {
-                container.setContainerSize(NSSize::new(width - 16., f64::MAX));
-                container.setWidthTracksTextView(true);
-                layout.ensureLayoutForTextContainer(&container);
-                height = layout
-                    .usedRectForTextContainer(&container)
-                    .size
-                    .height
-                    .ceil()
-                    + 8.;
-            }
-            view.setFrame(rect(0., y, width - 8., height));
-            chat.document.addSubview(&view);
-            y += height + 29.;
         }
-        chat.document
-            .setFrame(rect(0., 0., width, y.max(chat.scroll.contentSize().height)));
+        for (index, message) in messages.iter().enumerate() {
+            if index == chat.rows.len() {
+                let heading = label(mtm, "", 10., true, rect(5., y, width - 10., 20.));
+                let text = NSTextView::initWithFrame(
+                    NSTextView::alloc(mtm),
+                    rect(0., y + 25., width - 8., 100.),
+                );
+                text.setEditable(false);
+                text.setSelectable(true);
+                let link_attributes = objc2_foundation::NSDictionary::from_slices(
+                    &[
+                        NSForegroundColorAttributeName,
+                        NSUnderlineStyleAttributeName,
+                    ],
+                    &[
+                        &*color(0.82) as &AnyObject,
+                        &*objc2_foundation::NSNumber::new_isize(1) as &AnyObject,
+                    ],
+                );
+                text.setLinkTextAttributes(Some(&link_attributes));
+                text.setDrawsBackground(false);
+                text.setTextContainerInset(NSSize::new(4., 0.));
+                text.setHorizontallyResizable(false);
+                text.setVerticallyResizable(false);
+                text.setAutoresizingMask(NSAutoresizingMaskOptions::ViewWidthSizable);
+                chat.document.addSubview(&heading);
+                chat.document.addSubview(&text);
+                chat.rows.push(ChatRow {
+                    signature: String::new(),
+                    heading,
+                    text,
+                    height: 100.,
+                });
+                chat.created_rows = chat.created_rows.saturating_add(1);
+            }
+            let row = &mut chat.rows[index];
+            let row_signature = format!(
+                "{}:{}",
+                settings.language,
+                serde_json::to_string(message).unwrap_or_default()
+            );
+            let changed = row.signature != row_signature;
+            if changed {
+                let user = message["role"] == "user";
+                row.heading.setStringValue(&NSString::from_str(if user {
+                    settings.text("YOU", "ВЫ")
+                } else {
+                    "DOPPIKO"
+                }));
+                let mut full = message["text"].as_str().unwrap_or("").to_string();
+                let mut links = vec![];
+                for citation in message["citations"].as_array().into_iter().flatten() {
+                    let url = citation["url"].as_str().unwrap_or("");
+                    if !(url.starts_with("https://") || url.starts_with("http://")) {
+                        continue;
+                    }
+                    let title = citation["title"]
+                        .as_str()
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or("Source");
+                    full.push('\n');
+                    let start = full.encode_utf16().count();
+                    full.push_str(title);
+                    links.push((start, title.encode_utf16().count(), url));
+                }
+                let attributed = NSMutableAttributedString::initWithString(
+                    NSMutableAttributedString::alloc(),
+                    &NSString::from_str(&full),
+                );
+                let range = NSRange::new(0, full.encode_utf16().count());
+                attributed.addAttribute_value_range(
+                    NSFontAttributeName,
+                    &NSFont::systemFontOfSize(if user { 14. } else { 14.5 }),
+                    range,
+                );
+                attributed.addAttribute_value_range(
+                    NSForegroundColorAttributeName,
+                    &color(if user { 0.85 } else { 0.96 }),
+                    range,
+                );
+                for (start, len, url) in links {
+                    attributed.addAttribute_value_range(
+                        NSLinkAttributeName,
+                        &NSString::from_str(url),
+                        NSRange::new(start, len),
+                    );
+                }
+                if let Some(storage) = row.text.textStorage() {
+                    storage.setAttributedString(&attributed);
+                }
+                row.height = (full.lines().count().max(1) as f64 * 20.).max(24.);
+                row.signature = row_signature;
+            }
+            let heading_frame = rect(5., y, width - 10., 20.);
+            if row.heading.frame() != heading_frame {
+                row.heading.setFrame(heading_frame);
+            }
+            y += 25.;
+            if changed || resized {
+                let frame = rect(0., y, width - 8., row.height);
+                if row.text.frame() != frame {
+                    row.text.setFrame(frame);
+                }
+                if let (Some(container), Some(layout)) =
+                    (row.text.textContainer(), row.text.layoutManager())
+                {
+                    container.setContainerSize(NSSize::new(width - 16., f64::MAX));
+                    container.setWidthTracksTextView(true);
+                    layout.ensureLayoutForTextContainer(&container);
+                    row.height = layout
+                        .usedRectForTextContainer(&container)
+                        .size
+                        .height
+                        .ceil()
+                        + 8.;
+                }
+            }
+            let frame = rect(0., y, width - 8., row.height);
+            if row.text.frame() != frame {
+                row.text.setFrame(frame);
+            }
+            y += row.height + 29.;
+        }
+        let frame = rect(0., 0., width, y.max(chat.scroll.contentSize().height));
+        if chat.document.frame() != frame {
+            chat.document.setFrame(frame);
+        }
         if follow {
             scroll_latest(chat);
         } else {
@@ -2625,6 +2712,10 @@ fn placeholder_chat(m: MainThreadMarker) -> Chat {
             mic: make(),
             latest: make(),
             rendered: String::new(),
+            rows: Vec::new(),
+            placeholder: Vec::new(),
+            paints: 0,
+            created_rows: 0,
             recording_icon: false,
             width: 1.,
         }
@@ -2717,6 +2808,7 @@ impl UiState {
                     || a == "--snapshot"
                     || a == "--native-check"
                     || a == "--native-fixture"
+                    || a == "--stream-check"
             }) && crate::credentials::configured();
             let mut state = Self {
                 controller,
@@ -2752,6 +2844,7 @@ impl UiState {
                 mode: "idle".into(),
                 detail: String::new(),
                 streaming: String::new(),
+                chat_dirty: true,
                 transcript: String::new(),
                 capture_depth: 0,
                 capture_main: false,
@@ -2769,6 +2862,7 @@ impl UiState {
                     a == "--preview"
                         || a == "--snapshot"
                         || a == "--native-check"
+                        || a == "--stream-check"
                         || a == "--native-fixture"
                 }),
                 fixture_history: None,
@@ -3114,12 +3208,151 @@ impl Drop for OptionSpaceHotkey {
 /// Only the opt-in native check uses this pump. It dispatches cancelled-aware
 /// UI bridge messages without running recording, wake, hotkey or gesture ticks.
 pub(crate) fn diagnostic_pump_messages() {
-    with_ui(|ui| {
-        for _ in 0..96 {
-            let Ok(message) = ui.rx.try_recv() else { break };
-            ui.message(message);
-        }
+    objc2::rc::autoreleasepool(|_| {
+        with_ui(|ui| {
+            ui.drain_messages();
+            ui.paint_chat();
+        });
     });
+}
+
+/// Offline, explicit acceptance check using the production controller, channel,
+/// batching and retained AppKit chat rows. No model/audio/desktop input runs.
+pub(crate) fn diagnostic_stream_delivery(directory: &std::path::Path) -> Result<Value> {
+    crate::storage::private_directory(directory)?;
+    let controller = CONTROLLER
+        .get()
+        .ok_or_else(|| anyhow!("UI controller unavailable"))?;
+    ensure!(
+        !controller.settings().sound_enabled && !controller.settings().wake_enabled,
+        "Stream check requires offline silent settings"
+    );
+    for index in 0..60 {
+        controller.handle_event("message",&json!({"role":"assistant","text":format!("Owned history row {index}: Текст с пробелами 👋"),"citations":if index==59 {json!([{"title":"Fixture source","url":"https://example.com/fixture"}])}else{json!([])}}))?;
+    }
+    diagnostic_pump_messages();
+    let (before_paints, before_rows, pointers, scroll_origin) = objc2::rc::autoreleasepool(|_| {
+        with_ui(|ui| {
+            ui.fixture_history = None;
+            ui.streaming.clear();
+            ui.render_page(Page::Chat);
+            ui.paint_chat();
+            let clip = ui.main_chat.scroll.contentView();
+            clip.scrollToPoint(NSPoint::new(0., 0.));
+            ui.main_chat.scroll.reflectScrolledClipView(&clip);
+            (
+                ui.main_chat.paints + ui.island_chat.paints,
+                ui.main_chat.created_rows + ui.island_chat.created_rows,
+                ui.main_chat
+                    .rows
+                    .iter()
+                    .map(|row| Retained::as_ptr(&row.text) as usize)
+                    .collect::<Vec<_>>(),
+                clip.bounds().origin,
+            )
+        })
+        .ok_or_else(|| anyhow!("UI state unavailable"))
+    })?;
+    let pulses = Arc::new(std::sync::atomic::AtomicU64::new(0));
+    let heartbeat = pulses.clone();
+    let block = block2::RcBlock::new(move |_: std::ptr::NonNull<NSTimer>| {
+        heartbeat.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    });
+    let timer = unsafe { NSTimer::timerWithTimeInterval_repeats_block(0.001, true, &block) };
+    unsafe {
+        NSRunLoop::mainRunLoop().addTimer_forMode(&timer, NSRunLoopCommonModes);
+    }
+    struct TimerGuard(Retained<NSTimer>);
+    impl Drop for TimerGuard {
+        fn drop(&mut self) {
+            self.0.invalidate();
+        }
+    }
+    let _timer = TimerGuard(timer);
+    let started = Instant::now();
+    for index in 0..250 {
+        controller.diagnostic_emit(
+            "delta",
+            json!({"text":format!("{} {index}","Streaming native response. ".repeat(index/20+1))}),
+        )?;
+    }
+    let final_text = "Owned stream final: complete, persisted, visible. Готово 👋";
+    controller.diagnostic_emit("message",json!({"role":"assistant","text":final_text,"citations":[{"title":"Final source","url":"https://example.com/final"}]}))?;
+    controller.diagnostic_emit(
+        "status",
+        json!({"mode":"idle","detail":"stream-check-final-delivered"}),
+    )?;
+    let mut pump_count = 0;
+    loop {
+        ensure!(
+            started.elapsed() < Duration::from_secs(15),
+            "Stream delivery exceeded its bounded responsiveness allowance"
+        );
+        diagnostic_pump_messages();
+        pump_count += 1;
+        let until = objc2_foundation::NSDate::dateWithTimeIntervalSinceNow(0.003);
+        NSRunLoop::mainRunLoop().runUntilDate(&until);
+        let delivered = with_ui(|ui| {
+            ui.main_chat
+                .composer
+                .setString(&NSString::from_str("owned input remains responsive"));
+            ui.detail == "stream-check-final-delivered"
+        })
+        .unwrap_or(false);
+        if delivered && pulses.load(std::sync::atomic::Ordering::Relaxed) >= 2 {
+            break;
+        }
+    }
+    let history = controller.history();
+    let messages = history["messages"]
+        .as_array()
+        .ok_or_else(|| anyhow!("Chat history missing"))?;
+    ensure!(
+        messages.len() == 61 && messages.last().is_some_and(|m| m["text"] == final_text),
+        "Final assistant message was not persisted after the delta flood"
+    );
+    let (paints, created, rows, retained, scroll_preserved, input_ok, visible_final) =
+        with_ui(|ui| {
+            let retained = pointers.iter().enumerate().all(|(i, p)| {
+                ui.main_chat
+                    .rows
+                    .get(i)
+                    .is_some_and(|row| Retained::as_ptr(&row.text) as usize == *p)
+            });
+            (
+                ui.main_chat.paints + ui.island_chat.paints - before_paints,
+                ui.main_chat.created_rows + ui.island_chat.created_rows - before_rows,
+                ui.main_chat.rows.len(),
+                retained,
+                ui.main_chat.scroll.contentView().bounds().origin == scroll_origin,
+                ui.main_chat.composer.string().to_string() == "owned input remains responsive",
+                ui.main_chat
+                    .rows
+                    .last()
+                    .is_some_and(|row| row.text.string().to_string().contains(final_text))
+                    && ui
+                        .island_chat
+                        .rows
+                        .last()
+                        .is_some_and(|row| row.text.string().to_string().contains(final_text)),
+            )
+        })
+        .ok_or_else(|| anyhow!("UI state unavailable after stream"))?;
+    ensure!(
+        paints <= 32,
+        "Delta flood caused {paints} transcript paints instead of frame-coalesced updates"
+    );
+    ensure!(
+        created <= 4 && retained,
+        "Streaming recreated stable historical text views"
+    );
+    ensure!(
+        rows == 61 && scroll_preserved && input_ok && visible_final,
+        "Stream lost text, scroll position, or owned input responsiveness"
+    );
+    let report = json!({"outcome":"passed","deltas":250,"history_rows_before":60,"history_rows_after":rows,"transcript_paints":paints,"new_native_rows":created,"stable_rows_retained":retained,"final_assistant_persisted":true,"both_views_show_final":visible_final,"scroll_preserved":scroll_preserved,"owned_input_responsive":input_ok,"timer_pulses":pulses.load(std::sync::atomic::Ordering::Relaxed),"queue_pumps":pump_count,"elapsed_ms":started.elapsed().as_millis(),"network_used":false,"microphone_used":false,"global_input_events_posted":false});
+    crate::storage::atomic_json(&directory.join("stream-report.json"), &report)?;
+    Ok(report)
 }
 pub(crate) fn diagnostic_observation_task()
 -> Result<tokio::task::JoinHandle<Result<crate::types::Snapshot>>> {
@@ -3302,6 +3535,26 @@ pub fn run(
     let state = UiState::new(controller.clone(), rx, delegate.clone(), mtm, hotkey_launch)?;
     UI.with(|slot| *slot.borrow_mut() = Some(state));
     app.setDelegate(Some(ProtocolObject::from_ref(&*delegate)));
+    if let Some(index) = arguments.iter().position(|a| a == "--stream-check") {
+        let directory = arguments
+            .get(index + 1)
+            .filter(|p| !p.starts_with("--"))
+            .ok_or_else(|| anyhow!("--stream-check requires an output directory"))?;
+        app.finishLaunching();
+        let result = diagnostic_stream_delivery(std::path::Path::new(directory));
+        controller.shutdown();
+        UI.with(|slot| {
+            slot.borrow_mut().take();
+        });
+        result?;
+        println!(
+            "DOPPIKO_STREAM_CHECK_COMPLETE {}",
+            std::path::Path::new(directory)
+                .join("stream-report.json")
+                .display()
+        );
+        return Ok(());
+    }
     if arguments.iter().any(|a| a == "--native-check") {
         let result = crate::platform::native_diagnostic(&arguments, controller.runtime()).unwrap();
         controller.shutdown();

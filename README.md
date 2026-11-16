@@ -1,6 +1,6 @@
 # Doppiko for macOS
 
-**1.0.1 · build 50 · macOS 14+ · native Rust/AppKit**
+**1.0.2 · build 51 · macOS 14+ · native Rust/AppKit**
 
 Hold **Control + Option**, speak, and point at objects with your mouse. Release
 the keys to transcribe the command with OpenAI and let Doppiko answer or carry out
@@ -12,6 +12,14 @@ The app has a black native interface, San Francisco typography, SF Symbols,
 streamed replies, local conversation history and a hovering top island. Pointing
 gestures retain separate regions and chronology rather than one ambiguous line.
 The system pointer performs actions; there is no separate fake clicking cursor.
+
+## 1.0.2
+
+Fixed a chat UI stall after a successful OpenAI response. Stream fragments now
+share one chat paint per frame, and existing message views are retained instead
+of rebuilding both transcripts for every token. UI queue processing has a frame
+budget and scoped autorelease pools. An offline `--stream-check DIR` check sends
+a burst through the real UI channel and verifies final-answer persistence.
 
 ## 1.0.1
 

@@ -192,6 +192,14 @@ impl AppController {
     pub fn runtime(&self) -> &tokio::runtime::Runtime {
         &self.runtime
     }
+    /// Feed the real UI channel only in an isolated offline diagnostic process.
+    pub(crate) fn diagnostic_emit(&self, kind: &str, payload: Value) -> Result<()> {
+        if !self.offline {
+            bail!("UI stream diagnostics require an offline controller");
+        }
+        self.ui.emit(kind, payload);
+        Ok(())
+    }
     pub fn addon_state(&self) -> Value {
         self.addons.state()
     }

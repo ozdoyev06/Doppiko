@@ -31,7 +31,7 @@
   "evidence": [
     {
       "check": "Optimized Rust regression suite",
-      "result": "127 passed, 0 failed",
+      "result": "127 passed, 0 failed (1.0.1 baseline; UI hotfix verified separately with packaged native stream regression)",
       "artifact": "migration/verification/tests.json"
     },
     {
@@ -85,13 +85,18 @@
     },
     {
       "check": "Installed optimized app and launch helper",
-      "result": "Doppiko 1.0.1 build 50 installed in /Applications and ~/Applications; signatures verified; normal app and per-user Rust hotkey LaunchAgent running; main binary has no direct Swift runtime dependency",
+      "result": "Doppiko 1.0.2 build 51 installed in /Applications and ~/Applications; signatures verified; normal app and per-user Rust hotkey LaunchAgent running; main binary has no direct Swift runtime dependency",
       "artifact": "migration/verification/package.json"
     },
     {
       "check": "Production OpenAI HTTP 400 cache-key regression",
       "result": "Confirmed 75-character key rejected; 64-character production key accepted with full tools, synthetic history and image, and tool-result continuation. Signed 1.0.1 client also passed function call, cached speech and generated-audio transcription.",
       "artifact": "migration/verification/http400-cache-key-fix.json"
+    },
+    {
+      "check": "Delivered and persisted streamed assistant responses in native chat",
+      "result": "Signed 1.0.2 package: 60 history rows, 250 deltas, final response persisted and rendered in both transcripts; 2 paints and 2 new native rows, stable historical views retained. Native timer/programmatic composer checks passed; no OS input latency claim. Live API/audio probe passed on one retry.",
+      "artifact": "migration/verification/chat-streaming-fix.json"
     }
   ],
   "remaining": []
