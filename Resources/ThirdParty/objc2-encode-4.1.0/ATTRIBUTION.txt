@@ -1,0 +1,8 @@
+Package: objc2-encode 4.1.0
+Repository: https://github.com/madsmtm/objc2
+Published license expression: MIT
+Upstream revision: 8d214f5477365ffcbcbb7de058c86ed9a518efb7
+Package authors from the published Cargo.toml:
+  Mads Marquart <mads@marquart.dk>
+
+The pinned upstream LICENSE.md is preserved verbatim. Standard grant texts linked by that upstream notice are included separately, unmodified, from the pinned SPDX license-list-data revision. No additional copyright years are asserted.

@@ -1,0 +1,21 @@
+{
+  "desktop_input_sent": false,
+  "estimated_total_usd": 0.0007878999999997305,
+  "function_call": true,
+  "microphone_used": false,
+  "model": "gpt-5-nano",
+  "outcome": "passed",
+  "speaker_used": false,
+  "speech_cache_verified": true,
+  "speech_pcm_bytes": 122400,
+  "transcription": "Open a test window.",
+  "usage": {
+    "cache_write_tokens": 0,
+    "cached_input_tokens": 0,
+    "estimated_usd": 2.005e-05,
+    "input_tokens": 113,
+    "output_tokens": 36,
+    "web_search_calls": 0
+  },
+  "web_search_used": false
+}

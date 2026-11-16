@@ -1,0 +1,18 @@
+{
+  "version": "1.0.0",
+  "build": 49,
+  "runtime": "Rust / AppKit",
+  "architecture": "x86_64",
+  "main_binary_bytes": 8307808,
+  "installed_locations": [
+    "/Applications/Doppiko.app",
+    "~/Applications/Doppiko.app"
+  ],
+  "signed": true,
+  "signatures_verified": true,
+  "direct_swift_runtime_dependency": false,
+  "normal_app_running": true,
+  "rust_hotkey_launch_agent_running": true,
+  "third_party_notice_entries": 259,
+  "four_hour_wall_clock_game_run_performed": false
+}

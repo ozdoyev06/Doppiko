@@ -1,0 +1,18 @@
+{
+  "audio_persisted": false,
+  "microphone": {
+    "duration": 1.2276666666666667,
+    "encoded_bytes": 43396,
+    "mime": "audio/mp4",
+    "outcome": "passed",
+    "peak_level": 0.2704398415305398
+  },
+  "network_used": false,
+  "outcome": "passed",
+  "permissions_prompted": false,
+  "playback": {
+    "outcome": "passed",
+    "queued_samples_after": 0,
+    "samples": "silent_PCM_only"
+  }
+}
