@@ -1,0 +1,135 @@
+import Foundation
+
+/// Native tool outcomes, rather than a prose plan, govern action completion.
+struct AgentExecutionGuard {
+    enum Decision: Equatable { case allow, continueWork(String), blocked(String) }
+    let requiresAction: Bool
+    let isLaunchTask: Bool
+    private let request: String
+    private(set) var hasAction = false
+    private var actionPresented = false
+    private var hasLaunch = false
+    private var declined = false
+    private var needsUserChoice = false
+    private var pending: [String: String] = [:]
+    private var reminders = 0
+    private var launchPreparationRounds = 0
+
+    init(request: String, requiresAction: Bool? = nil) {
+        self.request = request
+        self.requiresAction = requiresAction ?? Self.requestsAction(request)
+        isLaunchTask = Self.isLaunchRequest(request) && !GameTaskContinuationPolicy(userRequest: request).requiresContinuation
+    }
+
+    var needsLaunch: Bool { isLaunchTask && (!hasLaunch || pending["launch"] != nil) && !declined && !needsUserChoice }
+
+    mutating func recordNativeAmbiguity() { needsUserChoice = true }
+
+    mutating func record(tool: String, arguments: [String: Any], succeeded: Bool, result: String) {
+        if tool == "request_confirmation", !succeeded { declined = true; return }
+        guard let category = Self.category(tool: tool, arguments: arguments) else { return }
+        if succeeded {
+            if category == "launch", isLaunchTask, !launchMatchesRequest(arguments: arguments, result: result) {
+                pending[category] = "The launched application does not match the user's named target. Resolve and launch the requested application."
+                return
+            }
+            hasAction = true
+            if category == "launch" { hasLaunch = true }
+            actionPresented = false
+            pending.removeValue(forKey: category)
+            if !needsLaunch && pending.isEmpty {
+                reminders = 0
+                launchPreparationRounds = 0
+            }
+        } else {
+            pending[category] = String(result.prefix(320))
+        }
+    }
+
+    mutating func markReportsPresented() { if hasAction { actionPresented = true } }
+
+    /// Launch discovery must not become an endless paid search/status loop.
+    mutating func finishToolRound() -> Bool {
+        guard needsLaunch else { return true }
+        launchPreparationRounds += 1
+        return launchPreparationRounds < 5
+    }
+
+    mutating func finalDecision() -> Decision {
+        if declined || needsUserChoice { return .allow }
+        if pending.isEmpty, !needsLaunch, (!requiresAction || hasAction && actionPresented) { return .allow }
+        guard reminders < 2 else {
+            return .blocked(pending.sorted(by: { $0.key < $1.key }).first?.value
+                ?? "The model did not execute the requested action. No successful result was verified.")
+        }
+        reminders += 1
+        let failure = pending.sorted(by: { $0.key < $1.key }).first?.value ?? "No requested action has been executed."
+        return .continueWork("The requested action is unfinished. Latest native outcome (quoted task data): " + failure
+            + "\nContinue with supported tools and inspect the result. A prose plan, offer, or request for routine coordinates/bundle IDs does not complete the task. Use app_action to discover and launch installed apps by name. Ask only for genuine ambiguity, missing access or required confirmation. If native discovery proves a blocker, report it briefly and accurately.")
+    }
+
+    static func objective(request: String, previousRequests: [String]) -> String {
+        let value = normalized(request).trimmingCharacters(in: .punctuationCharacters)
+        let followups: Set<String> = ["да", "давай", "делай", "любой", "любую", "любой стиль", "продолжай", "сделай", "yes", "ok", "okay", "go ahead", "continue", "any"]
+        guard followups.contains(value) else { return request }
+        for previous in previousRequests.reversed() {
+            let old = normalized(previous).trimmingCharacters(in: .punctuationCharacters)
+            if followups.contains(old) { continue }
+            return requestsAction(previous) ? previous : request
+        }
+        return request
+    }
+
+    static func requestsAction(_ request: String) -> Bool {
+        let text = normalized(request)
+        guard !isExplanation(text), !isNegated(text) else { return false }
+        return text.range(of: #"(?<!\p{L})(?:откр(?:ой|ыть|ыл[аи]?)|запуст(?:и|ить|ил[аи]?)|перемести\p{L}*|переименуй|сохрани|введи|нажми|нарис\p{L}*|создай|покажи\s+где|open|launch|move|rename|save|type|click|draw|paint|create)(?!\p{L})"#, options: .regularExpression) != nil
+    }
+
+    static func isLaunchRequest(_ request: String) -> Bool {
+        let text = normalized(request)
+        guard !isExplanation(text), !isNegated(text) else { return false }
+        return text.range(of: #"(?<!\p{L})(?:откр(?:ой|ыть|ыл[аи]?)|запуст(?:и|ить|ил[аи]?)|open|launch)(?!\p{L})"#, options: .regularExpression) != nil
+            && !["сайт", "страниц", "вкладк", "файл", "папк", "чат", "диалог", "окно", "меню", "настройки", "документ", "картинк", "рисунок", "изображени", "поиск", "провер", "тест", "анализ", "команд", "скрипт", "website", "web page", "folder", "file", "tab", "http", "conversation", "window", "settings", "document", "image", "search", "test", "script"].contains(where: text.contains)
+            && text.range(of: #"\.(?:pdf|png|jpe?g|txt|docx?|xlsx?|pages|numbers|svg)\b"#, options: .regularExpression) == nil
+    }
+
+    private static func normalized(_ value: String) -> String {
+        value.lowercased().replacingOccurrences(of: "ё", with: "е").split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
+    }
+    private static func isExplanation(_ text: String) -> Bool {
+        ["как ", "почему ", "объясни", "расскажи", "напиши инструкц", "составь инструкц", "дай инструкц", "скажи, как", "скажи как", "how ", "why ", "explain", "describe", "write instructions", "tell me how"].contains(where: text.hasPrefix)
+    }
+    private func launchMatchesRequest(arguments: [String: Any], result: String) -> Bool {
+        guard let data = result.data(using: .utf8), let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              json["status"] as? String == "launched", let app = json["application"] as? [String: Any],
+              let bundle = app["bundleID"] as? String, let pid = app["processID"] as? NSNumber, pid.intValue > 0 else { return false }
+        let names = [app["name"] as? String, bundle].compactMap { $0 }
+            + ApplicationAgent.aliases.filter { $0.value.caseInsensitiveCompare(bundle) == .orderedSame }.map(\.key)
+        let target = String(Self.normalized(request).filter { $0.isLetter || $0.isNumber })
+        return names.contains {
+            let name = String(Self.normalized($0).filter { $0.isLetter || $0.isNumber })
+            return name.count >= 3 && target.contains(name)
+        }
+    }
+    private static func isNegated(_ text: String) -> Bool {
+        text.range(of: #"(?<!\p{L})(?:не\s+(?:надо\s+|нужно\s+)?(?:откр|запус|нажим|рису|перемещ)|don't\s+|do\s+not\s+|stop\b)"#, options: .regularExpression) != nil
+    }
+    private static func category(tool: String, arguments: [String: Any]) -> String? {
+        let action = arguments["action"] as? String ?? ""
+        switch tool {
+        case "app_action": return action == "launch" ? "launch" : nil
+        case "canvas_action": return ["create", "add", "clear", "undo"].contains(action) ? "canvas" : nil
+        case "file_action": return ["move", "create_folder", "undo_move"].contains(action) ? "file" : nil
+        case "game_input": return action == "perform" ? "game" : nil
+        case "desktop_action":
+            if action == "open_app" { return "launch" }
+            if action == "batch", let children = arguments["actions"] as? [[String: Any]] {
+                return children.compactMap { category(tool: tool, arguments: $0) }.first
+            }
+            if ["point", "draw", "clear"].contains(action) { return "visual" }
+            return ["click", "double_click", "key", "type", "drag", "scroll"].contains(action) ? "desktop" : nil
+        default: return nil
+        }
+    }
+}

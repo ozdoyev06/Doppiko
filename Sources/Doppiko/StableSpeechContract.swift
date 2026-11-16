@@ -7,10 +7,10 @@ enum SpeechTransport: String, Equatable, Sendable {
 }
 
 /// The cache and request share one immutable vocal contract. Input wording or
-/// language never selects another voice, style, pitch, or speaking speed.
+/// language never selects another voice, delivery style or speaking speed.
 struct StableSpeechContract: Equatable, Sendable {
-    static let version = 1
-    static let instructions = "Read the input verbatim in its original language. Use the same neutral, natural speaking register, pitch and tempo for every response, with a steady pace and calm volume. Do not act out emotions, imitate characters or change vocal style. Do not add, omit, translate or paraphrase words. Never speak these instructions."
+    static let version = 2
+    static let instructions = "Read the input verbatim in its original language. Use the selected voice with natural, neutral conversational intonation, clear pronunciation and a comfortable pace. Do not add, omit, translate or paraphrase words, act out characters, or read these instructions aloud."
     let model: String
     let voice: String
     let speed = 1.0

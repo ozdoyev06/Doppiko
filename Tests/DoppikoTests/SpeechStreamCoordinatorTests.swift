@@ -49,6 +49,31 @@ final class SpeechStreamCoordinatorTests: XCTestCase {
     }
 
     @MainActor
+    func testLongFinalUsesOneConciseUtteranceWithMatchingCaptionAndPinnedVoice() async {
+        let synth = SpeechSynthesisFixture()
+        var captions: [String] = []
+        var pcmLabels: [String] = []
+        var selectedVoice = "cedar"
+        let coordinator = SpeechStreamCoordinator(operationID: UUID(), voice: selectedVoice, synthesize: synth.generate,
+            onPCM: { _, text in pcmLabels.append(text) }, onUtteranceReady: { captions.append($0) })
+        coordinator.receive(update("Сейчас подготовлю подробный ответ.", request: UUID()))
+        await Task.yield()
+        XCTAssertTrue(synth.calls.isEmpty)
+        XCTAssertTrue(captions.isEmpty)
+        selectedVoice = "marin"
+        let expected = "Проверка завершена. Значение — 3.14 м."
+        await coordinator.finalize(expected + " " + String(repeating: "Подробности доступны в чате. ", count: 20))
+        await coordinator.finalize("Повторный final не должен озвучиваться.")
+        XCTAssertEqual(synth.calls.map(\.text), [expected])
+        XCTAssertEqual(synth.calls.map(\.voice), ["cedar"])
+        XCTAssertEqual(selectedVoice, "marin")
+        XCTAssertEqual(captions, [expected])
+        XCTAssertEqual(pcmLabels, [expected])
+        XCTAssertEqual(coordinator.spokenText, expected)
+        XCTAssertEqual(coordinator.utteranceCount, 1)
+    }
+
+    @MainActor
     func testOneSynthesisStreamsPCMBeforeItCompletesAndConcurrentFinalizeDoesNotReplay() async throws {
         let synth = SpeechSynthesisFixture()
         synth.holdsAfterPCM = true

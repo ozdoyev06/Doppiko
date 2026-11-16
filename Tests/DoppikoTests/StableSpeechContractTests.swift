@@ -44,6 +44,16 @@ final class StableSpeechContractTests: XCTestCase {
         XCTAssertNotEqual(first.cacheKey(for: "Готово."), StableSpeechContract(model: "model-a", voice: "cedar").cacheKey(for: "Готово."))
     }
 
+    func testNaturalDeliveryVersionDoesNotReuseThePreviousRigidStyleCache() {
+        let contract = StableSpeechContract(model: "gpt-4o-mini-tts-2025-12-15", voice: "marin")
+        XCTAssertEqual(StableSpeechContract.version, 2)
+        XCTAssertTrue(StableSpeechContract.instructions.contains("natural, neutral conversational intonation"))
+        XCTAssertFalse(StableSpeechContract.instructions.contains("same neutral, natural speaking register, pitch and tempo"))
+        XCTAssertEqual(contract.speed, 1)
+        // Exact v1 key for this model/voice/text, before natural delivery.
+        XCTAssertNotEqual(contract.cacheKey(for: "Готово."), "6e60cb7edf1112ac396e6e8547cc0a6cfe8a516e3c74c052e87ad6fa70a52fde")
+    }
+
     @MainActor
     func testReservationCoversOutputHeadroomAndInstructionInput() {
         let contract = StableSpeechContract(model: "mini", voice: "marin")

@@ -114,6 +114,10 @@ struct DoppikoMain {
             app.run()
             return
         }
+        if arguments.contains("--app-agent-smoke") {
+            Task { @MainActor in let code = await LiveAPISmoke.runApplicationAgent(); exit(code) }
+            app.run(); return
+        }
         if CommandLine.arguments.contains("--api-smoke") {
             Task { @MainActor in
                 let code = await LiveAPISmoke.run()

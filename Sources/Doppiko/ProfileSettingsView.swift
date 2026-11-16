@@ -79,7 +79,7 @@ struct ProfileSettingsView: View {
                     .accessibilityLabel(t("Preview voice", "Послушать голос"))
                     .accessibilityIdentifier("profile.voice-preview")
             }
-            Text(t("AI voice · Preview uses your OpenAI balance.", "Голос ИИ · Прослушивание расходует баланс OpenAI."))
+            Text(t("OpenAI voice · Preview uses your balance.", "Озвучка OpenAI · Прослушивание расходует баланс."))
                 .font(DoppikoTheme.font(10)).foregroundStyle(DoppikoTheme.muted)
         }
         .font(DoppikoTheme.font(12))

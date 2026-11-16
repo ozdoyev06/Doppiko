@@ -7,6 +7,137 @@ import XCTest
 
 final class ScreenRequestIntegrationTests: XCTestCase {
     @MainActor
+    func testNativeAppLaunchWorksWithoutScreenAndRejectsAnUnexecutedPromise() async throws {
+        let installed = ApplicationCandidate(name: "Motor Coast", bundleID: "app.zanderrroff.motorcoast.mac",
+            url: URL(fileURLWithPath: "/Applications/Motor Coast.app"))
+        var launched: [ApplicationCandidate] = []
+        let applications = ApplicationAgent(catalog: { _ in [installed] }, launcher: { candidate in
+            launched.append(candidate)
+            return ApplicationLaunchReceipt(name: candidate.name, bundleID: candidate.bundleID,
+                url: candidate.url, processID: 9001)
+        })
+        var captures = 0
+        let promise = "Сейчас запущу игру Мотор Кваст."
+        try await withModel(replies: [answer(promise),
+            toolCall("app_action", ["action": "launch", "query": "Motor Coast"]), answer("Motor Coast запущен.")],
+            capture: { _ in captures += 1; throw DesktopError.screenPermission }, applicationAgent: applications) { model in
+            model.computerEnabled = true; model.screenEnabled = false
+            model.send("Короче, запусти игру Мотор Кваст", showConversation: false)
+            await finish(model)
+            XCTAssertNil(model.lastError)
+            XCTAssertEqual(model.messages.last?.text, "Motor Coast запущен.")
+            XCTAssertFalse(model.messages.contains { $0.role == .assistant && $0.text == promise })
+            XCTAssertEqual(launched, [installed], "Only the injected native launcher may confirm the launch")
+            XCTAssertEqual(captures, 0)
+            let requests = ScreenFixtureProtocol.requests
+            XCTAssertEqual(requests.count, 3)
+            guard requests.count == 3 else { return }
+            for request in requests {
+                XCTAssertTrue(toolNames(request).contains("app_action"))
+                XCTAssertFalse(toolNames(request).contains("canvas_action"))
+                XCTAssertFalse(toolNames(request).contains("read_screen"))
+                XCTAssertFalse((request["tools"] as? [[String: Any]] ?? []).contains { $0["type"] as? String == "web_search" })
+                XCTAssertTrue(imageURLs(request).isEmpty)
+            }
+            for request in requests.prefix(2) {
+                let choice = try XCTUnwrap(request["tool_choice"] as? [String: Any])
+                XCTAssertEqual(choice["type"] as? String, "function")
+                XCTAssertEqual(choice["name"] as? String, "app_action")
+            }
+            XCTAssertNil(requests[2]["tool_choice"])
+            let receipt = String(decoding: try JSONSerialization.data(withJSONObject: requests[2]), as: UTF8.self)
+            XCTAssertTrue(receipt.contains(installed.bundleID))
+            XCTAssertTrue(receipt.contains("9001"), "The final round must receive the native process receipt")
+            XCTAssertTrue(receipt.contains("launched"))
+        }
+    }
+
+    @MainActor
+    func testInventedApplicationIdentityCannotFinishBeforeARealNativeLaunch() async throws {
+        let installed = ApplicationCandidate(name: "Motor Coast", bundleID: "app.zanderrroff.motorcoast.mac",
+            url: URL(fileURLWithPath: "/Applications/Motor Coast.app"))
+        var queries: [String] = []
+        var launched: [ApplicationCandidate] = []
+        let applications = ApplicationAgent(catalog: { query in queries.append(query); return [installed] }, launcher: { candidate in
+            launched.append(candidate)
+            return ApplicationLaunchReceipt(name: candidate.name, bundleID: candidate.bundleID,
+                url: candidate.url, processID: 9001)
+        })
+        let offer = "Игра не открылась. Могу попробовать запустить её другим способом."
+        try await withModel(replies: [toolCall("app_action", ["action": "launch", "query": "com.example.motorquast.mac"]),
+            answer(offer), toolCall("app_action", ["action": "launch", "query": "Motor Coast"]),
+            answer("Motor Coast запущен.")], capture: { _ in
+                XCTFail("Native application recovery needs no screen capture"); throw DesktopError.screenPermission
+            }, applicationAgent: applications) { model in
+            model.computerEnabled = true; model.screenEnabled = false
+            model.send("Короче, запусти игру Мотор Кваст", showConversation: false)
+            await finish(model)
+            XCTAssertNil(model.lastError)
+            XCTAssertEqual(model.messages.last?.text, "Motor Coast запущен.")
+            XCTAssertFalse(model.messages.contains { $0.role == .assistant && $0.text == offer })
+            XCTAssertEqual(queries, ["com.example.motorquast.mac", "Motor Coast"])
+            XCTAssertEqual(launched, [installed], "A guessed bundle ID must never reach the launcher")
+            let requests = ScreenFixtureProtocol.requests
+            XCTAssertEqual(requests.count, 4)
+            guard requests.count == 4 else { return }
+            for request in requests.prefix(3) {
+                let choice = try XCTUnwrap(request["tool_choice"] as? [String: Any])
+                XCTAssertEqual(choice["type"] as? String, "function")
+                XCTAssertEqual(choice["name"] as? String, "app_action")
+            }
+            let failed = String(decoding: try JSONSerialization.data(withJSONObject: requests[1]), as: UTF8.self)
+            XCTAssertTrue(failed.contains("not_found"))
+            XCTAssertTrue(failed.contains(installed.bundleID), "The retry must receive factual candidates from the native catalog")
+            XCTAssertFalse(failed.contains("9001"), "A failed lookup must not fabricate a process receipt")
+            XCTAssertNil(requests[3]["tool_choice"])
+            let completed = String(decoding: try JSONSerialization.data(withJSONObject: requests[3]), as: UTF8.self)
+            XCTAssertTrue(completed.contains(installed.bundleID))
+            XCTAssertTrue(completed.contains("9001"))
+            for request in requests { XCTAssertTrue(imageURLs(request).isEmpty) }
+        }
+    }
+
+    @MainActor
+    func testNativeApplicationAmbiguityAllowsOneQuestionWithoutLaunchingOrForcingForever() async throws {
+        let first = ApplicationCandidate(name: "Motor Coast", bundleID: "app.zanderrroff.motorcoast.mac",
+            url: URL(fileURLWithPath: "/Applications/Motor Coast.app"))
+        let second = ApplicationCandidate(name: "Motor Coast", bundleID: first.bundleID,
+            url: URL(fileURLWithPath: "/Users/fixture/Applications/Motor Coast.app"))
+        var queries: [String] = []
+        var launches = 0
+        let applications = ApplicationAgent(catalog: { query in queries.append(query); return [first, second] }, launcher: { candidate in
+            launches += 1
+            XCTFail("An ambiguous native catalog must never choose a launch target")
+            return ApplicationLaunchReceipt(name: candidate.name, bundleID: candidate.bundleID,
+                url: candidate.url, processID: 9001)
+        })
+        let question = "Найдены две установки Motor Coast. Какую открыть?"
+        try await withModel(replies: [toolCall("app_action", ["action": "launch", "query": "Motor Coast"]), answer(question)],
+            capture: { _ in XCTFail("App selection requires no desktop pixels"); throw DesktopError.screenPermission },
+            applicationAgent: applications) { model in
+            model.computerEnabled = true; model.screenEnabled = false
+            model.send("Запусти Motor Coast", showConversation: false)
+            await finish(model)
+            XCTAssertNil(model.lastError)
+            XCTAssertEqual(model.messages.last?.text, question)
+            XCTAssertEqual(queries, ["Motor Coast"])
+            XCTAssertEqual(launches, 0)
+            let requests = ScreenFixtureProtocol.requests
+            XCTAssertEqual(requests.count, 2, "A proven ambiguity must allow the question without repeated paid tool rounds")
+            guard requests.count == 2 else { return }
+            let choice = try XCTUnwrap(requests[0]["tool_choice"] as? [String: Any])
+            XCTAssertEqual(choice["name"] as? String, "app_action")
+            XCTAssertNil(requests[1]["tool_choice"])
+            let report = String(decoding: try JSONSerialization.data(withJSONObject: requests[1], options: [.withoutEscapingSlashes]), as: UTF8.self)
+            XCTAssertTrue(report.contains("ambiguous"))
+            XCTAssertTrue(report.contains(first.url.path))
+            XCTAssertTrue(report.contains(second.url.path))
+            XCTAssertFalse(report.contains("9001"))
+            XCTAssertTrue(imageURLs(requests[1]).isEmpty)
+        }
+    }
+
+    @MainActor
     func testDrawingCannotFinishWithProseBeforeCreatingItsArtifact() async throws {
         _ = NSApplication.shared
         let workspace = DrawingWorkspace()
@@ -147,21 +278,52 @@ final class ScreenRequestIntegrationTests: XCTestCase {
         defer { window.delegate = nil; window.orderOut(nil); window.close() }
         let before = try workspace.snapshotPNGData()
         let desktop = try makeSnapshot()
+        let fresh = try makeSnapshot(red: 0.8)
+        let points: [[String: Double]] = [["x": 24, "y": 32], ["x": 24, "y": 16], ["x": 30, "y": 12],
+                                         ["x": 34, "y": 16], ["x": 34, "y": 32], ["x": 24, "y": 32]]
         var captures = 0
-        try await withModel(replies: [answer("Desktop request received")], capture: { _ in
-            captures += 1; return desktop
-        }, workspace: workspace) { model in
+        var draws = 0
+        try await withModel(replies: [toolCall("desktop_action", ["action": "draw", "shape": "path", "points": points]),
+            answer("Desktop drawing verified")], capture: { _ in
+            captures += 1; return captures == 1 ? desktop : fresh
+        }, workspace: workspace, desktopAction: { arguments, snapshot in
+            draws += 1
+            XCTAssertEqual(arguments["action"] as? String, "draw")
+            XCTAssertEqual(arguments["shape"] as? String, "path")
+            XCTAssertEqual(snapshot.dataURL, desktop.dataURL, "The tool must use the actual pre-action fixture frame")
+            let received = try XCTUnwrap(arguments["points"] as? [[String: Any]])
+            XCTAssertEqual(received.count, points.count)
+            for (actual, expected) in zip(received, points) {
+                let x = try XCTUnwrap(actual["x"] as? Double)
+                let y = try XCTUnwrap(actual["y"] as? Double)
+                XCTAssertEqual(x, try XCTUnwrap(expected["x"]))
+                XCTAssertEqual(y, try XCTUnwrap(expected["y"]))
+                XCTAssertTrue((0..<Double(snapshot.width)).contains(x))
+                XCTAssertTrue((0..<Double(snapshot.height)).contains(y))
+            }
+            // Exercise AppModel's native-result path without moving a cursor,
+            // sending input or installing a real desktop annotation.
+            return "{\"status\":\"completed\",\"kind\":\"owned_fixture_draw\",\"pointCount\":6}"
+        }) { model in
             model.computerEnabled = true; model.screenEnabled = true
             model.send("Худопика, короче, я хочу, чтобы ты нарисовал на рабочем столе императора.", showConversation: false)
             await finish(model)
             XCTAssertNil(model.lastError, "A screen overlay request must not fail the artwork-document guard")
-            XCTAssertEqual(model.messages.last?.text, "Desktop request received")
-            XCTAssertEqual(ScreenFixtureProtocol.requests.count, 1)
-            let request = try XCTUnwrap(ScreenFixtureProtocol.requests.first)
-            XCTAssertFalse(toolNames(request).contains("canvas_action"), "An old document must not redirect an explicit desktop request")
-            XCTAssertNil(request["tool_choice"])
-            XCTAssertEqual(imageURLs(request), [desktop.dataURL])
-            XCTAssertEqual(captures, 1)
+            XCTAssertEqual(model.messages.last?.text, "Desktop drawing verified")
+            XCTAssertEqual(draws, 1)
+            XCTAssertEqual(captures, 2, "The drawing must be followed by a fresh fixture observation")
+            let requests = ScreenFixtureProtocol.requests
+            XCTAssertEqual(requests.count, 2)
+            guard requests.count == 2 else { return }
+            for request in requests {
+                XCTAssertTrue(toolNames(request).contains("desktop_action"))
+                XCTAssertFalse(toolNames(request).contains("canvas_action"), "An old document must not redirect an explicit desktop request")
+                XCTAssertNil(request["tool_choice"])
+            }
+            XCTAssertEqual(imageURLs(requests[0]), [desktop.dataURL])
+            XCTAssertEqual(imageURLs(requests[1]), [fresh.dataURL])
+            let verification = String(decoding: try JSONSerialization.data(withJSONObject: requests[1]), as: UTF8.self)
+            XCTAssertTrue(verification.contains("owned_fixture_draw"))
             XCTAssertEqual(workspace.revision, 1)
             XCTAssertEqual(workspace.shapeCount, 1)
             XCTAssertEqual(window.title, "Doppiko — " + title)
@@ -808,6 +970,8 @@ final class ScreenRequestIntegrationTests: XCTestCase {
     @MainActor
     private func withModel(replies: [[String:Any]], capture: @escaping (Bool) throws -> DesktopSnapshot,
                            workspace: DrawingWorkspace? = nil,
+                           applicationAgent: ApplicationAgent? = nil,
+                           desktopAction: (@MainActor ([String: Any], DesktopSnapshot) async throws -> String)? = nil,
                            body: @MainActor (AppModel) async throws -> Void) async throws {
         let suite = "ScreenRequestIntegrationTests.\(UUID())"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
@@ -825,7 +989,8 @@ final class ScreenRequestIntegrationTests: XCTestCase {
         let client = OpenAIClient(ledger: ledger, rateLimitGate: APIRateLimitGate(defaults: defaults),
                                   keyProvider: { "test-key" }, session: session)
         let model = AppModel(persistenceEnabled: false, userDefaults: defaults, networkEnabled: true,
-                             client: client, screenCapture: capture, drawingWorkspace: workspace)
+                             client: client, screenCapture: capture, drawingWorkspace: workspace,
+                             applicationAgent: applicationAgent, desktopAction: desktopAction)
         model.soundEnabled = false
         model.computerEnabled = false
         model.decisionsEnabled = false

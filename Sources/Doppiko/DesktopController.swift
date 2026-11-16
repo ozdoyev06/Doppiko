@@ -457,18 +457,15 @@ final class DesktopController: ObservableObject {
             lastInputPoint = nil
             guard let name = action["name"] as? String, !name.isEmpty, name.count <= 160,
                   !name.contains("/"), !name.contains("\\"), !name.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) }) else { throw DesktopError.invalidAction("некорректное имя приложения") }
-            let aliases = ["калькулятор":"com.apple.calculator", "calculator":"com.apple.calculator", "сафари":"com.apple.Safari", "safari":"com.apple.Safari", "заметки":"com.apple.Notes", "notes":"com.apple.Notes", "textedit":"com.apple.TextEdit", "finder":"com.apple.finder"]
-            let canonical = aliases[name.lowercased()] ?? name
-            let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: canonical)
-                ?? NSWorkspace.shared.fullPath(forApplication: name).map { URL(fileURLWithPath: $0) }
-            guard let url else { throw DesktopError.appNotFound }
-            let configuration = NSWorkspace.OpenConfiguration()
-            configuration.activates = true
-            _ = try await NSWorkspace.shared.openApplication(at: url, configuration: configuration)
+            try checkStopped()
+            let result: String
+            do { result = try await ApplicationAgent.shared.launch(name, beforeLaunch: { try self.checkStopped() }) }
+            catch is CancellationError { throw CancellationError() }
+            catch { throw DesktopError.invalidAction(error.localizedDescription) }
             try checkStopped()
             try await pause(0.30)
             lastAction = "Открыто: \(name)"
-            return "Opened application: \(name)."
+            return result
         }
         guard DesktopPermissions.accessibilityGranted else { throw DesktopError.accessibilityPermission }
         // This lives inside each leaf call, after any earlier click/selection

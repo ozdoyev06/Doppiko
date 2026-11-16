@@ -798,6 +798,7 @@ final class OpenAIClient {
         var payload: [String: Any] = ["model": Self.model, "input": Self.compatibleInput(input, model: Self.model), "max_output_tokens": outputLimit,
             "reasoning": ["effort": OpenAIModels.reasoningEffort(reasoningEffort, tools: tools)],
             "prompt_cache_key": "doppiko-economy-native-v1", "service_tier": "default", "store": false]
+        if Self.model.hasPrefix("gpt-5-nano") { payload["text"] = ["verbosity": "low"] }
         if let previousResponseID { payload["previous_response_id"] = previousResponseID }
         if !tools.isEmpty { payload["tools"] = tools; payload["parallel_tool_calls"] = false }
         if let requiredTool { payload["tool_choice"] = ["type": "function", "name": requiredTool] }

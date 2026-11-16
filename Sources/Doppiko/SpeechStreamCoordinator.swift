@@ -16,7 +16,6 @@ final class SpeechStreamCoordinator {
     private var queue: [String] = []
     private var worker: Task<Void, Never>?
     private var workerID = UUID()
-    private var reservedCharacters = 0
     private var finalized = false
     private(set) var isCancelled = false
     private(set) var hasFailed = false
@@ -50,7 +49,7 @@ final class SpeechStreamCoordinator {
         guard !isCancelled, !hasFailed else { return }
         if !finalized {
             finalized = true
-            let final = Self.bounded(Self.speechText(finalText), limit: 320)
+            let final = SpokenReplyPolicy.text(finalText)
             if !final.isEmpty { enqueue(final) }
         }
         await withTaskCancellationHandler(operation: {
@@ -70,12 +69,10 @@ final class SpeechStreamCoordinator {
     }
 
     private func enqueue(_ text: String) {
-        guard !isCancelled, !hasFailed, utteranceCount < 1 else { return }
-        let value = Self.bounded(text, limit: 320 - reservedCharacters)
-        guard !value.isEmpty else { return }
+        guard !isCancelled, !hasFailed, utteranceCount < 1,
+              !text.isEmpty, text.count <= SpokenReplyPolicy.maximumCharacters else { return }
         utteranceCount += 1
-        reservedCharacters += value.count
-        queue.append(value)
+        queue.append(text)
         guard worker == nil else { return }
         let generation = UUID()
         workerID = generation
@@ -117,28 +114,6 @@ final class SpeechStreamCoordinator {
 
     /// Readable labels survive; code blocks, URLs and citation markup do not.
     nonisolated static func speechText(_ raw: String) -> String {
-        var result = String(raw.prefix(64_000))
-        for (pattern, replacement) in [
-            (#"(?s)```.*?(?:```|$)"#, " "),
-            (#"\[([^\]]+)\]\([^)]*\)"#, "$1"),
-            (#"https?://\S+"#, " "),
-            (#"【[^】]*】|\[\d+(?:[,\s–-]+\d+)*\]"#, " "),
-            (#"(?m)^\s{0,3}(?:#{1,6}\s+|[-*+]\s+|\d+[.)]\s+)"#, ""),
-            (#"\*\*|__|`"#, ""),
-            (#"\s+"#, " ")
-        ] {
-            result = result.replacingOccurrences(of: pattern, with: replacement, options: .regularExpression)
-        }
-        return result.trimmingCharacters(in: .whitespacesAndNewlines)
-    }
-
-    nonisolated private static func bounded(_ text: String, limit: Int) -> String {
-        guard limit > 0 else { return "" }
-        guard text.count > limit else { return text.trimmingCharacters(in: .whitespacesAndNewlines) }
-        let prefix = String(text.prefix(limit))
-        if let space = prefix.lastIndex(where: { $0.isWhitespace }), prefix.distance(from: prefix.startIndex, to: space) >= limit / 2 {
-            return String(prefix[..<space]).trimmingCharacters(in: .whitespacesAndNewlines)
-        }
-        return prefix.trimmingCharacters(in: .whitespacesAndNewlines)
+        SpokenReplyPolicy.cleanedText(raw)
     }
 }

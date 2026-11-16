@@ -177,6 +177,36 @@ enum LiveAPISmoke {
         return passed ? 0 : 1
     }
     @MainActor
+    static func runApplicationAgent() async -> Int32 {
+        let ledger = BudgetLedger.shared, began = Date(), initialCost = BudgetLedger.shared.estimatedSpent
+        let cap = ledger.taskLimit, capped = ledger.taskLimitEnabled
+        ledger.taskLimit = min(cap, 0.05); ledger.taskLimitEnabled = true
+        defer { ledger.taskLimit = cap; ledger.taskLimitEnabled = capped }
+        guard KeychainStore.containsKey() else { print("APP_AGENT_SMOKE FAIL missing_key"); return 1 }
+        let previous = NSWorkspace.shared.frontmostApplication
+        let wasRunning = !NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.calculator").isEmpty
+        let model = AppModel(persistenceEnabled: false, networkEnabled: true)
+        model.isKeyConfigured = true; model.computerEnabled = true
+        model.screenEnabled = false; model.soundEnabled = false
+        model.decisionsEnabled = false; model.webSearchEnabled = false
+        defer {
+            model.stop()
+            if !wasRunning { NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.calculator").forEach { _ = $0.terminate() } }
+            if let previous, !previous.isTerminated { previous.activate(options: []) }
+        }
+        print("APP_AGENT_SMOKE START native_launch_no_screen_no_keys")
+        model.send("Открой Калькулятор. Ответь одним коротким предложением после запуска.", showConversation: false)
+        while model.isBusy && Date().timeIntervalSince(began) < 75 {
+            try? await Task.sleep(for: .milliseconds(30))
+        }
+        let running = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.calculator").contains { !$0.isTerminated }
+        let reply = model.messages.last(where: { $0.role == .assistant })?.text ?? ""
+        let passed = !model.isBusy && model.lastError == nil && running && model.completedActions > 0 && !reply.isEmpty && reply.count <= 240
+        print("APP_AGENT_SMOKE \(passed ? "PASS" : "FAIL") running=\(running) actions=\(model.completedActions) reply_characters=\(reply.count) estimated_USD=\(String(format:"%.6f",ledger.estimatedSpent-initialCost)) seconds=\(String(format:"%.2f",Date().timeIntervalSince(began)))")
+        return passed ? 0 : 1
+    }
+
+    @MainActor
     static func runModel() async -> Int32 {
         let ledger = BudgetLedger.shared
         let previousCap = ledger.taskLimit, previousCapEnabled = ledger.taskLimitEnabled
