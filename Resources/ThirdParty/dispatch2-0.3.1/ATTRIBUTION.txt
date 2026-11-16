@@ -1,9 +1,0 @@
-Package: dispatch2 0.3.1
-Repository: https://github.com/madsmtm/objc2
-Published license expression: Zlib OR Apache-2.0 OR MIT
-Upstream revision: 8852b424193ca41602281b3d7540d7c8ed51e49a
-Package authors from the published Cargo.toml:
-  Mads Marquart <mads@marquart.dk>
-  Mary <mary@mary.zone>
-
-The pinned upstream LICENSE.md is preserved verbatim. Standard grant texts linked by that upstream notice are included separately, unmodified, from the pinned SPDX license-list-data revision. No additional copyright years are asserted.

@@ -1,7 +1,0 @@
-Package: objc2-core-text 0.3.2
-Repository: https://github.com/madsmtm/objc2
-Published license expression: Zlib OR Apache-2.0 OR MIT
-Upstream revision: 7b1abfd750a2cacaea71d6a56ecfb83cb7de560b
-Package authors from the published Cargo.toml:
-
-The pinned upstream LICENSE.md is preserved verbatim. Standard grant texts linked by that upstream notice are included separately, unmodified, from the pinned SPDX license-list-data revision. No additional copyright years are asserted.

@@ -1,6 +1,5 @@
 # Generated builds, local diagnostics and private desktop captures.
 /.build/
-/target/
 /dist/
 /qa/
 /reference/

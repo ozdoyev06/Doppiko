@@ -1,8 +1,0 @@
-Package: block2 0.6.2
-Repository: https://github.com/madsmtm/objc2
-Published license expression: MIT
-Upstream revision: b4167b582b2f75f9a1be75495c41b765344fd03c
-Package authors from the published Cargo.toml:
-  Mads Marquart <mads@marquart.dk>
-
-The pinned upstream LICENSE.md is preserved verbatim. Standard grant texts linked by that upstream notice are included separately, unmodified, from the pinned SPDX license-list-data revision. No additional copyright years are asserted.
