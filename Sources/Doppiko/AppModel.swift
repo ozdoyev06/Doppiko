@@ -90,7 +90,7 @@ final class AppModel: ObservableObject {
     }
     @Published var cursorPreferences = AICursorPreferences() {
         didSet {
-            if cursorPreferences.controlMode != .system { cursorPreferences.controlMode = .system }
+            if cursorPreferences.controlMode != cursorPreferences.controlMode.normalized { cursorPreferences.controlMode = cursorPreferences.controlMode.normalized }
             if persistenceEnabled, let data = try? JSONEncoder().encode(cursorPreferences) {
                 defaults.set(data, forKey: "doppiko.cursorPreferences.v1")
             }
@@ -149,8 +149,7 @@ final class AppModel: ObservableObject {
                 if !isKeyConfigured { connectionStatus = ui("Add an OpenAI key", "Добавьте ключ OpenAI") }
                 if !isBusy { taskDetail = ui("Ready", "Готов") }
             }
-            cursorPreferences.controlMode = .system
-        desktop.reducedMotion = reducedMotion
+            desktop.reducedMotion = reducedMotion
             desktop.configureCursor(preferences: cursorPreferences, language: profile.language)
         }
     }
@@ -323,7 +322,12 @@ final class AppModel: ObservableObject {
     var wallpaperRevealed: Bool { desktop.hasRevealedDesktop }
     var canSend: Bool { !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
     var currentConversationID: UUID? { activeConversationID }
-    var latencyMetrics: [String:Double] { ["lastAPISeconds":lastRoundSeconds, "transcriptionSeconds":lastTranscriptionSeconds, "firstAudioSeconds":lastFirstAudioSeconds, "playbackScheduledSeconds":lastPlaybackScheduledSeconds] }
+    var latencyMetrics: [String:Double] {
+        var values = ["lastAPISeconds":lastRoundSeconds, "transcriptionSeconds":lastTranscriptionSeconds,
+                      "firstAudioSeconds":lastFirstAudioSeconds, "playbackScheduledSeconds":lastPlaybackScheduledSeconds]
+        values.merge(answerLatency.diagnosticValues) { _, current in current }
+        return values
+    }
     var screenRequestMetrics: [String:Any] {
         ["imageAttached":lastPayloadImage, "toolsEnabled":lastPayloadTools, "capture":lastCaptureStatus,
          "origin":lastInputOrigin, "onDemandCaptureCount":onDemandCaptureCount]
@@ -351,6 +355,7 @@ final class AppModel: ObservableObject {
     private var lastVoiceFailureCode = 0
     private var lastFirstAudioSeconds: Double = 0
     private var lastPlaybackScheduledSeconds: Double = 0
+    private var answerLatency = AnswerLatencyMetrics()
     private var lastActionKind = ""
     private var completedActionCount = 0
     private var workActivity: NSObjectProtocol?
@@ -469,13 +474,20 @@ final class AppModel: ObservableObject {
         webSearchEnabled = bool("webSearchEnabled", fallback: persistenceEnabled)
         wakeWordEnabled = bool("wakeWordEnabled", fallback: false)
         if persistenceEnabled, let data = defaults.data(forKey: "doppiko.cursorPreferences.v1"), data.count < 16_384,
-           let saved = try? JSONDecoder().decode(AICursorPreferences.self, from: data) { cursorPreferences = saved; cursorPreferences.controlMode = .system }
+           let saved = try? JSONDecoder().decode(AICursorPreferences.self, from: data) { cursorPreferences = saved }
+        // Earlier builds forced every saved appearance to system. Restore the
+        // requested assistant appearance once; later explicit choices persist.
+        if persistenceEnabled, !defaults.bool(forKey: "doppiko.assistantCursorV2") {
+            cursorPreferences.controlMode = .assistant
+            defaults.set(true, forKey: "doppiko.assistantCursorV2")
+        }
         desktop.reducedMotion = reducedMotion
         desktop.configureCursor(preferences: cursorPreferences, language: profile.language)
         desktop.setCompanionEnabled(persistenceEnabled && liveEnabled)
         game.configure(preferences: cursorPreferences, language: profile.language, reducedMotion: reducedMotion)
         desktop.willEditText = { [weak self] before, intended in try self?.beginTextCheckpoint(before, intended: intended) }
         desktop.didEditText = { [weak self] id, after in self?.finishTextCheckpoint(id, after: after) }
+        self.drawingWorkspace.onCursorUpdate = { [weak self] sample in self?.desktop.presentCanvasCursor(sample) }
         if persistenceEnabled {
             refreshUsage(); refreshPermissions(); writeDiagnostics()
             permissionObserver = NotificationCenter.default.addObserver(forName:NSApplication.didBecomeActiveNotification,object:nil,queue:.main) { [weak self] _ in
@@ -607,9 +619,7 @@ final class AppModel: ObservableObject {
         let requestProfile = profile.normalized
         let executionObjective = AgentExecutionGuard.objective(request: text, previousRequests: self.messages.dropLast().filter { $0.role == .user }.map(\.text))
         let drawsOnScreen = DrawingRequestPolicy.usesScreenOverlay(executionObjective)
-        let cursorPolicy = cursorPreferences.controlMode == .independent
-            ? "Independent pointer mode: point, move and draw animate Doppiko's separate visual cursor without moving the user's physical pointer. A single left/right click first uses Accessibility, then automatically uses application-directed native mouse events when that method is deterministically unavailable. Ordinary buttons, including custom app controls, do not require asking the user to switch cursor mode: call the tool and verify the new screen. Application-directed clicks require the intended app/window to be visible and foreground. If necessary activate that app and inspect it first. AX text-field focus does not place the caret at the requested pixel. For a precise pixel click, or after a failed/uncertain AX action whose fresh screen confirms it did not execute, use action=click with click_method=application. Never repeat a potentially completed click without checking. A dispatched native click is not proof the control reacted. Double clicks and dragging still require the explicit System pointer compatibility mode; never change that preference yourself. Scrolling uses supported native Accessibility scrollbars."
-            : "System pointer compatibility mode is explicitly enabled; normal mouse actions can move the physical pointer. Use point for communicative gestures: point and draw move the system pointer smoothly without pressing a mouse button."
+        let cursorPolicy = "Both pointer appearances use the same full native macOS mouse and keyboard input, authorized by Accessibility. The Doppiko appearance is a custom visual cursor synchronized to real input; it is not a second hardware mouse. Click, double-click, right-click, hover, scroll and drag work in either appearance. Do not ask the user to switch cursor appearance to perform an action. Point and temporary draw annotations are visual-only, never mouse-down/drag on the app underneath. Verify the actual post-action screen; animation or dispatched input alone is not proof of success."
         let requestInstructions = Self.instructions + "\n\n" + requestProfile.systemInstructions + "\n" + cursorPolicy
             + (drawsOnScreen ? "\nThe user explicitly requests a temporary drawing directly ON the current Mac screen/desktop. Use desktop_action draw for that placement and verify the fresh screen; this task does not require a separate canvas document. Preserve existing artwork documents. Do not move the requested drawing into a new window." : "")
             + "\nWhen several recorded closed regions are supplied, keep all indicated objects and their order. Use both objects for comparison without asking for a second gesture that is already present. Web search is for requested or necessary up-to-date information; local screen questions normally need no web search. Only use web search when the tool is supplied, and keep supported source citations."
@@ -726,6 +736,7 @@ final class AppModel: ObservableObject {
                     try self.check(token)
                     if webMode, webTask.finalOnly, !webTask.hasEvidence {
                         let summary = webTask.fallbackSummary
+                        self.answerLatency.acceptFinalAnswer(at: ProcessInfo.processInfo.systemUptime)
                         self.appendMessage(.init(role: .assistant, text: summary))
                         self.taskDetail = self.ui("Sources unavailable", "Источники недоступны")
                         if self.soundEnabled { await self.finishAnswerSpeech(summary, token: token, voice: requestProfile.voice) }
@@ -930,6 +941,7 @@ final class AppModel: ObservableObject {
                         guard !finalText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { throw LiveError.empty }
                         self.connectionStatus = OpenAIModels.displayName
                         let citations = webMode ? webTask.mergedFinalCitations(reply.citations) : reply.citations
+                        self.answerLatency.acceptFinalAnswer(at: ProcessInfo.processInfo.systemUptime)
                         self.appendMessage(.init(role: .assistant, text: finalText, citations: citations))
                         self.taskDetail = self.ui("Done", "Готово")
                         if self.soundEnabled { await self.finishAnswerSpeech(answerText, token: token, voice: requestProfile.voice) }
@@ -1702,6 +1714,7 @@ final class AppModel: ObservableObject {
                   self.speechGeneration == generation else { return }
             self.speechIsPlaying = true
             self.lastPlaybackScheduledSeconds = Date().timeIntervalSince(output.started)
+            self.answerLatency.beginPlayback(at: ProcessInfo.processInfo.systemUptime)
             if output.finalizing { self.mode = .speaking; self.taskDetail = self.ui("Speaking", "Отвечаю") }
         }
         streamedPlayer.onUtterancePlaybackStarted = { [weak self] text in
@@ -1714,6 +1727,7 @@ final class AppModel: ObservableObject {
                 guard let self else { throw CancellationError() }
                 try self.check(token)
                 guard self.speechGeneration == generation, self.soundEnabled else { throw CancellationError() }
+                self.answerLatency.beginSynthesis(at: ProcessInfo.processInfo.systemUptime)
                 let data: Data
                 if let synthesize = self.speechSynthesizer {
                     data = try await synthesize(text, voice, onPCM)
@@ -1731,6 +1745,7 @@ final class AppModel: ObservableObject {
                     guard fallback.play() else { throw OpenAIError.voiceUnavailable }
                     self.speechIsPlaying = true
                     self.lastPlaybackScheduledSeconds = Date().timeIntervalSince(output.started)
+                    self.answerLatency.beginPlayback(at: ProcessInfo.processInfo.systemUptime)
                     if self.persistenceEnabled { self.desktop.showSpeechCaption(text) }
                     if output.finalizing { self.mode = .speaking }
                     while fallback.isPlaying {
@@ -1746,6 +1761,7 @@ final class AppModel: ObservableObject {
                 if !output.receivedFirstPCM {
                     output.receivedFirstPCM = true
                     self.lastFirstAudioSeconds = Date().timeIntervalSince(output.started)
+                    self.answerLatency.receiveFirstPCM(at: ProcessInfo.processInfo.systemUptime)
                 }
                 if output.streaming { self.streamedPlayer.appendPCM(bytes, utterance: text) }
             }, onFailure: { [weak self] error in
@@ -1811,22 +1827,23 @@ final class AppModel: ObservableObject {
             streamedPlayer.onPlaybackStarted = { [weak self] in
                 guard let self, self.operationID == token, self.speechGeneration == speechToken else { return }
                 self.lastPlaybackScheduledSeconds = Date().timeIntervalSince(speechStarted)
+                self.answerLatency.beginPlayback(at: ProcessInfo.processInfo.systemUptime)
                 self.mode = .speaking
                 self.taskDetail = self.ui("Speaking", "Отвечаю")
                 if !explicitPreview { self.desktop.showSpeechCaption(spoken) }
             }
-            var callback: (@MainActor (Data) -> Void)?
-            if streaming {
-                callback = { [weak self] (chunk: Data) in
-                    guard let self, self.operationID == token, self.speechGeneration == speechToken,
-                          self.soundEnabled || explicitPreview else { return }
-                    if !receivedFirstAudio {
-                        receivedFirstAudio = true
-                        self.lastFirstAudioSeconds = Date().timeIntervalSince(speechStarted)
-                    }
-                    self.streamedPlayer.appendPCM(chunk)
+            let callback: @MainActor (Data) -> Void = { [weak self] chunk in
+                guard let self, self.operationID == token, self.speechGeneration == speechToken,
+                      self.soundEnabled || explicitPreview, !chunk.isEmpty else { return }
+                self.answerLatency.receiveFirstPCM(at: ProcessInfo.processInfo.systemUptime)
+                guard streaming else { return }
+                if !receivedFirstAudio {
+                    receivedFirstAudio = true
+                    self.lastFirstAudioSeconds = Date().timeIntervalSince(speechStarted)
                 }
+                self.streamedPlayer.appendPCM(chunk)
             }
+            answerLatency.beginSynthesis(at: ProcessInfo.processInfo.systemUptime)
             let speech = Task { @MainActor [client, voiceID] in
                 try await client.speech(text:spoken,voice:voiceID,onPCM:callback)
             }
@@ -1846,6 +1863,7 @@ final class AppModel: ObservableObject {
                 taskDetail = ui("Speaking", "Отвечаю")
                 if !explicitPreview { desktop.showSpeechCaption(spoken) }
                 lastPlaybackScheduledSeconds = Date().timeIntervalSince(speechStarted)
+                answerLatency.beginPlayback(at: ProcessInfo.processInfo.systemUptime)
                 while player?.isPlaying == true { try await Task.sleep(nanoseconds:100_000_000); try check(token) }
             }
         } catch is CancellationError { }
@@ -2021,13 +2039,15 @@ final class AppModel: ObservableObject {
         diagnostic["voiceInputMode"] = "pushToTalk"
         diagnostic["backgroundVoiceOperation"] = backgroundVoiceOperation
         diagnostic["webSearchEnabled"] = webSearchEnabled
-        diagnostic["independentAICursor"] = cursorPreferences.controlMode == .independent
+        diagnostic["independentAICursor"] = false
+        diagnostic["assistantCursor"] = cursorPreferences.showsAssistantPointer
         diagnostic["voiceStartup"] = voice.startupDiagnostic
         diagnostic["recordingSeconds"] = lastRecordingSeconds
         diagnostic["recordingBytes"] = lastRecordingBytes
         diagnostic["voiceFailureCode"] = lastVoiceFailureCode
         diagnostic["firstAudioSeconds"] = lastFirstAudioSeconds
         diagnostic["playbackScheduledSeconds"] = lastPlaybackScheduledSeconds
+        for (key, value) in answerLatency.diagnosticValues { diagnostic[key] = value }
         diagnostic["lastActionKind"] = lastActionKind
         diagnostic["completedActions"] = completedActionCount
         diagnostic["visualScope"] = lastVisualScope
@@ -2204,6 +2224,7 @@ final class AppModel: ObservableObject {
         operationID = UUID()
         fileAccess.beginOperation(operationID)
         operationStarted = Date(); currentRound = 0; lastRoundSeconds = 0; lastActionKind = ""; completedActionCount = 0
+        answerLatency.beginOperation(at: ProcessInfo.processInfo.systemUptime)
         lastCaptureStatus = "not requested"; lastInputOrigin = "typed"; onDemandCaptureCount = 0
         lastPayloadImage = false; lastPayloadTools = false; lastPayloadFocus = false
         lastTranscriptionSeconds = 0; lastFirstAudioSeconds = 0; lastPlaybackScheduledSeconds = 0; transcriptPreview = ""
@@ -2345,10 +2366,10 @@ final class AppModel: ObservableObject {
             "x":["type":"number"], "y":["type":"number"], "to_x":["type":"number"], "to_y":["type":"number"],
             "width":["type":"number"], "height":["type":"number"], "delta_x":["type":"number"], "delta_y":["type":"number"],
             "button":["type":"string", "enum":["left","right","middle"]],
-            "click_method":["type":"string", "enum":["auto","application"], "description":"For action=click only. auto prefers Accessibility with a native app-event fallback. application sends a guarded pixel click directly to the foreground app without moving the physical cursor. Use after inspecting an uncertain previous action, or for exact caret placement. Neither method bypasses protected/disabled targets."],
+            "click_method":["type":"string", "enum":["auto","application"], "description":"For action=click only. auto uses real native system mouse input with the selected cursor appearance. application sends a guarded pixel click directly to the foreground app without moving the physical cursor. Use after inspecting an uncertain previous action, or for exact caret placement. Neither method bypasses protected/disabled targets."],
             "keys":["type":"array", "items":["type":"string"], "minItems":1, "maxItems":5],
             "text":["type":"string"], "name":["type":"string"],
-            "shape":["type":"string", "enum":["rect","circle","arrow","path"]],
+            "shape":["type":"string", "enum":["rect","circle","arrow","path","text"]],
             "points":["type":"array", "items":point, "minItems":2, "maxItems":64],
             "path":["type":"array", "items":point, "minItems":2, "maxItems":64]
         ]
@@ -2356,7 +2377,7 @@ final class AppModel: ObservableObject {
         properties["action"] = ["type":"string", "enum":kinds + ["batch"]]
         properties["actions"] = ["type":"array", "items":leaf, "minItems":1, "maxItems":8]
         return [
-            ["type":"function", "name":"desktop_action", "description":"Native Mac action in FULL screenshot coordinates. For speed use action=batch with 1-8 leaf actions that do not depend on an unexpected layout. point(x,y,text?) smoothly indicates a visible object with the separate AI cursor, briefly dwells and shows an optional short caption; it never clicks or moves the physical pointer, even in System pointer mode. Use a small point batch to explain indicated objects in order. key keys are a CHORD, not a sequence. type enters text or a Calculator numeric expression such as 5+5=. open_app accepts bundle ID. draw annotations follow the custom cursor, remain through the final spoken answer and for 12 seconds afterwards; circle/outline requests require circle/path, not a substitute arrow. A fresh screenshot follows the entire group.", "parameters":["type":"object", "properties":properties, "required":["action"], "additionalProperties":false]],
+            ["type":"function", "name":"desktop_action", "description":"Native Mac action in FULL screenshot coordinates. For speed use action=batch with 1-8 leaf actions that do not depend on an unexpected layout. point(x,y,text?) smoothly indicates a visible object with the separate AI cursor, briefly dwells and shows an optional short caption; it never clicks or moves the physical pointer, even in System pointer mode. Use a small point batch to explain indicated objects in order. key keys are a CHORD, not a sequence. type enters text or a Calculator numeric expression such as 5+5=. open_app accepts bundle ID. draw annotations follow the custom cursor, remain through the final spoken answer and for 12 seconds afterwards; circle/outline requests require circle/path, not a substitute arrow. For a standalone written label use draw shape=text with x,y,text (up to140 characters); it writes a visual annotation, not text into the underlying app. A fresh screenshot follows the entire group.", "parameters":["type":"object", "properties":properties, "required":["action"], "additionalProperties":false]],
             ["type":"function", "name":"request_confirmation", "description":"Ask for approval before an external, destructive, financial or security-sensitive action.", "parameters":["type":"object", "properties":["reason":["type":"string"]], "required":["reason"], "additionalProperties":false]]
         ]
     }()

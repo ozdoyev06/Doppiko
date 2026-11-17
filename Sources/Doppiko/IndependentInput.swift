@@ -7,7 +7,7 @@ enum IndependentInputError: LocalizedError {
     var errorDescription: String? {
         switch self {
         case .unsupported(let reason):
-            return reason + " The user's pointer was not moved. For this interaction, the user can choose AI pointer → Control → System pointer in settings. Do not change that setting yourself or retry the same unsupported action."
+            return reason + " Inspect a fresh screen. Use ordinary computer input with the current pointer appearance instead of repeating this unsupported accessibility helper."
         case .unavailable(let reason): return reason
         case .readUnavailable(let code):
             return "The application did not expose a readable accessibility target (code \(code)). No accessibility mutation was attempted."
@@ -91,8 +91,10 @@ enum IndependentClickOutcome: Equatable {
     }
 }
 
-/// Prefer AX actions. Deterministically unsupported single clicks may use a
-/// verified application event without moving/hiding the user's physical mouse.
+/// An explicit application-directed input helper, not the AI pointer's input
+/// backend. Both pointer appearances use normal native computer input. Here,
+/// unsupported single AX clicks may use a verified application event without
+/// moving or hiding the user's physical mouse.
 enum IndependentDesktopInput {
     static func click(at point: CGPoint, button: CGMouseButton, count: Int) async throws -> IndependentClickOutcome {
         let intent = await NativeApplicationInput.captureIntent(at: point)
@@ -107,7 +109,7 @@ enum IndependentDesktopInput {
 
     private static func clickSynchronously(at point: CGPoint, button: CGMouseButton, count: Int) throws -> IndependentClickOutcome {
         guard count == 1, button != .center else {
-            throw IndependentInputError.unsupported("Double/middle clicks require system-pointer control.")
+            throw IndependentInputError.unsupported("Double/middle clicks require ordinary native computer input.")
         }
         let access = IndependentAXAccess()
         var element: AXUIElement? = try access.element(at: point)

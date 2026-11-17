@@ -7,6 +7,9 @@ import UniformTypeIdentifiers
 @MainActor
 final class DrawingWorkspace: NSObject, NSWindowDelegate {
     static let shared = DrawingWorkspace()
+    /// Reports only the visible drawing nib. Receivers must treat this as
+    /// presentation, never as permission to inject desktop mouse events.
+    var onCursorUpdate: ((CanvasDrawingCursorSample?) -> Void)?
     private var document = CanvasDocument()
     private var window: NSWindow?
     private var canvas: DrawingCanvasView?
@@ -109,6 +112,12 @@ final class DrawingWorkspace: NSObject, NSWindowDelegate {
         return false
     }
 
+    func windowDidMiniaturize(_ notification: Notification) { canvas?.finishAnimation() }
+    func windowDidResignKey(_ notification: Notification) { onCursorUpdate?(nil) }
+    func windowDidChangeOcclusionState(_ notification: Notification) {
+        if window?.occlusionState.contains(.visible) != true { onCursorUpdate?(nil) }
+    }
+
     private func revealWindow() {
         guard let window else { return }
         // Ordering a miniaturized window front does not restore it. Every
@@ -157,6 +166,7 @@ final class DrawingWorkspace: NSObject, NSWindowDelegate {
         spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
         stack.addArrangedSubview(spacer); stack.addArrangedSubview(count); stack.addArrangedSubview(save)
         let canvas = DrawingCanvasView()
+        canvas.onCursorUpdate = { [weak self] sample in self?.onCursorUpdate?(sample) }
         [bar, canvas].forEach { $0.translatesAutoresizingMaskIntoConstraints = false; content.addSubview($0) }
         stack.translatesAutoresizingMaskIntoConstraints = false; bar.addSubview(stack)
         NSLayoutConstraint.activate([
@@ -261,40 +271,42 @@ enum CanvasSnapshotRenderer {
 
 @MainActor
 private final class DrawingCanvasView: NSView {
-    private struct Entry {
-        let shape: CanvasShape
-        let startedAt: TimeInterval
-        let duration: TimeInterval
-    }
-    private var entries: [Entry] = []
+    var onCursorUpdate: ((CanvasDrawingCursorSample?) -> Void)?
+    private var shapes: [CanvasShape] = []
+    private var timeline = CanvasAnimationTimeline(shapes: [], animatingFrom: nil, reducedMotion: true)
+    private var presentation = CanvasAnimationFrame(progress: [], activeShapeIndex: nil, cursorPoint: nil, isDrawing: false)
+    private var startedAt: TimeInterval = 0
     private var animationTimer: Timer?
     override var isFlipped: Bool { true }
     override var isOpaque: Bool { true }
 
     @discardableResult func setShapes(_ shapes: [CanvasShape], animatingFrom index: Int? = nil) -> TimeInterval {
         animationTimer?.invalidate(); animationTimer = nil
-        let now = ProcessInfo.processInfo.systemUptime
+        onCursorUpdate?(nil)
+        self.shapes = shapes
+        startedAt = ProcessInfo.processInfo.systemUptime
         let profile = DoppikoUserProfile.load()
         let reducedMotion = profile.motion.reducesMotion
             || UserDefaults.standard.bool(forKey: "doppiko.reducedMotion")
             || NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
             || ProcessInfo.processInfo.isLowPowerModeEnabled
-        let scale = profile.motion.durationScale
-        entries = shapes.enumerated().map { offset, shape in
-            let animated = !reducedMotion && index.map { offset >= $0 } == true
-            let delay = animated ? min(1.8, Double(offset - (index ?? 0)) * 0.045) * scale : 0
-            return Entry(shape: shape, startedAt: animated ? now + delay : now - 1, duration: animated ? 0.24 * scale : 0)
-        }
-        let duration = max(0, (entries.map { $0.startedAt + $0.duration }.max() ?? now) - now)
+        let textEnds = Dictionary(uniqueKeysWithValues: shapes.indices.compactMap { index -> (Int, CGPoint)? in
+            shapes[index].kind == .text ? (index, CanvasRenderer.textCursorPoint(for: shapes[index], progress: 1)) : nil
+        })
+        timeline = CanvasAnimationTimeline(shapes: shapes, animatingFrom: index,
+                                           reducedMotion: reducedMotion, durationScale: profile.motion.durationScale,
+                                           textEndPoints: textEnds)
+        presentation = timeline.frame(at: 0)
+        let duration = timeline.duration
         if duration > 0 {
             let timer = Timer(timeInterval: 1.0 / 60, repeats: true) { [weak self] _ in
                 MainActor.assumeIsolated {
                     guard let self else { return }
+                    let elapsed = ProcessInfo.processInfo.systemUptime - self.startedAt
+                    self.presentation = self.timeline.frame(at: elapsed)
                     self.needsDisplay = true
-                    let now = ProcessInfo.processInfo.systemUptime
-                    if self.entries.allSatisfy({ $0.startedAt + $0.duration <= now }) {
-                        self.animationTimer?.invalidate(); self.animationTimer = nil
-                    }
+                    self.publishCursor()
+                    if elapsed >= self.timeline.duration { self.finishAnimation() }
                 }
             }
             animationTimer = timer; RunLoop.main.add(timer, forMode: .common)
@@ -305,22 +317,30 @@ private final class DrawingCanvasView: NSView {
 
     func finishAnimation() {
         animationTimer?.invalidate(); animationTimer = nil
-        entries = entries.map { Entry(shape: $0.shape, startedAt: 0, duration: 0) }
+        presentation = timeline.frame(at: .infinity)
+        onCursorUpdate?(nil)
         needsDisplay = true
+    }
+
+    private func publishCursor() {
+        guard let window, NSApp.isActive, window.isKeyWindow, window.isVisible,
+              !window.isMiniaturized, window.isOnActiveSpace, window.occlusionState.contains(.visible),
+              !isHiddenOrHasHiddenAncestor, let index = presentation.activeShapeIndex,
+              let logical = presentation.cursorPoint else { onCursorUpdate?(nil); return }
+        // Glyph advance is measured with the same text layout used to paint
+        // the visible prefix, rather than guessing from character count.
+        let nib = presentation.isDrawing && shapes[index].kind == .text
+            ? CanvasRenderer.textCursorPoint(for: shapes[index], progress: presentation.progress[index]) : logical
+        guard let point = CanvasViewGeometry.viewPoint(for: nib, bounds: bounds) else { onCursorUpdate?(nil); return }
+        let screen = window.convertPoint(toScreen: convert(point, to: nil))
+        guard let quartz = CanvasViewGeometry.quartzPoint(fromAppKitScreen: screen,
+            mainDisplayHeight: CGDisplayBounds(CGMainDisplayID()).height) else { onCursorUpdate?(nil); return }
+        onCursorUpdate?(.init(quartzPoint: quartz, isDrawing: presentation.isDrawing))
     }
 
     override func draw(_ dirtyRect: NSRect) {
         NSColor(calibratedWhite: 0.93, alpha: 1).setFill(); bounds.fill()
-        let scale = min(bounds.width / 1000, bounds.height / 700)
-        let rect = CGRect(x: (bounds.width - 1000 * scale) / 2,
-                          y: (bounds.height - 700 * scale) / 2,
-                          width: 1000 * scale, height: 700 * scale)
-        let now = ProcessInfo.processInfo.systemUptime
-        let shapes = entries.map { entry -> (CanvasShape, Double) in
-            let raw = entry.duration == 0 ? 1 : min(1, max(0, (now - entry.startedAt) / entry.duration))
-            return (entry.shape, raw * raw * (3 - 2 * raw))
-        }
-        CanvasRenderer.draw(shapes, in: rect)
+        CanvasRenderer.draw(Array(zip(shapes, presentation.progress)), in: CanvasViewGeometry.drawingRect(in: bounds))
     }
 }
 
@@ -337,20 +357,12 @@ private enum CanvasRenderer {
         for (shape, progress) in shapes where progress > 0 {
             context.saveGState()
             if shape.kind == .text {
-                context.setAlpha(progress)
-                var attributes: [NSAttributedString.Key: Any] = [
-                    .font: NSFont.systemFont(ofSize: shape.fontSize, weight: .medium),
-                    .foregroundColor: shape.fill.map(color) ?? NSColor.clear
-                ]
-                if let stroke = shape.stroke {
-                    attributes[.strokeColor] = color(stroke)
-                    attributes[.strokeWidth] = (shape.fill == nil ? 1.0 : -1.0) * shape.strokeWidth / shape.fontSize * 100
-                }
-                NSAttributedString(string: shape.text, attributes: attributes).draw(
+                NSAttributedString(string: CanvasTextProgress.visibleText(shape.text, progress: progress),
+                                   attributes: textAttributes(for: shape)).draw(
                     with: CGRect(x: shape.x, y: shape.y, width: shape.width, height: shape.height),
                     options: [.usesLineFragmentOrigin, .usesFontLeading])
             } else {
-                let points = outline(shape)
+                let points = CanvasStrokeGeometry.outline(shape)
                 if let fill = shape.fill {
                     let path = CGMutablePath()
                     if let first = points.first {
@@ -365,7 +377,13 @@ private enum CanvasRenderer {
                     context.setStrokeColor(color(stroke).cgColor)
                     context.setLineWidth(shape.strokeWidth)
                     context.setLineCap(.round); context.setLineJoin(.round)
-                    context.addPath(partialPath(points, progress: progress))
+                    let path = CGMutablePath()
+                    let visible = CanvasStrokeGeometry.prefix(points, progress: progress)
+                    if let first = visible.first {
+                        path.move(to: first)
+                        for point in visible.dropFirst() { path.addLine(to: point) }
+                    }
+                    context.addPath(path)
                     context.strokePath()
                 }
             }
@@ -378,42 +396,31 @@ private enum CanvasRenderer {
         return NSColor(srgbRed: r, green: g, blue: b, alpha: 1)
     }
 
-    private static func outline(_ shape: CanvasShape) -> [CanvasShape.Point] {
-        switch shape.kind {
-        case .path:
-            if shape.closed, let first = shape.points.first { return shape.points + [first] }
-            return shape.points
-        case .rect:
-            return [(shape.x, shape.y), (shape.x + shape.width, shape.y),
-                    (shape.x + shape.width, shape.y + shape.height), (shape.x, shape.y + shape.height),
-                    (shape.x, shape.y)].map { .init(x: $0.0, y: $0.1) }
-        case .ellipse:
-            return (0...80).map { index in
-                let angle = Double(index) / 80 * 2 * Double.pi - Double.pi / 2
-                return .init(x: shape.x + shape.width / 2 + cos(angle) * shape.width / 2,
-                             y: shape.y + shape.height / 2 + sin(angle) * shape.height / 2)
-            }
-        case .text: return []
+    private static func textAttributes(for shape: CanvasShape) -> [NSAttributedString.Key: Any] {
+        var attributes: [NSAttributedString.Key: Any] = [
+            .font: NSFont.systemFont(ofSize: shape.fontSize, weight: .medium),
+            .foregroundColor: shape.fill.map(color) ?? NSColor.clear
+        ]
+        if let stroke = shape.stroke {
+            attributes[.strokeColor] = color(stroke)
+            attributes[.strokeWidth] = (shape.fill == nil ? 1.0 : -1.0) * shape.strokeWidth / shape.fontSize * 100
         }
+        return attributes
     }
 
-    private static func partialPath(_ points: [CanvasShape.Point], progress: Double) -> CGPath {
-        let path = CGMutablePath()
-        guard let first = points.first else { return path }
-        path.move(to: CGPoint(x: first.x, y: first.y))
-        let lengths = zip(points, points.dropFirst()).map { hypot($1.x - $0.x, $1.y - $0.y) }
-        var remaining = lengths.reduce(0, +) * progress
-        for index in lengths.indices {
-            let start = points[index], end = points[index + 1], length = lengths[index]
-            if length <= remaining {
-                path.addLine(to: CGPoint(x: end.x, y: end.y)); remaining -= length
-            } else {
-                let fraction = length > 0 ? remaining / length : 0
-                path.addLine(to: CGPoint(x: start.x + (end.x - start.x) * fraction,
-                                        y: start.y + (end.y - start.y) * fraction))
-                break
-            }
-        }
-        return path
+    static func textCursorPoint(for shape: CanvasShape, progress: Double) -> CGPoint {
+        let visible = CanvasTextProgress.visibleText(shape.text, progress: progress)
+        guard !visible.isEmpty else { return CGPoint(x: shape.x, y: shape.y + shape.fontSize) }
+        let storage = NSTextStorage(string: visible, attributes: textAttributes(for: shape))
+        let layout = NSLayoutManager()
+        let container = NSTextContainer(size: NSSize(width: shape.width, height: shape.height))
+        container.lineFragmentPadding = 0
+        storage.addLayoutManager(layout); layout.addTextContainer(container)
+        layout.ensureLayout(for: container)
+        let glyphs = layout.glyphRange(for: container)
+        guard glyphs.length > 0 else { return CGPoint(x: shape.x, y: shape.y + shape.fontSize) }
+        let last = layout.boundingRect(forGlyphRange: NSRange(location: glyphs.location + glyphs.length - 1, length: 1), in: container)
+        return CGPoint(x: min(CanvasShape.width, shape.x + last.maxX),
+                       y: min(CanvasShape.height, shape.y + last.maxY))
     }
 }

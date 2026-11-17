@@ -18,6 +18,11 @@ struct DoppikoMain {
             exit(64)
         }
         let app = NSApplication.shared
+        if let index = arguments.firstIndex(of: "--assistant-pointer-check") {
+            let path = arguments.count > index + 1 ? arguments[index + 1] : NSTemporaryDirectory() + "Doppiko-pointer-check.json"
+            Task { @MainActor in let code = await AssistantPointerSmoke.run(reportURL: URL(fileURLWithPath: path)); exit(code) }
+            app.run(); return
+        }
         if arguments.contains("--computer-use-smoke") {
             Task { @MainActor in let code = await ComputerUseSmoke.run(); exit(code) }
             app.run(); return

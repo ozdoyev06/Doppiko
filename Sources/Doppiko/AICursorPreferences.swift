@@ -25,26 +25,57 @@ enum AICursorSize: String, Codable, CaseIterable, Identifiable {
 }
 
 enum AICursorControlMode: String, Codable, CaseIterable, Identifiable {
-    case independent, system
+    case assistant, system
+    // Decode older installations without restoring the old AX-only mode.
+    // Kept as a source-compatible alias for older diagnostics and clients.
+    case independent
+
+    static let allCases: [AICursorControlMode] = [.assistant, .system]
     var id: String { rawValue }
+    var normalized: AICursorControlMode { self == .independent ? .assistant : self }
+    var showsAssistantPointer: Bool { normalized == .assistant }
+
+    /// Both appearances dispatch real mouse/keyboard events, behind the same
+    /// Accessibility permission gate. A visual pointer is not a second HID
+    /// mouse and must never be routed through the old, limited AX-only helper.
+    var usesSystemInput: Bool { true }
+
     func title(in language: AppLanguage) -> String {
-        language.text(self == .independent ? "Independent" : "System pointer",
-                      self == .independent ? "Независимый" : "Системная мышь")
+        normalized == .assistant
+            ? language.text("Doppiko pointer", "Курсор Doppiko")
+            : language.text("System pointer", "Системная мышь")
+    }
+
+    init(from decoder: Decoder) throws {
+        let value = try decoder.singleValueContainer()
+        let rawValue = try value.decode(String.self)
+        guard let mode = Self(rawValue: rawValue) else {
+            throw DecodingError.dataCorruptedError(in: value, debugDescription: "Unknown pointer appearance")
+        }
+        self = mode.normalized
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var value = encoder.singleValueContainer()
+        try value.encode(normalized.rawValue)
     }
 }
 
-/// Appearance is independent of input dispatch. In particular, choosing a
-/// visual style must never silently permit global hardware mouse events.
+/// Pointer appearance does not grant input permission. Accessibility and
+/// computer-action consent remain owned by the controller in either mode.
 struct AICursorPreferences: Codable, Equatable {
     var style: AICursorStyle = .cursor
     var size: AICursorSize = .medium
     var showsCaptions = true
-    var controlMode: AICursorControlMode = .system
+    var controlMode: AICursorControlMode = .assistant
+
+    var showsAssistantPointer: Bool { controlMode.showsAssistantPointer }
+    var usesSystemInput: Bool { controlMode.usesSystemInput }
 
     init(style: AICursorStyle = .cursor, size: AICursorSize = .medium,
-         showsCaptions: Bool = true, controlMode: AICursorControlMode = .system) {
+         showsCaptions: Bool = true, controlMode: AICursorControlMode = .assistant) {
         self.style = style; self.size = size
-        self.showsCaptions = showsCaptions; self.controlMode = controlMode
+        self.showsCaptions = showsCaptions; self.controlMode = controlMode.normalized
     }
 
     private enum CodingKeys: String, CodingKey { case style, size, showsCaptions, controlMode }
@@ -53,7 +84,7 @@ struct AICursorPreferences: Codable, Equatable {
         self.init(style: (try? values.decode(AICursorStyle.self, forKey: .style)) ?? .cursor,
                   size: (try? values.decode(AICursorSize.self, forKey: .size)) ?? .medium,
                   showsCaptions: (try? values.decode(Bool.self, forKey: .showsCaptions)) ?? true,
-                  controlMode: (try? values.decode(AICursorControlMode.self, forKey: .controlMode)) ?? .system)
+                  controlMode: (try? values.decode(AICursorControlMode.self, forKey: .controlMode)) ?? .assistant)
     }
 }
 

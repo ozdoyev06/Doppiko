@@ -21,8 +21,8 @@ private class DesktopFeedbackPanel: NSPanel {
     override var canBecomeMain: Bool { false }
 }
 
-/// An independent visual pointer. Idle mouse events may move this tiny
-/// companion window; input dispatch never moves or hides the user's pointer.
+/// A presentation-only pointer. The input controller drives this window at
+/// the same coordinates as real events; it never dispatches or consumes input.
 @MainActor
 final class DesktopAIPointer {
     private var panel: DesktopFeedbackPanel?
@@ -47,12 +47,16 @@ final class DesktopAIPointer {
     private var language: AppLanguage = .english
     private var caption = ""
     private var displayBounds: [CGRect] = []
+    private var coversSystemCursor = false
+    private var systemCursorHidden = false
     private(set) var position: CGPoint?
     var isVisible: Bool { active && panel?.isVisible == true }
-    var hardwareCursorRestored: Bool { true }
+    var hardwareCursorRestored: Bool { !systemCursorHidden }
 
     deinit {
         animationTimer?.invalidate(); captionTimer?.invalidate()
+        if systemCursorHidden { NSCursor.unhide() }
+        panel?.orderOut(nil); departingPanel?.orderOut(nil)
         for monitor in mouseMonitors { NSEvent.removeMonitor(monitor) }
         for observer in workspaceObservers { NSWorkspace.shared.notificationCenter.removeObserver(observer) }
         for observer in lockObservers { DistributedNotificationCenter.default().removeObserver(observer) }
@@ -84,6 +88,21 @@ final class DesktopAIPointer {
         applyVisibility()
     }
 
+    /// Only the native mouse controller takes this lease. Keyboard-only game
+    /// markers and visual annotations must leave the user's arrow alone.
+    func setSystemCursorCovered(_ covered: Bool) {
+        coversSystemCursor = covered
+        updateSystemCursorCoverage()
+    }
+
+    private func updateSystemCursorCoverage() {
+        let shouldHide = coversSystemCursor && ownership.actionOwned && ownership.mayPresent
+            && preferences.controlMode.showsAssistantPointer && active && panel?.isVisible == true
+        guard shouldHide != systemCursorHidden else { return }
+        if shouldHide { NSCursor.hide() } else { NSCursor.unhide() }
+        systemCursorHidden = shouldHide
+    }
+
     func setUserPointing(_ pointing: Bool) {
         ownership.userPointing = pointing
         if pointing { applyVisibility() }
@@ -98,6 +117,7 @@ final class DesktopAIPointer {
         pointerView?.configure(preferences: preferences)
         updateLayout()
         if ownership.followsHardware { followHardwarePointer() }
+        applyVisibility()
     }
 
     func begin(at point: CGPoint, reducedMotion: Bool = false) {
@@ -106,7 +126,10 @@ final class DesktopAIPointer {
         self.reducedMotion = reducedMotion
         installLifecycleObservers()
         phase = .idle
-        ensurePanel(at: position ?? point)
+        // A new input lease starts at its actual input position. Reusing the
+        // previous task's last point produced a one-frame teleport on screen.
+        ensurePanel(at: point)
+        move(to: point)
         pointerView?.setReducedMotion(reducedMotion)
         pointerView?.setPhase(.idle)
         applyVisibility()
@@ -114,6 +137,8 @@ final class DesktopAIPointer {
 
     private func ensurePanel(at point: CGPoint) {
         guard panel == nil else { active = true; return }
+        departingPanel?.orderOut(nil)
+        departingPanel = nil
         active = true
         refreshDisplays()
         let view = AIPointerView(frame: CGRect(x: 0, y: 0, width: 54, height: 58))
@@ -123,7 +148,6 @@ final class DesktopAIPointer {
         window.contentView = view
         panel = window
         pointerView = view
-        // A later action starts from the AI's last position, not the user's.
         move(to: point)
         applyVisibility()
         startAnimationIfNeeded()
@@ -209,6 +233,8 @@ final class DesktopAIPointer {
         let wasVisible = panel?.isVisible == true || departingPanel?.isVisible == true
         panel?.orderOut(nil)
         departingPanel?.orderOut(nil)
+        animationTimer?.invalidate(); animationTimer = nil
+        updateSystemCursorCoverage()
         if wasVisible { CATransaction.flush() }
     }
     func resume() {
@@ -219,12 +245,16 @@ final class DesktopAIPointer {
 
     func end(immediate: Bool = true) {
         ownership.actionOwned = false
+        coversSystemCursor = false
+        updateSystemCursorCoverage()
         if ownership.enabled { returnToCompanion(); return }
         hide(immediate: immediate)
     }
 
     private func hide(immediate: Bool) {
         active = false
+        coversSystemCursor = false
+        updateSystemCursorCoverage()
         followTarget = nil
         phase = .idle
         animationTimer?.invalidate(); animationTimer = nil
@@ -251,7 +281,8 @@ final class DesktopAIPointer {
     }
 
     private func startAnimationIfNeeded() {
-        guard active, ownership.mayPresent, !reducedMotion, animationTimer == nil else { return }
+        guard preferences.controlMode.showsAssistantPointer, active, ownership.mayPresent,
+              !reducedMotion, animationTimer == nil else { return }
         lastAnimationTime = ProcessInfo.processInfo.systemUptime
         let timer = Timer(timeInterval: 1.0 / 60, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated {
@@ -265,8 +296,8 @@ final class DesktopAIPointer {
                     following = !next.settled
                     if next.settled { self.followTarget = nil; self.setPhase(.idle) }
                 }
+                let posing = self.pointerView?.advance(now: now, elapsed: now - self.lastAnimationTime) == true
                 self.lastAnimationTime = now
-                let posing = self.pointerView?.advance(now: now) == true
                 guard self.active, self.ownership.mayPresent, following || posing else {
                     self.animationTimer?.invalidate(); self.animationTimer = nil
                     return
@@ -302,12 +333,14 @@ final class DesktopAIPointer {
     }
 
     private func applyVisibility() {
-        guard false, active, ownership.mayPresent else {
+        guard preferences.controlMode.showsAssistantPointer, active, ownership.mayPresent else {
             panel?.orderOut(nil); departingPanel?.orderOut(nil)
             animationTimer?.invalidate(); animationTimer = nil
+            updateSystemCursorCoverage()
             return
         }
         if panel?.isVisible != true { panel?.orderFrontRegardless() }
+        updateSystemCursorCoverage()
         startAnimationIfNeeded()
     }
 
@@ -392,14 +425,11 @@ private final class AIPointerView: NSView {
     private var tip = CGPoint(x: 8, y: 8)
     private var caption = ""
     private var captionFrame: CGRect?
-    private var captionOpacity: CGFloat = 0
     private var captionTargetOpacity: CGFloat = 0
     private var reducedMotion = false
     private var phase: DesktopCursorPhase = .idle
-    private var scale: CGFloat = 1
-    private var lean: CGFloat = 0
+    private var pose = AICursorRenderPose()
     private var targetLean: CGFloat = 0
-    private var visibility: CGFloat = 1
     private var lastMovement: TimeInterval = 0
     private var releaseUntil: TimeInterval = 0
     private var indicationStartedAt: TimeInterval?
@@ -415,39 +445,38 @@ private final class AIPointerView: NSView {
         tip = layout.tip
         captionFrame = layout.captionFrame
         self.caption = caption
-        if caption.isEmpty { captionOpacity = 0; captionTargetOpacity = 0 }
+        if caption.isEmpty { pose.captionOpacity = 0; captionTargetOpacity = 0 }
         frame.size = layout.frame.size
         if changed { needsDisplay = true }
     }
     func present(reducedMotion: Bool) {
         self.reducedMotion = reducedMotion
-        visibility = reducedMotion ? 1 : 0
-        scale = reducedMotion ? 1 : 0.94
-        lean = 0
+        pose = AICursorRenderPose(scale: reducedMotion ? 1 : 0.94,
+                                  visibility: reducedMotion ? 1 : 0)
         needsDisplay = true
     }
     func setReducedMotion(_ value: Bool) {
         guard reducedMotion != value else { return }
         reducedMotion = value
         if value {
-            scale = 1; lean = 0; targetLean = 0; visibility = 1
-            captionOpacity = captionTargetOpacity
+            pose = AICursorRenderPose(captionOpacity: captionTargetOpacity)
+            targetLean = 0
             indicationStartedAt = nil
         }
         needsDisplay = true
     }
     func revealCaption() {
         captionTargetOpacity = 1
-        if reducedMotion { captionOpacity = 1 }
+        if reducedMotion { pose.captionOpacity = 1 }
         needsDisplay = true
     }
     func fadeCaption() { captionTargetOpacity = 0 }
     func setPhase(_ next: DesktopCursorPhase) {
-        if phase == .pressed && next == .idle && !reducedMotion {
-            releaseUntil = ProcessInfo.processInfo.systemUptime + 0.065
+        if (phase == .pressed || phase == .dragging) && next == .idle && !reducedMotion {
+            releaseUntil = ProcessInfo.processInfo.systemUptime + 0.10
         }
         phase = next
-        if reducedMotion { scale = 1; lean = 0 }
+        if reducedMotion { pose.scale = 1; pose.stretch = 1; pose.lean = 0 }
         needsDisplay = true
     }
     func indicate() {
@@ -460,11 +489,11 @@ private final class AIPointerView: NSView {
         targetLean = reducedMotion ? 0 : DesktopMotion.cursorLean(delta: delta)
         lastMovement = ProcessInfo.processInfo.systemUptime
     }
-    @discardableResult func advance(now: TimeInterval) -> Bool {
+    @discardableResult func advance(now: TimeInterval, elapsed: TimeInterval) -> Bool {
         guard !reducedMotion else { return false }
         var targetScale: CGFloat
         switch phase {
-        case .pressed: targetScale = 0.86
+        case .pressed: targetScale = 0.88
         case .dragging: targetScale = 0.94
         case .idle, .moving: targetScale = now < releaseUntil ? 1.035 : 1
         }
@@ -477,26 +506,22 @@ private final class AIPointerView: NSView {
             indicating = pose.animating
             if !indicating { indicationStartedAt = nil }
         }
-        scale += (targetScale - scale) * 0.45
-        lean += (desiredLean - lean) * 0.30
-        visibility += (1 - visibility) * 0.34
-        captionOpacity += (captionTargetOpacity - captionOpacity) * 0.32
-        let settling = abs(scale - targetScale) > 0.0005 || abs(lean - desiredLean) > 0.0005
-            || visibility < 0.9995 || abs(captionTargetOpacity - captionOpacity) > 0.005
-        if !settling { scale = targetScale; lean = desiredLean; visibility = 1; captionOpacity = captionTargetOpacity }
+        let stretch: CGFloat = phase == .pressed ? 0.955 : phase == .dragging ? 1.025 : 1
+        let target = AICursorRenderPose(scale: targetScale, stretch: stretch, lean: desiredLean,
+                                        captionOpacity: captionTargetOpacity)
+        let settling = pose.advance(toward: target, elapsed: elapsed)
         needsDisplay = true
         return indicating || settling || now < releaseUntil || (now - lastMovement < 0.08 && abs(targetLean) > 0.0005)
     }
     func showPreview(phase: DesktopCursorPhase, language: AppLanguage = .english) {
         self.phase = phase
         reducedMotion = true
-        visibility = 1
-        scale = phase == .pressed ? 0.86 : phase == .dragging ? 0.94 : 1
-        lean = phase == .moving ? 0.08 : 0
+        pose = AICursorRenderPose(scale: phase == .pressed ? 0.88 : phase == .dragging ? 0.94 : 1,
+                                  stretch: phase == .pressed ? 0.955 : phase == .dragging ? 1.025 : 1,
+                                  lean: phase == .moving ? 0.08 : 0, captionOpacity: 1)
         tip = CGPoint(x: 8, y: 5)
         captionFrame = preferences.showsCaptions ? CGRect(x: 47, y: 14, width: max(0, bounds.width - 49), height: 22) : nil
         caption = language.text("On it", "Сейчас")
-        captionOpacity = 1
         captionTargetOpacity = 1
         needsDisplay = true
     }
@@ -504,42 +529,46 @@ private final class AIPointerView: NSView {
     override func draw(_ dirtyRect: NSRect) {
         guard let context = NSGraphicsContext.current?.cgContext else { return }
         context.saveGState()
-        context.concatenate(DesktopMotion.cursorTransform(anchor: tip,
-            scale: scale * preferences.size.scale, lean: lean))
-        context.setAlpha(visibility)
+        context.concatenate(DesktopCursorGlyph.transform(anchor: tip,
+            scale: pose.scale * preferences.size.scale, stretch: pose.stretch, lean: pose.lean))
+        context.setAlpha(pose.visibility)
         if preferences.style == .dot {
+            context.setShadow(offset: CGSize(width: 0, height: 0.7), blur: 2,
+                              color: NSColor.black.withAlphaComponent(0.25).cgColor)
             context.setFillColor(NSColor(white: phase == .pressed ? 0.77 : 0.98, alpha: 1).cgColor)
-            context.setStrokeColor(NSColor(white: 0.05, alpha: 0.85).cgColor)
-            context.setLineWidth(1)
-            context.addEllipse(in: CGRect(x: -4.5, y: -4.5, width: 9, height: 9))
+            context.setStrokeColor(NSColor(white: 0.05, alpha: 0.75).cgColor)
+            context.setLineWidth(0.75)
+            // The dot's centre, rather than its outside edge, is the hotspot.
+            context.addEllipse(in: CGRect(x: -4, y: -4, width: 8, height: 8))
             context.drawPath(using: .fillStroke)
         } else {
-            let extent: CGFloat = 36
-            // The shared brand paths have a rounded leading point. Translate
-            // that point to the exact virtual target before applying pose.
-            context.translateBy(x: -extent * 0.16, y: -extent * 0.072)
-            let rect = CGRect(x: 0, y: 0, width: extent, height: extent)
-            context.addPath(OriginalCursorShape().path(in: rect).cgPath)
+            context.setShadow(offset: CGSize(width: 0, height: 1),
+                              blur: preferences.style == .soft ? 3 : 2,
+                              color: NSColor.black.withAlphaComponent(preferences.style == .soft ? 0.22 : 0.32).cgColor)
+            context.addPath(DesktopCursorGlyph.body)
             context.setLineJoin(.round)
-            context.setLineWidth(preferences.style == .soft ? 2.3 : 0.85)
-            context.setFillColor(NSColor(white: phase == .pressed ? 0.82 : 0.98, alpha: 1).cgColor)
-            context.setStrokeColor(NSColor(white: preferences.style == .soft ? 0.91 : 0.07,
-                                           alpha: preferences.style == .soft ? 1 : 0.92).cgColor)
+            context.setLineWidth(0.7)
+            context.setFillColor(NSColor(white: phase == .pressed ? 0.87 : preferences.style == .soft ? 0.93 : 0.99,
+                                         alpha: 1).cgColor)
+            // A quiet contrast edge keeps the arrow readable on white pages
+            // without the previous thick halo or coloured outline.
+            context.setStrokeColor(NSColor(white: 0.09, alpha: preferences.style == .soft ? 0.58 : 0.82).cgColor)
             context.drawPath(using: .fillStroke)
-            context.addPath(OriginalCursorFoldShape().path(in: rect).cgPath)
-            context.setFillColor(NSColor(white: preferences.style == .soft ? 0.86 : 0.76, alpha: 1).cgColor)
+            context.setShadow(offset: .zero, blur: 0, color: nil)
+            context.addPath(DesktopCursorGlyph.fold)
+            context.setFillColor(NSColor(white: preferences.style == .soft ? 0.80 : 0.82, alpha: 1).cgColor)
             context.fillPath()
         }
         context.restoreGState()
         if !caption.isEmpty, let captionFrame {
             let capsule = NSBezierPath(roundedRect: captionFrame, xRadius: 11, yRadius: 11)
-            NSColor(white: 0.07, alpha: visibility * captionOpacity * 0.88).setFill()
+            NSColor(white: 0.07, alpha: pose.visibility * pose.captionOpacity * 0.90).setFill()
             capsule.fill()
             let paragraph = NSMutableParagraphStyle()
             paragraph.lineBreakMode = .byTruncatingTail
             paragraph.alignment = .center
             (caption as NSString).draw(in: captionFrame.insetBy(dx: 8, dy: 4), withAttributes: [
-                .font: Self.captionFont, .foregroundColor: NSColor(white: 0.97, alpha: visibility * captionOpacity),
+                .font: Self.captionFont, .foregroundColor: NSColor(white: 0.97, alpha: pose.visibility * pose.captionOpacity),
                 .paragraphStyle: paragraph
             ])
         }
@@ -812,13 +841,22 @@ struct ScreenDrawing { let shape: String; let points: [CGPoint]; let text: Strin
 final class DrawingStrokeProgress {
     private let strokes: [CAShapeLayer]
     private let label: CATextLayer?
-    init(strokes: [CAShapeLayer], label: CATextLayer?) { self.strokes = strokes; self.label = label }
+    private let textMask: CALayer?
+    private let textWidth: CGFloat
+    let trace: [CGPoint]
+    init(strokes: [CAShapeLayer], label: CATextLayer?, trace: [CGPoint], textMask: CALayer? = nil, textWidth: CGFloat = 0) {
+        self.strokes = strokes; self.label = label; self.trace = trace
+        self.textMask = textMask; self.textWidth = textWidth
+    }
     func set(_ value: Double) {
         let progress = min(1, max(0, value.isFinite ? value : 0))
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         for stroke in strokes { stroke.strokeEnd = CGFloat(progress) }
-        label?.opacity = Float(min(1, progress * 5))
+        if let textMask {
+            textMask.frame.size.width = textWidth * CGFloat(progress)
+            label?.opacity = 1
+        } else { label?.opacity = Float(min(1, progress * 5)) }
         CATransaction.commit()
         CATransaction.flush()
     }
@@ -857,6 +895,7 @@ final class DrawingView: NSView {
 
     @discardableResult
     func add(_ drawing: ScreenDrawing, animated: Bool, manualProgress: Bool = false) -> DrawingStrokeProgress? {
+        if drawing.shape == "text" { return addText(drawing, manualProgress: manualProgress) }
         let trace = DesktopDrawingGeometry.trace(shape: drawing.shape, points: drawing.points)
         guard let first = drawing.points.first, let start = trace.first, trace.count > 1, let layer else { return nil }
         let group = CALayer()
@@ -909,6 +948,33 @@ final class DrawingView: NSView {
             group.addSublayer(label)
             textLayer = label
         }
-        return DrawingStrokeProgress(strokes: strokes, label: textLayer)
+        return DrawingStrokeProgress(strokes: strokes, label: textLayer, trace: trace)
+    }
+
+    /// A left-to-right reveal shares its exact local baseline with the cursor.
+    /// This is screen ink, never keyboard input into the app underneath.
+    private func addText(_ drawing: ScreenDrawing, manualProgress: Bool) -> DrawingStrokeProgress? {
+        guard let first = drawing.points.first, !drawing.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              let layer, bounds.width > 32, bounds.height > 32 else { return nil }
+        let font = NSFont.systemFont(ofSize: 14, weight: .medium)
+        let attributed = NSAttributedString(string: drawing.text, attributes: [
+            .font: font, .foregroundColor: NSColor(white: 0.97, alpha: 1)])
+        let width = min(bounds.width - 24, min(560, max(24, attributed.size().width + 16)))
+        let x = min(max(12, first.x), bounds.width - width - 12)
+        let y = min(max(12, first.y), bounds.height - 38)
+        let group = CALayer(); group.frame = bounds
+        let label = CATextLayer()
+        label.string = attributed; label.contentsScale = window?.backingScaleFactor ?? 2
+        label.truncationMode = .end; label.alignmentMode = .center
+        label.backgroundColor = NSColor(white: 0.07, alpha: 0.86).cgColor
+        label.cornerRadius = 6
+        label.frame = CGRect(x: x, y: bounds.height - y - 25, width: width, height: 25)
+        let mask = CALayer(); mask.backgroundColor = NSColor.black.cgColor
+        mask.frame = CGRect(x: 0, y: 0, width: manualProgress ? 0 : width, height: 25)
+        label.mask = mask; group.addSublayer(label); layer.addSublayer(group)
+        groups.append(group)
+        if groups.count > 32 { groups.removeFirst().removeFromSuperlayer() }
+        return DrawingStrokeProgress(strokes: [], label: label,
+            trace: [CGPoint(x: x, y: y + 12.5), CGPoint(x: x + width, y: y + 12.5)], textMask: mask, textWidth: width)
     }
 }

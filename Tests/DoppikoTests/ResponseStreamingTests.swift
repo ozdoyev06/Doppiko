@@ -288,6 +288,10 @@ final class ResponseStreamingTests: XCTestCase {
             XCTAssertTrue(output.captions.isEmpty)
             XCTAssertTrue(output.chunks.isEmpty)
             XCTAssertFalse(model.speechIsPlaying)
+            XCTAssertEqual(model.latencyMetrics["finalAnswerSeconds"], 0,
+                           "A streamed preview is not an accepted final answer")
+            XCTAssertEqual(model.latencyMetrics["synthesisFirstPCMSeconds"], 0)
+            XCTAssertEqual(model.latencyMetrics["firstPCMToPlaybackSeconds"], 0)
             XCTAssertFalse(model.messages.contains { $0.role == .assistant && $0.text == final })
             XCTAssertEqual(output.beginCount, 1, "The output graph may warm without synthesizing or playing audio")
             XCTAssertEqual(output.finishCount, 0)
@@ -312,6 +316,16 @@ final class ResponseStreamingTests: XCTestCase {
             XCTAssertEqual(output.captions, [final])
             XCTAssertEqual(ResponseStreamProtocol.requests.count, 1)
             XCTAssertEqual(unexpectedSockets, 0)
+            XCTAssertGreaterThan(try XCTUnwrap(model.latencyMetrics["finalAnswerSeconds"]), 0)
+            XCTAssertNotNil(model.latencyMetrics["synthesisFirstPCMSeconds"])
+            XCTAssertNotNil(model.latencyMetrics["firstPCMToPlaybackSeconds"])
+            // Starting another operation clears the prior answer's stages,
+            // even before that operation receives any model or audio bytes.
+            model.send("Hello", showConversation: false)
+            XCTAssertEqual(model.latencyMetrics["finalAnswerSeconds"], 0)
+            XCTAssertEqual(model.latencyMetrics["synthesisFirstPCMSeconds"], 0)
+            XCTAssertEqual(model.latencyMetrics["firstPCMToPlaybackSeconds"], 0)
+            model.stop()
         }
     }
 

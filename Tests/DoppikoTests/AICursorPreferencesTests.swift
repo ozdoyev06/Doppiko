@@ -3,17 +3,62 @@ import XCTest
 @testable import Doppiko
 
 final class AICursorPreferencesTests: XCTestCase {
-    func testAnOlderOrUnknownPreferenceCannotSilentlyEnableSystemMouseControl() throws {
+    func testMissingOrUnknownFieldsUseCurrentVisualDefaults() throws {
         for json in ["{}", "{\"style\":\"future-style\",\"size\":\"future-size\",\"controlMode\":\"automatic\"}",
                      "{\"controlMode\":false,\"showsCaptions\":null}"] {
             let preferences = try JSONDecoder().decode(AICursorPreferences.self, from: Data(json.utf8))
-            XCTAssertEqual(preferences.controlMode, .system)
+            XCTAssertEqual(preferences.controlMode, .assistant)
             XCTAssertEqual(preferences.style, .cursor)
             XCTAssertEqual(preferences.size, .medium)
             XCTAssertTrue(preferences.showsCaptions)
         }
+        XCTAssertEqual(AICursorPreferences().controlMode, .assistant)
+    }
+
+    func testAnExplicitSystemAppearanceRemainsSelectableAndRoundTrips() throws {
         let explicit = AICursorPreferences(style: .dot, size: .large, showsCaptions: false, controlMode: .system)
         XCTAssertEqual(try JSONDecoder().decode(AICursorPreferences.self, from: JSONEncoder().encode(explicit)), explicit)
+        XCTAssertFalse(explicit.showsAssistantPointer)
+        XCTAssertTrue(explicit.usesSystemInput)
+    }
+
+    func testLegacyIndependentModeMigratesWithoutLosingVisualPreferences() throws {
+        let json = #"{"style":"dot","size":"large","showsCaptions":false,"controlMode":"independent"}"#
+        let preferences = try JSONDecoder().decode(AICursorPreferences.self, from: Data(json.utf8))
+        XCTAssertEqual(preferences, .init(style: .dot, size: .large, showsCaptions: false, controlMode: .assistant))
+        XCTAssertTrue(preferences.showsAssistantPointer)
+        XCTAssertTrue(preferences.usesSystemInput)
+        let saved = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(preferences)) as? [String: Any])
+        XCTAssertEqual(saved["controlMode"] as? String, "assistant")
+
+        let legacy = AICursorPreferences(controlMode: .independent)
+        XCTAssertEqual(legacy.controlMode, .assistant)
+        let decodedMode = try JSONDecoder().decode(AICursorControlMode.self, from: Data(#""independent""#.utf8))
+        XCTAssertEqual(decodedMode, .assistant)
+    }
+
+    func testEveryVisibleAppearanceKeepsNativeClickDragScrollAndKeyboardInput() {
+        XCTAssertEqual(AICursorControlMode.allCases, [.assistant, .system])
+        for mode in AICursorControlMode.allCases + [.independent] {
+            XCTAssertTrue(mode.usesSystemInput,
+                          "A visual cursor must never fall back to the old AX-only input limitations")
+        }
+        XCTAssertTrue(AICursorControlMode.independent.showsAssistantPointer)
+        XCTAssertEqual(AICursorControlMode.independent.normalized, .assistant)
+    }
+
+    func testAppearanceSizeAndCaptionsRoundTripInBothModes() throws {
+        for mode in AICursorControlMode.allCases {
+            for style in AICursorStyle.allCases {
+                for size in AICursorSize.allCases {
+                    for captions in [false, true] {
+                        let original = AICursorPreferences(style: style, size: size, showsCaptions: captions, controlMode: mode)
+                        let restored = try JSONDecoder().decode(AICursorPreferences.self, from: JSONEncoder().encode(original))
+                        XCTAssertEqual(restored, original)
+                    }
+                }
+            }
+        }
     }
 
     func testCaptionChangesAndMonitorEdgesNeverDisplaceTheActualVirtualTip() {

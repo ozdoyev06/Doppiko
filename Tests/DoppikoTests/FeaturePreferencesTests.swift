@@ -31,6 +31,25 @@ final class FeaturePreferencesTests: XCTestCase {
         XCTAssertFalse(restored.microphoneReady)
     }
 
+    @MainActor
+    func testForcedOldSystemAppearanceMigratesOnceAndLaterUserChoicePersists() throws {
+        let suite = "Doppiko.CursorMigration.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(suite, isDirectory: true)
+        defer { defaults.removePersistentDomain(forName: suite); try? FileManager.default.removeItem(at: directory) }
+        defaults.set(try JSONEncoder().encode(AICursorPreferences(style: .soft, size: .large, controlMode: .system)),
+                     forKey: "doppiko.cursorPreferences.v1")
+        let model = AppModel(storageURL: directory.appendingPathComponent("history.json"), userDefaults: defaults, networkEnabled: false)
+        defer { model.shutdown() }
+        XCTAssertEqual(model.cursorPreferences.controlMode, .assistant)
+        XCTAssertEqual(model.cursorPreferences.style, .soft)
+        XCTAssertEqual(model.cursorPreferences.size, .large)
+        model.cursorPreferences.controlMode = .system
+        let restored = AppModel(storageURL: directory.appendingPathComponent("history.json"), userDefaults: defaults, networkEnabled: false)
+        defer { restored.shutdown() }
+        XCTAssertEqual(restored.cursorPreferences.controlMode, .system)
+    }
+
     func testOldChatMessagesDecodeWithoutCitationMetadata() throws {
         let id = UUID()
         let data = try JSONSerialization.data(withJSONObject: ["id": id.uuidString, "role": "assistant",

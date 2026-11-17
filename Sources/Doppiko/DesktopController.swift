@@ -83,6 +83,7 @@ final class DesktopController: ObservableObject {
     private let aiPointer = DesktopAIPointer()
     private let gestureFeedback = DesktopGestureFeedback()
     private var pointerPresentationDepth = 0
+    private var canvasCursorVisible = false
     private let pointerProvider: () -> CGPoint
     private let textObservationProvider: () -> DesktopTextObservation?
     var willEditText: ((DesktopTextObservation, String?) throws -> UUID?)?
@@ -99,9 +100,7 @@ final class DesktopController: ObservableObject {
 
     func configureCursor(preferences: AICursorPreferences, language: AppLanguage = .english) {
         if cursorPreferences.controlMode != preferences.controlMode { stop(restoreDesktop: false) }
-        var effective = preferences
-        effective.controlMode = .system
-        cursorPreferences = effective
+        cursorPreferences = preferences
         cursorLanguage = language
         aiPointer.configure(preferences: preferences, language: language)
     }
@@ -147,6 +146,25 @@ final class DesktopController: ObservableObject {
         if pointerPresentationDepth == 0, !pointResultLease.isActive(at: ProcessInfo.processInfo.systemUptime) {
             aiPointer.end(immediate: reducedMotion)
         }
+    }
+
+    /// The canvas owns its stroke clock. Follow only its visible, owned view;
+    /// no mouse button or event is posted while drawing document ink.
+    func presentCanvasCursor(_ sample: CanvasDrawingCursorSample?) {
+        guard let sample, cursorPreferences.showsAssistantPointer, !stopped, !isPointing,
+              !DesktopPermissions.screenLocked else {
+            if canvasCursorVisible {
+                canvasCursorVisible = false
+                aiPointer.setPhase(.idle)
+                endPointerPresentation()
+            }
+            return
+        }
+        if !canvasCursorVisible { beginPointerPresentation(); canvasCursorVisible = true }
+        aiPointer.setSystemCursorCovered(false)
+        aiPointer.drive(to: sample.quartzPoint)
+        if sample.isDrawing { aiPointer.setPhase(.dragging) }
+        else { aiPointer.setPhase(.moving) }
     }
 
     private func t(_ en: String, _ ru: String) -> String { cursorLanguage.text(en, ru) }
@@ -272,6 +290,7 @@ final class DesktopController: ObservableObject {
         isPointing = false
         gestureFeedback.end()
         pointerPresentationDepth = 0
+        canvasCursorVisible = false
         speechCaptionVisible = false
         nativeActionCaptionVisible = false
         aiPointer.setUserPointing(false)
@@ -419,6 +438,7 @@ final class DesktopController: ObservableObject {
                     }
                 }
             }
+            try await pause(0.12)
             return "Completed \(actions.count) sequential desktop actions. " + results.enumerated().map { "Step \($0.offset + 1): \($0.element)" }.joined(separator: " ")
         }
         let caption: String
@@ -450,7 +470,7 @@ final class DesktopController: ObservableObject {
             try await pause(AICursorPointPolicy.dwellDuration)
             retainPointResult()
             lastAction = t("Indicated", "Показываю")
-            return "Moved the system pointer to indicate the target and briefly paused; no click was sent."
+            return "Indicated the target with the visual cursor and briefly paused; no physical mouse movement or click was sent."
         }
         if kind == "open_app" {
             batchKeyboardTargetPID = nil
@@ -485,11 +505,11 @@ final class DesktopController: ObservableObject {
             let point = try actionPoint(action, snapshot: snapshot)
             let button = try mouseButton(action["button"] as? String ?? "left")
             let count = kind == "click" ? 1 : 2
-            let forceApplication = false // All clicks use the user-authorized system pointer.
+            let forceApplication = clickMethod == .application
             let expectedFrontmostPID = forceApplication ? NSWorkspace.shared.frontmostApplication?.processIdentifier : nil
             try await movePointer(to: point, systemInput: forceApplication ? false : nil)
             lastInputPoint = point
-            if cursorPreferences.controlMode == .independent || forceApplication {
+            if forceApplication {
                 aiPointer.setPhase(.pressed)
                 defer { aiPointer.setPhase(.idle) }
                 do {
@@ -532,28 +552,16 @@ final class DesktopController: ObservableObject {
             try await movePointer(to: point)
             lastInputPoint = point
             lastAction = t("Pointer moved", "Перемещение курсора")
-            if cursorPreferences.controlMode == .independent {
-                actionResult = "Moved only Doppiko's independent visual pointer. This does not hover, focus or trigger controls in the underlying app; the user's mouse was not moved."
-            }
         case "scroll":
             let scrollPoint: CGPoint
             if action["x"] != nil || action["y"] != nil { scrollPoint = try actionPoint(action, snapshot: snapshot) }
-            else { scrollPoint = cursorPreferences.controlMode == .independent
-                ? lastInputPoint ?? frozenPointer ?? currentPointer() : currentPointer() }
+            else { scrollPoint = currentPointer() }
             try await movePointer(to: scrollPoint)
             lastInputPoint = scrollPoint
             let dx = try integer(action["delta_x"] ?? action["scroll_x"] ?? 0, limit: 1200)
             let dy = try integer(action["delta_y"] ?? action["scroll_y"] ?? 0, limit: 1200)
             guard dx != 0 || dy != 0 else { throw DesktopError.invalidAction("пустая прокрутка") }
-            if cursorPreferences.controlMode == .independent {
-                do {
-                    actionResult = try await withHiddenFeedback {
-                        try await IndependentDesktopInput.scroll(at: scrollPoint, deltaX: dx, deltaY: dy)
-                    }
-                } catch let error as IndependentInputError { throw DesktopError.invalidAction(error.localizedDescription) }
-            } else {
-                CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 2, wheel1: Int32(-dy), wheel2: Int32(-dx), wheel3: 0)?.post(tap: .cghidEventTap)
-            }
+            CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 2, wheel1: Int32(-dy), wheel2: Int32(-dx), wheel3: 0)?.post(tap: .cghidEventTap)
             lastAction = t("Scrolled", "Прокрутка")
         case "key", "keypress":
             try validateKeyboardTarget()
@@ -607,9 +615,6 @@ final class DesktopController: ObservableObject {
             }
             lastAction = "Ввод текста"
         case "drag":
-            guard cursorPreferences.controlMode == .system else {
-                throw DesktopError.invalidAction(IndependentInputError.unsupported("Dragging requires system-pointer control; no drag was performed.").localizedDescription)
-            }
             let points: [CGPoint]
             if let path = action["path"] as? [[String: Any]], (2...64).contains(path.count) {
                 points = try path.map { try actionPoint($0, snapshot: snapshot) }
@@ -638,7 +643,11 @@ final class DesktopController: ObservableObject {
             lastAction = t("Ready", "Готов")
         default: throw DesktopError.invalidAction("неизвестная команда \(kind.prefix(40))")
         }
-        try await pause(0.12)
+        // Native events remain ordered. A batch verifies once at its end;
+        // avoid a redundant render pause after each key or pointer-only move.
+        if keyboardBatchID == nil || !["move", "key", "keypress", "type", "typing", "type_text"].contains(kind) {
+            try await pause(0.12)
+        }
         return actionResult ?? "Completed desktop action: \(kind). Inspect a fresh screenshot before continuing."
     }
 
@@ -834,7 +843,7 @@ final class DesktopController: ObservableObject {
     }
     private func validateKeyboardTarget() throws {
         try keyboardTargetValidator?()
-        if cursorPreferences.controlMode == .independent, keyboardBatchID != nil,
+        if keyboardBatchID != nil,
            !IndependentInputPolicy.keyboardTargetIsValid(expectedProcessID: batchKeyboardTargetPID,
                 frontmostProcessID: NSWorkspace.shared.frontmostApplication?.processIdentifier) {
             throw DesktopError.invalidAction("The foreground application changed after the accessibility click. No further text/key input was sent. Inspect the current screen; do not repeat the completed click.")
@@ -910,7 +919,7 @@ final class DesktopController: ObservableObject {
     private func beginPointerPresentation() {
         cancelPointResult()
         if pointerPresentationDepth == 0 {
-            aiPointer.begin(at: aiPointer.position ?? frozenPointer ?? currentPointer(), reducedMotion: reducedMotion)
+            aiPointer.begin(at: currentPointer(), reducedMotion: reducedMotion)
         }
         pointerPresentationDepth += 1
     }
@@ -921,12 +930,13 @@ final class DesktopController: ObservableObject {
            !pointResultLease.isActive(at: ProcessInfo.processInfo.systemUptime) { aiPointer.end(immediate: reducedMotion) }
     }
     private func movePointer(to point: CGPoint, systemInput: Bool? = nil) async throws {
-        let systemInput = true
+        let systemInput = systemInput ?? cursorPreferences.usesSystemInput
         let start = systemInput ? currentPointer() : (aiPointer.position ?? frozenPointer ?? currentPointer())
         try await movePointer(along: [start, point], type: .mouseMoved, button: .left, systemInput: systemInput)
     }
     private func movePointer(along points: [CGPoint], type: CGEventType, button: CGMouseButton, systemInput: Bool? = nil) async throws {
-        let systemInput = true
+        let systemInput = systemInput ?? cursorPreferences.usesSystemInput
+        aiPointer.setSystemCursorCovered(systemInput)
         guard let destination = points.last else { return }
         defer { if type == .mouseMoved { aiPointer.setPhase(.idle) } }
         let distance = DesktopMotion.length(of: points)
@@ -1025,15 +1035,16 @@ final class DesktopController: ObservableObject {
 
     private func draw(_ action: [String: Any], snapshot: DesktopSnapshot) async throws {
         let shape = (action["shape"] as? String ?? "rect").lowercased()
-        guard ["rect", "rectangle", "circle", "arrow", "path"].contains(shape) else { throw DesktopError.invalidAction("неизвестный вид подсказки") }
+        guard ["rect", "rectangle", "circle", "arrow", "path", "text"].contains(shape) else { throw DesktopError.invalidAction("неизвестный вид подсказки") }
         var points: [CGPoint] = []
         if let raw = action["points"] as? [[String: Any]], (2...64).contains(raw.count) {
             points = try raw.map { _ = try actionPoint($0, snapshot: snapshot); return CGPoint(x: number($0["x"])!, y: number($0["y"])!) }
         } else {
             _ = try actionPoint(action, snapshot: snapshot)
             let x = number(action["x"])!, y = number(action["y"])!
-            let width = number(action["width"]) ?? 60, height = number(action["height"]) ?? 60
-            guard width > 0, height > 0, x + width <= Double(snapshot.width), y + height <= Double(snapshot.height) else { throw DesktopError.invalidCoordinates }
+            let width = number(action["width"]) ?? (shape == "text" ? 0 : 60)
+            let height = number(action["height"]) ?? (shape == "text" ? 0 : 60)
+            guard (shape == "text" || (width > 0 && height > 0)), width >= 0, height >= 0, x + width <= Double(snapshot.width), y + height <= Double(snapshot.height) else { throw DesktopError.invalidCoordinates }
             points = [CGPoint(x: x, y: y), CGPoint(x: x + width, y: y + height)]
         }
         let scaleX = snapshot.displayBounds.width / Double(snapshot.width)
@@ -1043,14 +1054,10 @@ final class DesktopController: ObservableObject {
         let mainHeight = CGDisplayBounds(CGMainDisplayID()).height
         let frame = CGRect(x: snapshot.displayBounds.minX, y: mainHeight - snapshot.displayBounds.maxY,
                            width: snapshot.displayBounds.width, height: snapshot.displayBounds.height)
+        guard shape != "text" || !label.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            throw DesktopError.invalidAction("надпись не должна быть пустой")
+        }
         let drawing = ScreenDrawing(shape: shape, points: points, text: label)
-        let trace = DesktopDrawingGeometry.trace(shape: shape, points: points)
-        guard trace.count >= 2 else { throw DesktopError.invalidAction("рисунок должен иметь ненулевой контур") }
-        let globalTrace = trace.map { CGPoint(x: snapshot.displayBounds.minX + $0.x,
-                                             y: snapshot.displayBounds.minY + $0.y) }
-        // Move without a button held. Drawing an annotation must never drag
-        // desktop icons or select content in the application underneath it.
-        try await movePointer(to: globalTrace[0], systemInput: false)
         finishDrawingGeneration = UUID()
         finishDrawingTimer?.invalidate()
         finishDrawingTimer = nil
@@ -1059,6 +1066,11 @@ final class DesktopController: ObservableObject {
         guard let stroke = overlay?.drawingView.add(drawing, animated: false, manualProgress: true) else {
             throw DesktopError.invalidAction("не удалось подготовить слой рисунка")
         }
+        let globalTrace = stroke.trace.map { CGPoint(x: snapshot.displayBounds.minX + $0.x,
+                                                    y: snapshot.displayBounds.minY + $0.y) }
+        guard globalTrace.count >= 2 else { throw DesktopError.invalidAction("рисунок должен иметь ненулевой контур") }
+        // Visual annotations never move or press the hardware pointer.
+        try await movePointer(to: globalTrace[0], systemInput: false)
         overlay?.alphaValue = 1
         overlay?.orderFrontRegardless()
         let duration = DesktopMotion.drawingDuration(distance: DesktopMotion.length(of: globalTrace), reducedMotion: reducedMotion)
@@ -1067,7 +1079,7 @@ final class DesktopController: ObservableObject {
             try checkStopped()
             let progress = DesktopMotion.ease(Double(index) / Double(frames))
             let point = index == frames ? globalTrace[globalTrace.count-1] : DesktopMotion.point(on: globalTrace, progress: progress)
-            postMouse(type: .mouseMoved, point: point, button: .left)
+            aiPointer.drive(to: point)
             stroke.set(progress)
             if index < frames { try await pause(duration / Double(frames)) }
         }
