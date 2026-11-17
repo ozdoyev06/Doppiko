@@ -3,6 +3,63 @@ import XCTest
 @testable import Doppiko
 
 final class ResponseStreamingTests: XCTestCase {
+    @MainActor
+    func testOutputLossBeforeFirstAudioIsReportedAndDoesNotRegenerateSpeech() async throws {
+        try await withClient([.json(answer("Привет!"))]) { client, _ in
+            let output = StreamingSpeechOutputFixture()
+            var synthesisCount = 0
+            let model = AppModel(persistenceEnabled: false, networkEnabled: true,
+                                 client: client, speechOutput: output, speechSynthesizer: { _, _, callback in
+                synthesisCount += 1
+                output.simulateRouteGap()
+                output.finishError = StreamedSpeechError.outputStopped
+                callback(Data([0, 0]))
+                return Data([0, 0])
+            })
+            model.profile.language = .russian
+            model.soundEnabled = true; model.screenEnabled = false
+            model.computerEnabled = false; model.decisionsEnabled = false
+            model.isKeyConfigured = true
+            defer { model.stop() }
+            model.send("Привет, проверка.", showConversation: false)
+            let deadline = Date().addingTimeInterval(3)
+            while model.isBusy, Date() < deadline { try await Task.sleep(for: .milliseconds(5)) }
+            XCTAssertFalse(model.isBusy)
+            XCTAssertEqual(synthesisCount, 1)
+            XCTAssertFalse(output.receivedAudio)
+            XCTAssertEqual(output.finishCount, 1)
+            XCTAssertTrue(model.lastError?.contains("динамики или наушники") == true)
+            XCTAssertEqual(model.messages.last?.text, "Привет!")
+        }
+    }
+
+    @MainActor
+    func testAppModelWaitsForOutputFinishAcrossATemporaryRouteGap() async throws {
+        try await withClient([.json(answer("Проверка завершена."))]) { client, _ in
+            let output = StreamingSpeechOutputFixture()
+            var synthesisCount = 0
+            let model = AppModel(persistenceEnabled: false, networkEnabled: true,
+                                 client: client, speechOutput: output, speechSynthesizer: { _, _, callback in
+                synthesisCount += 1
+                callback(Data([0, 0]))
+                output.simulateRouteGap()
+                return Data([0, 0])
+            })
+            model.soundEnabled = true; model.screenEnabled = false
+            model.computerEnabled = false; model.decisionsEnabled = false
+            model.isKeyConfigured = true
+            defer { model.stop() }
+            model.send("Проверка микрофона", showConversation: false)
+            let deadline = Date().addingTimeInterval(3)
+            while model.isBusy, Date() < deadline { try await Task.sleep(for: .milliseconds(5)) }
+            XCTAssertFalse(model.isBusy)
+            XCTAssertNil(model.lastError, "Temporary readiness is not a terminal playback result")
+            XCTAssertEqual(synthesisCount, 1)
+            XCTAssertEqual(output.finishCount, 1, "The output's asynchronous finish owns route recovery")
+            XCTAssertEqual(model.messages.last?.text, "Проверка завершена.")
+        }
+    }
+
     private static let input: [[String: Any]] = [["role": "user", "content": "Hi"]]
     private static let webTool: [[String: Any]] = [["type": "web_search", "search_context_size": "low"]]
     private func answer(_ text: String = "Hello", actions: [String] = []) -> [String: Any] {
@@ -554,6 +611,7 @@ private final class StreamingSpeechOutputFixture: StreamedSpeechOutput {
     private(set) var finishCount = 0
     private(set) var chunks: [Data] = []
     private(set) var captions: [String] = []
+    var finishError: Error?
     private var started = false
     func begin() throws { beginCount += 1; isReadyToPlay = true; receivedAudio = false; started = false }
     func appendPCM(_ data: Data, utterance: String?) {
@@ -566,7 +624,11 @@ private final class StreamingSpeechOutputFixture: StreamedSpeechOutput {
             onUtterancePlaybackStarted?(utterance)
         }
     }
-    func finish() async throws { finishCount += 1; isReadyToPlay = false }
+    func finish() async throws {
+        finishCount += 1; isReadyToPlay = false
+        if let finishError { throw finishError }
+    }
+    func simulateRouteGap() { isReadyToPlay = false }
     func stop() { isReadyToPlay = false; receivedAudio = false; onPlaybackStarted = nil; onUtterancePlaybackStarted = nil }
 }
 

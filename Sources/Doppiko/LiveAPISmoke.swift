@@ -192,6 +192,40 @@ enum LiveAPISmoke {
     }
 
     @MainActor
+    static func runGreeting() async -> Int32 {
+        let ledger = BudgetLedger.shared, began = Date(), cost = BudgetLedger.shared.estimatedSpent
+        let cap = ledger.taskLimit, enabled = ledger.taskLimitEnabled
+        ledger.taskLimit = min(cap, 0.02); ledger.taskLimitEnabled = true
+        defer { ledger.taskLimit = cap; ledger.taskLimitEnabled = enabled }
+        guard KeychainStore.containsKey() else { print("GREETING_SMOKE FAIL missing_key"); return 1 }
+        let model = AppModel(persistenceEnabled: false, networkEnabled: true)
+        model.isKeyConfigured = true; model.computerEnabled = true; model.screenEnabled = true
+        model.soundEnabled = true; model.decisionsEnabled = true
+        defer { model.stop() }
+        model.send("Привет, проверка.", showConversation: false, inputOrigin: .voice)
+        while model.isBusy && Date().timeIntervalSince(began) < 60 {
+            try? await Task.sleep(for: .milliseconds(50))
+        }
+        let reply = model.messages.last(where: { $0.role == .assistant })?.text ?? ""
+        let metrics = model.screenRequestMetrics
+        let latency = model.latencyMetrics
+        let passed = !model.isBusy && model.lastError == nil && !reply.isEmpty
+            && metrics["imageAttached"] as? Bool == false && metrics["toolsEnabled"] as? Bool == false
+            && (latency["firstAudioSeconds"] ?? 0) > 0 && (latency["playbackScheduledSeconds"] ?? 0) > 0
+        let report: [String: Any] = ["passed": passed, "reply": reply, "metrics": metrics,
+            "latency": latency,
+            "hasError": model.lastError != nil, "estimatedUSD": ledger.estimatedSpent-cost,
+            "seconds": Date().timeIntervalSince(began)]
+        if let data = try? JSONSerialization.data(withJSONObject: report, options: [.prettyPrinted, .sortedKeys]) {
+            let url = URL(fileURLWithPath: ".build/0.11.1-greeting-smoke-report.json")
+            try? data.write(to: url, options: .atomic)
+            try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+        }
+        print("GREETING_SMOKE \(passed ? "PASS" : "FAIL") error=\(model.lastError == nil ? "none" : "present") estimated_USD=\(String(format:"%.6f",ledger.estimatedSpent-cost)) seconds=\(String(format:"%.2f",Date().timeIntervalSince(began)))")
+        return passed ? 0 : 1
+    }
+
+    @MainActor
     static func runWebResearch() async -> Int32 {
         let ledger = BudgetLedger.shared, began = Date(), cost = BudgetLedger.shared.estimatedSpent
         let cap = ledger.taskLimit, enabled = ledger.taskLimitEnabled

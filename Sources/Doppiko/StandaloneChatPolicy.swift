@@ -1,0 +1,17 @@
+import Foundation
+
+/// A complete greeting/connection check does not authorize resuming an old task.
+enum StandaloneChatPolicy {
+    static func matches(_ request: String) -> Bool {
+        let normalized = request.lowercased().replacingOccurrences(of: "ё", with: "е")
+            .unicodeScalars.map { CharacterSet.alphanumerics.contains($0) ? String($0) : " " }
+            .joined().split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
+        guard !normalized.isEmpty, normalized.count <= 160 else { return false }
+        let phrase = #"(?:привет|здравствуй(?:те)?|алло|доброе утро|добрый день|добрый вечер|как дела|допп?ико|проверка(?: связи| голоса| микрофона)?|проверяю(?: связь| голос| микрофон)?|тест|раз два(?: три)?|ты меня слышишь|меня слышно|вы меня слышите|ты работаешь|спасибо|благодарю|hello|hi|hey|doppiko|good morning|good evening|how are you|test(?:ing)?(?: the)?(?: microphone| mic| audio| connection)?|can you hear me|do you hear me|thank you|thanks)"#
+        return normalized.range(of: "^(?:" + phrase + "(?: |$))+$", options: .regularExpression) != nil
+    }
+
+    static let instructions = """
+    This complete turn is only a greeting or voice connection check. Answer the current utterance naturally in one short sentence. A received transcript confirms recognition, not a hardware diagnosis. Earlier tasks are not being resumed. Do not promise later work, inspect the screen, access memory, browse, or mention internal tools. Use the user's requested language.
+    """
+}

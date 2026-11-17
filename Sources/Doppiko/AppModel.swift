@@ -325,7 +325,7 @@ final class AppModel: ObservableObject {
     var currentConversationID: UUID? { activeConversationID }
     var latencyMetrics: [String:Double] { ["lastAPISeconds":lastRoundSeconds, "transcriptionSeconds":lastTranscriptionSeconds, "firstAudioSeconds":lastFirstAudioSeconds, "playbackScheduledSeconds":lastPlaybackScheduledSeconds] }
     var screenRequestMetrics: [String:Any] {
-        ["imageAttached":lastPayloadImage, "capture":lastCaptureStatus,
+        ["imageAttached":lastPayloadImage, "toolsEnabled":lastPayloadTools, "capture":lastCaptureStatus,
          "origin":lastInputOrigin, "onDemandCaptureCount":onDemandCaptureCount]
     }
 
@@ -585,7 +585,7 @@ final class AppModel: ObservableObject {
         let token = beginOperation(.thinking)
         lastInputOrigin = inputOrigin == .voice ? "voice" : "typed"
         let publicWeb = computerEnabled && WebResearchPolicy(request: submitted).isActive
-        let initialScreen = !publicWeb && !(computerEnabled && AgentExecutionGuard.isLaunchRequest(submitted)) && !Self.requestCreatesDrawing(submitted) && (inputOrigin == .voice || Self.requestNeedsScreen(submitted)) ? captureScreen(pointing:inputOrigin == .voice) : nil
+        let initialScreen = !StandaloneChatPolicy.matches(submitted) && !publicWeb && !(computerEnabled && AgentExecutionGuard.isLaunchRequest(submitted)) && !Self.requestCreatesDrawing(submitted) && (inputOrigin == .voice || Self.requestNeedsScreen(submitted)) ? captureScreen(pointing:inputOrigin == .voice) : nil
         BudgetLedger.shared.beginTask()
         prepareVoice()
         runRequest(submitted, snapshot: initialScreen, target: target, token: token, origin:inputOrigin)
@@ -619,7 +619,8 @@ final class AppModel: ObservableObject {
             do {
                 guard self.liveEnabled else { throw LiveError.disabled }
                 try self.check(token)
-                let visual = VisualRequestContext(request:text, recentMessages:Array(self.messages.dropLast().suffix(6)))
+                let standaloneChat = StandaloneChatPolicy.matches(text)
+                let visual = VisualRequestContext(request:text, recentMessages:standaloneChat ? [] : Array(self.messages.dropLast().suffix(6)))
                 let createsDrawing = Self.requestCreatesDrawing(text)
                 var webTask = WebResearchPolicy(request: text)
                 self.webResearchRounds = 0; self.webResearchEvidence = false; self.webResearchOpened = false
@@ -640,7 +641,7 @@ final class AppModel: ObservableObject {
                 var snapshotOwnerPID = target?.processIdentifier
                 self.lastVisualScope = visual.scope == .wallpaper ? "wallpaper" : visual.scope == .screen ? "screen" : "unspecified"
                 let drawingReferencesScreen = visual.needsScreen || ["это", "эту", "этой", "этого", "образц", "как на", "такой же", "показыва", "выделя", "this", "reference", "like"].contains { text.lowercased().contains($0) }
-                var initialScreen = createsDrawing && !drawingReferencesScreen ? nil : snapshot
+                var initialScreen = standaloneChat || createsDrawing && !drawingReferencesScreen ? nil : snapshot
                 if self.screenEnabled, self.computerEnabled, visual.scope == .wallpaper {
                     self.keepScreenClearForVisualResult = true
                     self.isConversationVisible = false
@@ -653,18 +654,18 @@ final class AppModel: ObservableObject {
                 } else if self.desktop.hasRevealedDesktop, !visual.needsScreen {
                     self.desktop.restoreDesktop()
                     self.keepScreenClearForVisualResult = false
-                    initialScreen = self.captureScreen(pointing:false)
+                    initialScreen = standaloneChat ? nil : self.captureScreen(pointing:false)
                 }
                 self.taskDetail = self.ui("Understanding", "Понимаю запрос")
                 var route = "chat"
-                if self.decisionsEnabled { route = (try? await self.client.route(text: text)) ?? "chat" }
+                if self.decisionsEnabled, !standaloneChat { route = (try? await self.client.route(text: text)) ?? "chat" }
                 try self.check(token)
                 let meaningfulGesture = initialScreen?.gestureLoopBounds != nil
                 let directFileTask = self.computerEnabled && FileAgentIntent.isDirectFileTask(text)
                     && !meaningfulGesture && !visual.requestsVisualMark
-                let explicitScreen = !webMode && !nativeLaunchOnly && !directFileTask && (visual.needsScreen || Self.requestNeedsScreen(text, route: route))
+                let explicitScreen = !standaloneChat && !webMode && !nativeLaunchOnly && !directFileTask && (visual.needsScreen || Self.requestNeedsScreen(text, route: route))
                 if !self.screenEnabled && ((!createsDrawing && explicitScreen) || (createsDrawing && drawingReferencesScreen)) { throw LiveError.screenDisabled }
-                let needsScreen = !webMode && !nativeLaunchOnly && !directFileTask && ScreenInputPolicy.needsScreen(origin:origin, screenEnabled:self.screenEnabled,
+                let needsScreen = !standaloneChat && !webMode && !nativeLaunchOnly && !directFileTask && ScreenInputPolicy.needsScreen(origin:origin, screenEnabled:self.screenEnabled,
                     createsDrawing:createsDrawing, drawingReferencesScreen:drawingReferencesScreen,
                     explicitlyNeedsScreen:explicitScreen, hasMeaningfulGesture:meaningfulGesture)
                 var currentScreen = needsScreen ? initialScreen : nil
@@ -682,8 +683,8 @@ final class AppModel: ObservableObject {
                     ? "A clean screenshot follows, together with the recorded cursor gesture geometry. All action coordinates are full screenshot pixels."
                     : (self.screenEnabled ? "No screenshot is attached yet. Use read_screen when this request needs the current Mac screen, an open window, visible text or the pointer. Do not ask the user to upload a screenshot when this tool is available."
                        : "Screen context is disabled in Doppiko settings. Do not claim to see or operate the screen; explain this setting if the request needs it.")
-                var parts: [[String:Any]] = [["type":"input_text", "text":text + "\n" + visual.promptHint + (self.desktop.hasRevealedDesktop ? "\nThe desktop wallpaper has now been revealed by temporarily hiding covering apps. Keep this scene visible; do not open a browser or activate another application to draw on it." : "") + "\n" + screenHint]]
-                if let target, let bundle = target.bundleIdentifier {
+                var parts: [[String:Any]] = [["type":"input_text", "text":standaloneChat ? text : text + "\n" + visual.promptHint + (self.desktop.hasRevealedDesktop ? "\nThe desktop wallpaper has now been revealed by temporarily hiding covering apps. Keep this scene visible; do not open a browser or activate another application to draw on it." : "") + "\n" + screenHint]]
+                if !standaloneChat, let target, let bundle = target.bundleIdentifier {
                     let metadata = ["bundleID": bundle, "name": target.localizedName ?? ""]
                     if let data = try? JSONSerialization.data(withJSONObject: metadata, options: .sortedKeys),
                        let encoded = String(data: data, encoding: .utf8) {
@@ -707,6 +708,7 @@ final class AppModel: ObservableObject {
                 }
                 var actionTarget = target
                 var recovery = ToolRecoveryPolicy()
+                var replyCompletion = AgentReplyCompletionPolicy()
                 var taskState = AgentTaskState(objective: gameTask.requiresContinuation ? gameObjective : text)
                 var verifiedGamePlanCount: Int?
                 var gameBookkeepingRounds = 0
@@ -763,13 +765,14 @@ final class AppModel: ObservableObject {
                         availableTools = webTask.finalOnly ? [] : BrowserAgent.schemas
                         if !webTask.finalOnly, self.webSearchEnabled, webSearchCalls < 3 { availableTools.append(["type": "web_search", "search_context_size": "low"]) }
                     }
+                    if standaloneChat { availableTools = [] }
                     self.streamingReply = ""
                     self.lastPayloadTools = !availableTools.isEmpty
                     self.writeDiagnostics(capture:currentScreen == nil ? "no image" : "image attached to request")
-                    let outputLimit: Int? = webMode ? 3072 : (focusedGame ? GameAgentRequestPolicy.outputTokens : (createsDrawing || directFileTask || fileToolContext != nil
+                    let outputLimit: Int? = standaloneChat ? 512 : (webMode ? 3072 : (focusedGame ? GameAgentRequestPolicy.outputTokens : (createsDrawing || directFileTask || fileToolContext != nil
                         ? 16384 : (visual.requestsVisualMark || canUseCanvas || currentScreen != nil || nativeUIContext != nil ? 8192 : nil)
-                    ))
-                    var requestInput: [[String: Any]] = webMode ? [["role": "user", "content": text]] : (focusedGame
+                    )))
+                    var requestInput: [[String: Any]] = standaloneChat || webMode ? [["role": "user", "content": text]] : (focusedGame
                         ? GameAgentRequestPolicy.context(objective: gameObjective, priorUserRequests: self.messages.dropLast().filter { $0.role == .user }.map(\.text))
                         : self.requestHistoryContext(query: text, includeEdits: currentScreen != nil))
                     if let recalledEdit { requestInput.append(["role":"user", "content":recalledEdit]) }
@@ -810,8 +813,9 @@ final class AppModel: ObservableObject {
                     let canvasInstructions = needsCanvasCreation
                         ? "\nThis request creates an artwork document. Call canvas_action now with action=create and 1–12 complete, valid, nonempty shapes for the requested subject. Include shapes in this first call; an empty window or prose promise is not an artwork. After creation, continue adding details as needed and verify the attached CURRENT DRAWING DOCUMENT render."
                         : ""
-                    let activeInstructions = webMode ? webTask.instructions + "\n" + requestProfile.systemInstructions
-                        : (focusedGame ? GameAgentRequestPolicy.instructions + "\n" + requestProfile.systemInstructions : requestInstructions + canvasInstructions)
+                    let activeInstructions = standaloneChat ? StandaloneChatPolicy.instructions + "\n" + requestProfile.systemInstructions
+                        : (webMode ? webTask.instructions + "\n" + requestProfile.systemInstructions
+                        : (focusedGame ? GameAgentRequestPolicy.instructions + "\n" + requestProfile.systemInstructions : requestInstructions + canvasInstructions))
                     let reply = try await self.client.respond(input: requestInput, tools: availableTools, instructions: activeInstructions,
                                                              reasoningEffort: (complex || recovery.failureCount > 0 || directFileTask || (self.computerEnabled && currentScreen != nil)) ? "low" : "none", maxOutputTokens: outputLimit,
                                                              requiredTool: webMode && !webTask.finalOnly && webTask.rounds == 0 && !webTask.hasOpened ? "web_action"
@@ -879,6 +883,16 @@ final class AppModel: ObservableObject {
                                 let blocker = taskState.steps.first(where: { $0.status == .blocked })?.observation
                                     ?? self.ui("The task still has unfinished or unverified steps.", "В задаче остались незавершённые или непроверенные шаги.")
                                 throw NSError(domain: "Doppiko.Agent", code: 2, userInfo: [NSLocalizedDescriptionKey: blocker])
+                            }
+                        }
+                        if continuation == nil {
+                            switch replyCompletion.finalDecision(text: reply.text, offeredTools: !availableTools.isEmpty, request: text) {
+                            case .allow: break
+                            case .continueWork(let hint): continuation = hint
+                            case .blocked:
+                                throw NSError(domain: "Doppiko.Reply", code: 1, userInfo: [NSLocalizedDescriptionKey:
+                                    self.ui("The model repeated a promise instead of returning a result. The task was not completed.",
+                                            "Модель повторила обещание вместо результата. Запрос не выполнен.")])
                             }
                         }
                         if let continuation {
@@ -1648,11 +1662,7 @@ final class AppModel: ObservableObject {
                 }
                 try self.check(token)
                 guard self.speechGeneration == generation, self.soundEnabled else { throw CancellationError() }
-                if output.streaming {
-                    if output.receivedFirstPCM && !self.streamedPlayer.isReadyToPlay {
-                        throw StreamedSpeechError.outputStopped
-                    }
-                } else {
+                if !output.streaming {
                     // A failed initial output graph can use the complete local
                     // audio once. Partially streamed audio is never replayed.
                     let fallback = try AVAudioPlayer(data: data)
@@ -1680,7 +1690,7 @@ final class AppModel: ObservableObject {
                 if output.streaming { self.streamedPlayer.appendPCM(bytes, utterance: text) }
             }, onFailure: { [weak self] error in
                 guard let self, self.operationID == token, self.speechGeneration == generation else { return }
-                self.lastError = self.ui("Text continues. Voice: ", "Текст продолжается. Озвучка: ") + self.runtimeCopy(error.localizedDescription)
+                self.lastError = self.ui("Text is ready. Voice: ", "Текст готов. Озвучка: ") + self.runtimeCopy(error.localizedDescription)
             })
         answerSpeech = coordinator
         return coordinator
@@ -1698,13 +1708,14 @@ final class AppModel: ObservableObject {
               speechGeneration == output.generation else { return }
         do {
             try check(token)
-            if output.streaming && streamedPlayer.receivedAudio {
+            if output.streaming, coordinator.utteranceCount > 0,
+               !coordinator.hasFailed || streamedPlayer.receivedAudio {
                 mode = .speaking
                 taskDetail = ui("Speaking", "Отвечаю")
                 try await streamedPlayer.finish()
             }
         } catch is CancellationError { }
-        catch { if operationID == token {
+        catch { if operationID == token, lastError == nil {
             lastError = ui("Text is ready. Voice: ", "Текст готов. Озвучка: ") + runtimeCopy(error.localizedDescription)
         } }
         guard operationID == token, speechGeneration == output.generation else { return }

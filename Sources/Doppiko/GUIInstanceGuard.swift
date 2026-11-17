@@ -70,7 +70,7 @@ enum DoppikoCommandLine {
     static let guiLaunchOptions: Set<String> = ["--hotkey-launch"]
     static let diagnosticModes: Set<String> = [
         "--calculator-preview", "--audio-smoke", "--microphone-check", "--response-check", "--file-check", "--game-input-check", "--independent-input-check", "--independent-input-fixture", "--multi-gesture-check", "--gesture-capture-smoke",
-        "--driver-smoke", "--gesture-smoke", "--desktop-smoke", "--model-smoke", "--app-agent-smoke", "--web-reader-smoke", "--web-research-smoke",
+        "--driver-smoke", "--gesture-smoke", "--desktop-smoke", "--model-smoke", "--app-agent-smoke", "--web-reader-smoke", "--web-research-smoke", "--speech-output-check", "--greeting-smoke",
         "--api-smoke", "--snapshot", "--screen-preview", "--wallpaper-preview", "--wallpaper-smoke", "--canvas-smoke", "--speech-transport-smoke", "--vision-smoke", "--trail-smoke", "--trail-capture-smoke", "--edit-memory-smoke", "--edit-memory-fixture"
     ]
 

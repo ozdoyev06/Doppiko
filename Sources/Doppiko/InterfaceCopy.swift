@@ -7,6 +7,10 @@ extension AppModel {
     func runtimeCopy(_ value: String) -> String {
         if profile.language == .russian {
             let voiceCopy: [String: String] = [
+                "The audio output changed or disconnected.": "Не удалось восстановить звук. Проверьте выбранные динамики или наушники; текст ответа сохранён.",
+                "The audio output isn't ready.": "Звуковой выход пока недоступен. Проверьте выбранные динамики или наушники.",
+                "Audio playback timed out.": "Воспроизведение звука не завершилось. Текст ответа сохранён.",
+                "OpenAI returned no audio.": "OpenAI не вернул звук. Текст ответа сохранён.",
                 "Voice activation is off": "Голосовой вызов выключен",
                 "Starting voice activation": "Включаю голосовой вызов",
                 "Preparing offline voice activation": "Подготовка локального распознавания",

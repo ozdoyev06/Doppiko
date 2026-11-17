@@ -18,6 +18,19 @@ struct DoppikoMain {
             exit(64)
         }
         let app = NSApplication.shared
+        if arguments.contains("--speech-output-check") {
+            Task { @MainActor in
+                let report = await StreamedSpeechPlayer.runNativeRouteRecoveryCheck()
+                if let data = try? JSONSerialization.data(withJSONObject: report, options: .sortedKeys),
+                   let text = String(data: data, encoding: .utf8) { print("SPEECH_OUTPUT_CHECK " + text) }
+                exit(report["passed"] as? Bool == true ? 0 : 1)
+            }
+            app.run(); return
+        }
+        if arguments.contains("--greeting-smoke") {
+            Task { @MainActor in let code = await LiveAPISmoke.runGreeting(); exit(code) }
+            app.run(); return
+        }
         if arguments.contains("--response-check") {
             Task { @MainActor in let code = await ResponseOfflineSmoke.run(); exit(code) }
             app.run(); return

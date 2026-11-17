@@ -4,6 +4,15 @@ import XCTest
 
 final class ProfileIntegrationTests: XCTestCase {
     @MainActor
+    func testAudioOutputFailureHasReadableRussianCopy() {
+        let model = AppModel(persistenceEnabled: false, networkEnabled: false)
+        model.profile.language = .russian
+        let message = model.runtimeCopy(StreamedSpeechError.outputStopped.localizedDescription)
+        XCTAssertTrue(message.contains("динамики или наушники"))
+        XCTAssertFalse(message.contains("disconnected"))
+    }
+
+    @MainActor
     func testReplayAndCompletionPreserveConversationKeyMetadataAndBudgetSettings() throws {
         let fixture = try ProfileDefaultsFixture()
         defer { fixture.remove() }

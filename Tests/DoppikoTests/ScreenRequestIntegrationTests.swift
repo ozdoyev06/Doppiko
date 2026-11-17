@@ -7,6 +7,43 @@ import XCTest
 
 final class ScreenRequestIntegrationTests: XCTestCase {
     @MainActor
+    func testVoiceGreetingDoesNotResumeAnEarlierScreenTaskOrAcceptAToolPromise() async throws {
+        let snapshot = try makeSnapshot()
+        let promise = "Принял. Сейчас проверю текущий экран и память (read_screen/edit_memory), вернусь с результатами и дальнейшими шагами."
+        var captures = 0
+        try await withModel(replies: [readScreenCall(), answer("На экране открыт прежний график TradingView."),
+                                     answer(promise), answer("Привет! Слышу вас.")], capture: { _ in
+            captures += 1; return snapshot
+        }) { model in
+            model.computerEnabled = true
+            model.send("Что видно на экране?", showConversation: false)
+            await finish(model)
+            XCTAssertNil(model.lastError)
+            captures = 0
+            let previousRequests = ScreenFixtureProtocol.requests.count
+            model.decisionsEnabled = true
+            model.send("Привет, проверка.", showConversation: false, inputOrigin: .voice)
+            await finish(model)
+            XCTAssertNil(model.lastError)
+            XCTAssertEqual(model.messages.last?.text, "Привет! Слышу вас.")
+            XCTAssertFalse(model.messages.contains { $0.role == .assistant && $0.text == promise })
+            XCTAssertEqual(captures, 0)
+            let requests = Array(ScreenFixtureProtocol.requests.dropFirst(previousRequests))
+            XCTAssertEqual(requests.count, 2, "Only the rejected promise needs one bounded correction; no Decisions request")
+            for request in requests {
+                XCTAssertTrue(toolNames(request).isEmpty)
+                XCTAssertTrue(imageURLs(request).isEmpty)
+                let inputValue = try XCTUnwrap(request["input"])
+                let input = String(decoding: try JSONSerialization.data(withJSONObject: inputValue), as: UTF8.self)
+                XCTAssertFalse(input.contains("TradingView"))
+                XCTAssertFalse(input.contains("read_screen"))
+                XCTAssertFalse(input.contains("edit_memory"))
+                XCTAssertEqual(request["max_output_tokens"] as? Int, 512)
+            }
+        }
+    }
+
+    @MainActor
     func testNativeAppLaunchWorksWithoutScreenAndRejectsAnUnexecutedPromise() async throws {
         let installed = ApplicationCandidate(name: "Motor Coast", bundleID: "app.zanderrroff.motorcoast.mac",
             url: URL(fileURLWithPath: "/Applications/Motor Coast.app"))
