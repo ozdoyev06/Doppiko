@@ -41,6 +41,39 @@ final class ScreenRequestIntegrationTests: XCTestCase {
     }
 
     @MainActor
+    func testVoiceComputerRequestKeepsBothGestureRegionsButOnlyOneCurrentImage() async throws {
+        var original = try makeSnapshot()
+        original.gestureRegions = [
+            .init(bounds: CGRect(x: 4, y: 5, width: 14, height: 12), samples: [], startedAt: 1, endedAt: 2),
+            .init(bounds: CGRect(x: 38, y: 20, width: 18, height: 14), samples: [], startedAt: 3, endedAt: 4)
+        ]
+        original.focusImages = [
+            .init(data: original.jpegData, region: CGRect(x: 2, y: 3, width: 20, height: 18), objectIndices: [1]),
+            .init(data: original.jpegData, region: CGRect(x: 34, y: 18, width: 26, height: 20), objectIndices: [2])
+        ]
+        let fresh = try makeSnapshot(red: 0.8)
+        var captures = 0
+        try await withModel(replies: [readScreenCall(), answer("Compared both objects")], capture: { _ in
+            captures += 1; return captures == 1 ? original : fresh
+        }, desktopAction: { _, _ in XCTFail("Read-only comparison must not inject input"); return "unused" }) { model in
+            model.computerEnabled = true
+            model.send("Compare both objects I circled on screen.", showConversation: false, inputOrigin: .voice)
+            await finish(model)
+            XCTAssertNil(model.lastError)
+            XCTAssertEqual(ScreenFixtureProtocol.requests.count, 2)
+            for (index, request) in ScreenFixtureProtocol.requests.enumerated() {
+                XCTAssertEqual(imageURLs(request), [index == 0 ? original.dataURL : fresh.dataURL])
+                let items = request["input"] as? [[String: Any]] ?? []
+                let text = items.flatMap { $0["content"] as? [[String: Any]] ?? [] }
+                    .compactMap { $0["text"] as? String }.joined(separator: "\n")
+                XCTAssertTrue(text.contains("Object 1: CLOSED LOOP"))
+                XCTAssertTrue(text.contains("Object 2: CLOSED LOOP"))
+                XCTAssertTrue((request["tools"] as? [[String: Any]] ?? []).contains { $0["type"] as? String == "computer" })
+            }
+        }
+    }
+
+    @MainActor
     func testFreshCorrectionFrameFollowsAnOlderClosedComputerPair() async throws {
         let initial = try makeSnapshot(red: 0.1), postAction = try makeSnapshot(red: 0.4), correction = try makeSnapshot(red: 0.9)
         var captures = 0
@@ -57,11 +90,10 @@ final class ScreenRequestIntegrationTests: XCTestCase {
             XCTAssertEqual(requests.count, 3)
             guard requests.count == 3 else { return }
             let items = try XCTUnwrap(requests[2]["input"] as? [[String: Any]])
-            let oldIndex = try XCTUnwrap(items.firstIndex { $0["type"] as? String == "computer_call_output" })
-            let latestIndex = try XCTUnwrap(items.lastIndex { item in
-                (item["content"] as? [[String: Any]] ?? []).contains { $0["image_url"] as? String == correction.dataURL }
-            })
-            XCTAssertLessThan(oldIndex, latestIndex, "A newer correction frame must not be shadowed by an older protocol image")
+            let receipt = try XCTUnwrap(items.first { $0["type"] as? String == "computer_call_output" })
+            XCTAssertEqual(receipt["call_id"] as? String, "ordered_frame")
+            XCTAssertEqual((receipt["output"] as? [String: Any])?["image_url"] as? String, correction.dataURL)
+            XCTAssertTrue(imageURLs(requests[2]).isEmpty, "The fresh frame belongs in the receipt, never a second image")
             XCTAssertEqual(model.messages.last?.text, "Проверено.")
         }
     }

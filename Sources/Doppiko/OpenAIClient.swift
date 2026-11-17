@@ -800,6 +800,8 @@ final class OpenAIClient {
         try rateLimitGate.check(model: Self.model)
         let key = try apiKey()
         ResponseTransportTrace.note("respond.key.ready")
+        let input = tools.contains(where: { $0["type"] as? String == "computer" })
+            ? try ComputerInputImagePolicy.normalized(input) : input
         let estimates = Self.inputEstimate(input)
         ResponseTransportTrace.note("respond.input.estimated")
         guard estimates.images <= 8, estimates.tokens <= 90_000 else { throw OpenAIError.inputLimit }
@@ -1620,8 +1622,10 @@ final class OpenAIClient {
         let code = identifier(apiError["code"]), type = identifier(apiError["type"])
         let parameter = identifier(apiError["param"])
         let message = apiError["message"] as? String ?? ""
-        let compatibility = message.contains("cannot be used with reasoning.effort 'minimal'") && message.contains("web_search")
-            ? "web_search_requires_reasoning" : "unknown"
+        let compatibility = message.contains("Computer tool cannot use multiple image inputs")
+            ? "computer_single_image_required"
+            : (message.contains("cannot be used with reasoning.effort 'minimal'") && message.contains("web_search")
+                ? "web_search_requires_reasoning" : "unknown")
         let header = http.value(forHTTPHeaderField: "Retry-After")
         let dateFormat = DateFormatter(); dateFormat.locale = Locale(identifier: "en_US_POSIX")
         dateFormat.timeZone = TimeZone(secondsFromGMT: 0); dateFormat.dateFormat = "EEE, dd MMM yyyy HH:mm:ss zzz"
@@ -1635,7 +1639,7 @@ final class OpenAIClient {
         }
         let suffix = retryAfter.flatMap { $0 > 0 ? ":\($0)" : nil } ?? ""
         let detail = http.statusCode == 429 ? code + suffix
-            : (http.statusCode == 400 ? "OpenAI отклонил параметры запроса. Причина сохранена в диагностике Doppiko."
+            : (http.statusCode == 400 ? (compatibility == "computer_single_image_required" ? "Computer Use принимает один снимок экрана на запрос." : "OpenAI отклонил параметр: \(parameter). Код: \(code).")
                : (http.statusCode >= 500 ? "Попробуйте позже." : "Проверьте настройки подключения."))
         return HTTPFailure(code: code, retryAfter: retryAfter, error: .service(http.statusCode, detail))
     }

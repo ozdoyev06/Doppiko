@@ -68,7 +68,9 @@ enum ComputerUseSmoke {
             try requireOwnedEnvironment(windows, state: state)
             var screen = try desktop.capture(includePointing: false)
             var input: [[String: Any]] = [["role": "user", "content": [
-                ["type": "input_text", "text": goal], ["type": "input_image", "image_url": screen.dataURL, "detail": "original"]
+                ["type": "input_text", "text": goal], ["type": "input_image", "image_url": screen.dataURL, "detail": "original"],
+                // Deliberate second image exercises the voice/gesture wire guard.
+                ["type": "input_image", "image_url": screen.dataURL, "detail": "original"]
             ]]]
             let client = OpenAIClient()
             for _ in 0..<4 {

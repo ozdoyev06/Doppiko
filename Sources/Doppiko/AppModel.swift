@@ -708,10 +708,7 @@ final class AppModel: ObservableObject {
                 if let image = currentScreen {
                     parts.append(["type":"input_text","text":image.gestureDescription])
                     parts.append(["type":"input_image", "image_url":image.dataURL, "detail":"original"])
-                    for zoom in image.allFocusImages.prefix(2) {
-                        parts.append(["type":"input_text","text":"Magnified indicated region follows. All coordinates remain in the full screenshot using the supplied mapping. Consider every indicated object when comparing."])
-                        parts.append(["type":"input_image","image_url":zoom.dataURL,"detail":"original"])
-                    }
+
                 }
                 var input: [[String:Any]] = [["role":"user", "content":parts]]
                 var providerContinuation: [[String: Any]] = []
@@ -816,6 +813,14 @@ final class AppModel: ObservableObject {
                     if gameTask.requiresContinuation { requestInput.append(["role": "user", "content": gameTask.continuationHint]) }
                     requestInput += providerContinuation
                     requestInput += input
+                    if step == 0, !computerAvailable, let image = currentScreen {
+                        for zoom in image.allFocusImages.prefix(2) {
+                            requestInput.append(["role": "user", "content": [
+                                ["type": "input_text", "text": "Magnified indicated region. Use the supplied full-screen coordinate mapping."],
+                                ["type": "input_image", "image_url": zoom.dataURL, "detail": "original"]
+                            ]])
+                        }
+                    }
                     if let canvasEvidence {
                         requestInput.append(canvasEvidence.message(windowVisible: self.drawingWorkspace.isVisible))
                         taskState.markObservationsPresented(surface: "canvas", revision: canvasEvidence.revision)
@@ -825,11 +830,18 @@ final class AppModel: ObservableObject {
                     taskState.markObservationsPresented()
                     execution.markReportsPresented()
                     if step > 0, !focusedGame, !webMode, let evidence = originalGestureEvidence {
-                        var reference: [[String: Any]] = [["type": "input_text", "text": "Original pointing evidence from the beginning of this same command. These are historical reference images of the indicated objects, not current desktop coordinates. Keep both objects for the comparison; only the current full screenshot is authoritative for actions.\n" + evidence.gestureDescription]]
-                        for image in evidence.allFocusImages.prefix(2) {
+                        let referenceHint = computerAvailable
+                            ? "Original pointing geometry from the beginning of this command. Keep all indicated objects and their order. These are historical coordinates; relocate objects in the CURRENT screenshot before acting.\n"
+                            : "Original pointing evidence from the beginning of this same command. These are historical reference images of the indicated objects, not current desktop coordinates. Keep both objects for the comparison; only the current full screenshot is authoritative for actions.\n"
+                        var reference: [[String: Any]] = [["type": "input_text", "text": referenceHint + evidence.gestureDescription]]
+                        for image in evidence.allFocusImages.prefix(computerAvailable ? 0 : 2) {
                             reference.append(["type": "input_image", "image_url": image.dataURL, "detail": "original"])
                         }
                         requestInput.append(["role": "user", "content": reference])
+                    }
+                    if computerAvailable {
+                        requestInput = try ComputerInputImagePolicy.normalized(requestInput,
+                            preferredImageURL: currentScreen?.dataURL)
                     }
                     let holdFinalSpeech = webMode || createsDrawing || gameTask.requiresContinuation || taskState.isActive || canvasInUse
                     let canvasInstructions = needsCanvasCreation
