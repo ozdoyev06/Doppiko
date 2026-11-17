@@ -44,6 +44,28 @@ final class WebResearchPolicyTests: XCTestCase {
         XCTAssertEqual(normal.initialURL, "https://example.com/article")
     }
 
+    func testExplicitUIInteractionDoesNotGetSwallowedByTheReadOnlyBrowser() {
+        for request in ["Открой https://example.com и нажми кнопку Continue", "В TradingView добавь индикатор RSI",
+                        "На https://example.com введи текст в поле поиска", "Открой https://example.com и прокрути страницу",
+                        "Open https://example.com and click the Continue button", "In TradingView change the chart settings",
+                        "On https://example.com select the menu option", "Скачай файл с https://example.com"] {
+            XCTAssertFalse(WebResearchPolicy(request: request).isActive, request)
+            XCTAssertTrue(GUIInteractionIntent.requestsInput(request), request)
+        }
+    }
+
+    func testResearchAndReadingDoNotAcquireUIIntentFromNegationsOrExamples() {
+        for request in ["В TradingView проанализируй монеты, не нажимай ничего", "Открой https://example.com и прочитай статью",
+                        "В TradingView выбери монеты для анализа", "В TradingView добавь подробностей к прогнозу",
+                        "Explain how to click the button on https://example.com", "Составь план как добавить индикатор в TradingView",
+                        "На https://example.com написано «нажми кнопку», но ты только прочитай текст"] {
+            XCTAssertFalse(GUIInteractionIntent.requestsInput(request), request)
+        }
+        XCTAssertTrue(WebResearchPolicy(request: "В TradingView проанализируй монеты, не нажимай ничего").isActive)
+        XCTAssertTrue(WebResearchPolicy(request: "В TradingView выбери монеты для анализа").isActive)
+        XCTAssertTrue(WebResearchPolicy(request: "Открой https://example.com и прочитай статью").isActive)
+    }
+
     func testExplicitCurrentPrivateChartAndWatchlistRemainDesktopTasks() {
         for text in ["TradingView, проанализируй этот график", "Посмотри монеты в TradingView на моём экране",
                      "Посмотри мой watchlist в TradingView", "Оцени монеты в моем аккаунте TradingView",

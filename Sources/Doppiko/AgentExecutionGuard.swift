@@ -91,13 +91,15 @@ struct AgentExecutionGuard {
     static func requestsAction(_ request: String) -> Bool {
         let text = normalized(request)
         guard !isExplanation(text), !isNegated(text) else { return false }
-        return text.range(of: #"(?<!\p{L})(?:откр(?:ой|ыть|ыл[аи]?)|запуст(?:и|ить|ил[аи]?)|перемести\p{L}*|переименуй|сохрани|введи|нажми|нарис\p{L}*|создай|покажи\s+где|open|launch|move|rename|save|type|click|draw|paint|create)(?!\p{L})"#, options: .regularExpression) != nil
+        return GUIInteractionIntent.requestsInput(request)
+            || text.range(of: #"(?<!\p{L})(?:откр(?:ой|ыть|ыл[аи]?)|запуст(?:и|ить|ил[аи]?)|перемести\p{L}*|переименуй|сохрани|введи|нажми|нарис\p{L}*|создай|покажи\s+где|open|launch|move|rename|save|type|click|draw|paint|create)(?!\p{L})"#, options: .regularExpression) != nil
     }
 
     static func isLaunchRequest(_ request: String) -> Bool {
         let text = normalized(request)
         guard !isExplanation(text), !isNegated(text) else { return false }
-        return text.range(of: #"(?<!\p{L})(?:откр(?:ой|ыть|ыл[аи]?)|запуст(?:и|ить|ил[аи]?)|open|launch)(?!\p{L})"#, options: .regularExpression) != nil
+        return !GUIInteractionIntent.hasAdditionalLaunchCommand(request)
+            && text.range(of: #"(?<!\p{L})(?:откр(?:ой|ыть|ыл[аи]?)|запуст(?:и|ить|ил[аи]?)|open|launch)(?!\p{L})"#, options: .regularExpression) != nil
             && !["сайт", "страниц", "вкладк", "файл", "папк", "чат", "диалог", "окно", "меню", "настройки", "документ", "картинк", "рисунок", "изображени", "поиск", "провер", "тест", "анализ", "команд", "скрипт", "website", "web page", "folder", "file", "tab", "http", "conversation", "window", "settings", "document", "image", "search", "test", "script"].contains(where: text.contains)
             && text.range(of: #"\.(?:pdf|png|jpe?g|txt|docx?|xlsx?|pages|numbers|svg)\b"#, options: .regularExpression) == nil
     }
@@ -106,7 +108,8 @@ struct AgentExecutionGuard {
         value.lowercased().replacingOccurrences(of: "ё", with: "е").split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
     }
     private static func isExplanation(_ text: String) -> Bool {
-        ["как ", "почему ", "объясни", "расскажи", "напиши инструкц", "составь инструкц", "дай инструкц", "скажи, как", "скажи как", "how ", "why ", "explain", "describe", "write instructions", "tell me how"].contains(where: text.hasPrefix)
+        GUIInteractionIntent.requestsGuidanceOnly(text)
+            || ["как ", "почему ", "объясни", "расскажи", "напиши инструкц", "составь инструкц", "дай инструкц", "скажи, как", "скажи как", "how ", "why ", "explain", "describe", "write instructions", "tell me how"].contains(where: text.hasPrefix)
     }
     private func launchMatchesRequest(arguments: [String: Any], result: String) -> Bool {
         guard let data = result.data(using: .utf8), let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],

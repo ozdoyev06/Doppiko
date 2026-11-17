@@ -7,6 +7,7 @@ extension AppModel {
     func runtimeCopy(_ value: String) -> String {
         if profile.language == .russian {
             let voiceCopy: [String: String] = [
+                "The computer coordinates do not match the current screenshot. Inspect a fresh screen before acting.": "Координаты не соответствуют текущему снимку экрана. Действия не выполнены.",
                 "The audio output changed or disconnected.": "Не удалось восстановить звук. Проверьте выбранные динамики или наушники; текст ответа сохранён.",
                 "The audio output isn't ready.": "Звуковой выход пока недоступен. Проверьте выбранные динамики или наушники.",
                 "Audio playback timed out.": "Воспроизведение звука не завершилось. Текст ответа сохранён.",

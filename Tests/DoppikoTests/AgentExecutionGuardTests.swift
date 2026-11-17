@@ -2,6 +2,29 @@ import XCTest
 @testable import Doppiko
 
 final class AgentExecutionGuardTests: XCTestCase {
+    func testCompoundLaunchKeepsLaterUIAndDownloadCommandsAvailable() {
+        for request in ["Открой Telegram и нажми кнопку поиска", "Открой Preview и выбери Карандаш",
+                        "Open Calculator and type 2+2", "Open Preview and select Pencil", "Открой Safari и скачай файл",
+                        "Открой приложение и сохрани проект", "Launch Safari and download the file",
+                        "Открой Telegram и отправь сообщение", "Open Telegram and send a message"] {
+            XCTAssertFalse(AgentExecutionGuard.isLaunchRequest(request), request)
+        }
+        for request in ["Открой Калькулятор", "Запусти Telegram", "Open Preview", "Launch Safari"] {
+            XCTAssertTrue(AgentExecutionGuard.isLaunchRequest(request), request)
+        }
+        XCTAssertTrue(AgentExecutionGuard.requestsAction("В TradingView добавь индикатор RSI"))
+    }
+
+    func testNegatedAndGuidanceOnlyInputDoesNotAuthorizeActions() {
+        for request in ["В TradingView не нажимай ничего", "Do not click any button", "Дай план: открой Telegram и нажми кнопку",
+                        "Составь план как открыть Preview и выбрать инструмент", "Explain how to open Calculator and click a button"] {
+            XCTAssertFalse(GUIInteractionIntent.requestsInput(request), request)
+            XCTAssertFalse(AgentExecutionGuard.requestsAction(request), request)
+            XCTAssertFalse(AgentExecutionGuard.isLaunchRequest(request), request)
+        }
+        XCTAssertFalse(GUIInteractionIntent.hasAdditionalLaunchCommand("Прочитай «нажми кнопку» как пример"))
+    }
+
     private let launchRequest = "Запусти Motor Coast"
     private let failedLaunch = "Native launch failed: the requested identifier is not installed."
     private let launched = #"{"status":"launched","succeeded":true,"query":"Motor Coast","application":{"name":"MotorCoast","bundleID":"app.zanderrroff.motorcoast.mac","processID":714},"requiresObservation":true,"taskComplete":false}"#

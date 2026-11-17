@@ -18,7 +18,7 @@ enum GameAgentRequestPolicy {
 
     static func tools(_ tools: [[String: Any]]) -> [[String: Any]] {
         let allowed: Set<String> = ["game_input", "task_state", "read_screen", "read_ui", "desktop_action", "request_confirmation", "app_action"]
-        return tools.filter { allowed.contains($0["name"] as? String ?? "") }
+        return tools.filter { $0["type"] as? String == "computer" || allowed.contains($0["name"] as? String ?? "") }
     }
 
     static func context(objective: String, priorUserRequests: [String]) -> [[String: Any]] {

@@ -6,6 +6,143 @@ import XCTest
 @testable import Doppiko
 
 final class ScreenRequestIntegrationTests: XCTestCase {
+    private func computerReply(_ id: String, actions: [[String: Any]], checks: [[String: Any]] = []) -> [String: Any] {
+        ["id": "resp_" + id, "status": "completed", "usage": ["input_tokens": 100, "output_tokens": 10],
+         "output": [["type": "computer_call", "id": "cu_" + id, "call_id": id,
+                     "status": "completed", "actions": actions, "pending_safety_checks": checks]]]
+    }
+
+    @MainActor
+    func testFreshCorrectionFrameFollowsAnOlderClosedComputerPair() async throws {
+        let initial = try makeSnapshot(red: 0.1), postAction = try makeSnapshot(red: 0.4), correction = try makeSnapshot(red: 0.9)
+        var captures = 0
+        try await withModel(replies: [computerReply("ordered_frame", actions: [["type": "click", "x": 20, "y": 15]]),
+                                     answer("Сейчас проверю результат."), answer("Проверено.")], capture: { _ in
+            captures += 1
+            return captures == 1 ? initial : captures == 2 ? postAction : correction
+        }, desktopAction: { _, _ in "Click completed." }) { model in
+            model.computerEnabled = true
+            model.send("Нажми кнопку Verify", showConversation: false)
+            await finish(model)
+            XCTAssertNil(model.lastError)
+            let requests = ScreenFixtureProtocol.requests
+            XCTAssertEqual(requests.count, 3)
+            guard requests.count == 3 else { return }
+            let items = try XCTUnwrap(requests[2]["input"] as? [[String: Any]])
+            let oldIndex = try XCTUnwrap(items.firstIndex { $0["type"] as? String == "computer_call_output" })
+            let latestIndex = try XCTUnwrap(items.lastIndex { item in
+                (item["content"] as? [[String: Any]] ?? []).contains { $0["image_url"] as? String == correction.dataURL }
+            })
+            XCTAssertLessThan(oldIndex, latestIndex, "A newer correction frame must not be shadowed by an older protocol image")
+            XCTAssertEqual(model.messages.last?.text, "Проверено.")
+        }
+    }
+
+    @MainActor
+    func testMixedComputerAndFunctionCallsAreRejectedBeforeAnyNativeSideEffect() async throws {
+        let snapshot = try makeSnapshot()
+        var mixed = computerReply("mixed_computer", actions: [["type": "click", "x": 20, "y": 15]])
+        var output = try XCTUnwrap(mixed["output"] as? [[String: Any]])
+        output.insert(["type": "function_call", "name": "desktop_action", "call_id": "before_computer",
+                       "arguments": "{\"action\":\"click\",\"x\":20,\"y\":15}"], at: 0)
+        mixed["output"] = output
+        var actions = 0
+        try await withModel(replies: [mixed], capture: { _ in snapshot }, desktopAction: { _, _ in
+            actions += 1; return "Must not execute."
+        }) { model in
+            model.computerEnabled = true
+            model.send("Нажми кнопку Verify", showConversation: false)
+            await finish(model)
+            XCTAssertNotNil(model.lastError)
+            XCTAssertEqual(actions, 0)
+            XCTAssertEqual(model.completedActions, 0)
+        }
+    }
+
+    @MainActor
+    func testBuiltinComputerExecutesNativeActionThenReturnsFreshScreenshotWithOriginalCallID() async throws {
+        let before = try makeSnapshot(), after = try makeSnapshot(red: 0.8)
+        var changed = false, actions: [[String: Any]] = []
+        try await withModel(replies: [computerReply("native_click", actions: [["type": "click", "button": "left", "x": 20, "y": 15]]), answer("Нажато.")],
+                            capture: { _ in changed ? after : before }, desktopAction: { args, _ in
+            actions.append(args); changed = true; return "Owned native click completed."
+        }) { model in
+            model.computerEnabled = true
+            model.send("Нажми кнопку Verify", showConversation: false, inputOrigin: .voice)
+            await finish(model)
+            XCTAssertNil(model.lastError)
+            XCTAssertEqual(model.messages.last?.text, "Нажато.")
+            XCTAssertEqual(actions.count, 1)
+            XCTAssertEqual(actions.first?["action"] as? String, "click")
+            let requests = ScreenFixtureProtocol.requests
+            XCTAssertEqual(requests.count, 2)
+            guard requests.count == 2 else { return }
+            XCTAssertTrue((requests[0]["tools"] as? [[String: Any]] ?? []).contains { $0["type"] as? String == "computer" })
+            let input = try XCTUnwrap(requests[1]["input"] as? [[String: Any]])
+            let call = try XCTUnwrap(input.first { $0["type"] as? String == "computer_call" })
+            let output = try XCTUnwrap(input.first { $0["type"] as? String == "computer_call_output" })
+            XCTAssertEqual(call["call_id"] as? String, "native_click")
+            XCTAssertEqual(output["call_id"] as? String, "native_click")
+            let screenshot = try XCTUnwrap(output["output"] as? [String: Any])
+            XCTAssertEqual(screenshot["type"] as? String, "computer_screenshot")
+            XCTAssertEqual(screenshot["image_url"] as? String, after.dataURL)
+            XCTAssertNotEqual(screenshot["image_url"] as? String, before.dataURL)
+            XCTAssertEqual(screenshot["detail"] as? String, "original")
+            XCTAssertTrue(imageURLs(requests[1]).isEmpty, "The protocol output carries the image once")
+            XCTAssertEqual(requests[1]["store"] as? Bool, false)
+        }
+    }
+
+    @MainActor
+    func testComputerInputWithoutAFrameIsDeferredUntilARealScreenshotExists() async throws {
+        let snapshot = try makeSnapshot()
+        var actions = 0
+        let click: [[String: Any]] = [["type": "click", "button": "left", "x": 20, "y": 15]]
+        try await withModel(replies: [computerReply("before_frame", actions: click), computerReply("after_frame", actions: click), answer("Verified.")],
+                            capture: { _ in snapshot }, desktopAction: { _, _ in
+            actions += 1; return "Native click completed."
+        }) { model in
+            model.computerEnabled = true
+            model.send("Выбери Verify", showConversation: false)
+            await finish(model)
+            XCTAssertNil(model.lastError)
+            XCTAssertEqual(actions, 1, "The first call must not click blindly")
+            let requests = ScreenFixtureProtocol.requests
+            XCTAssertEqual(requests.count, 3)
+            guard requests.count == 3 else { return }
+            XCTAssertTrue(imageURLs(requests[0]).isEmpty)
+            let second = try XCTUnwrap(requests[1]["input"] as? [[String: Any]])
+            XCTAssertEqual(second.first { $0["type"] as? String == "computer_call_output" }?["call_id"] as? String, "before_frame")
+            let text = String(decoding: try JSONSerialization.data(withJSONObject: second), as: UTF8.self)
+            XCTAssertTrue(text.contains("No action was performed"))
+            XCTAssertEqual(model.messages.last?.text, "Verified.")
+        }
+    }
+
+    @MainActor
+    func testComputerSafetyCheckWaitsForApprovalAndDenialSendsNoInput() async throws {
+        let snapshot = try makeSnapshot()
+        var actions = 0
+        try await withModel(replies: [computerReply("needs_approval", actions: [["type": "click", "x": 20, "y": 15]],
+            checks: [["id": "check_owned", "code": "test_confirmation", "message": "Confirm the owned fixture action?"]])],
+                            capture: { _ in snapshot }, desktopAction: { _, _ in
+            actions += 1; return "Must not execute."
+        }) { model in
+            model.computerEnabled = true
+            model.send("Нажми кнопку Verify", showConversation: false)
+            let deadline = Date().addingTimeInterval(3)
+            while model.pendingApproval == nil, model.isBusy, Date() < deadline { try await Task.sleep(for: .milliseconds(5)) }
+            XCTAssertTrue(model.pendingApproval?.contains("Confirm the owned fixture") == true)
+            XCTAssertEqual(actions, 0)
+            model.rejectPendingAction()
+            await finish(model)
+            XCTAssertNil(model.lastError)
+            XCTAssertEqual(actions, 0)
+            XCTAssertEqual(ScreenFixtureProtocol.requests.count, 1)
+            XCTAssertFalse(model.isBusy)
+        }
+    }
+
     @MainActor
     func testVoiceGreetingDoesNotResumeAnEarlierScreenTaskOrAcceptAToolPromise() async throws {
         let snapshot = try makeSnapshot()

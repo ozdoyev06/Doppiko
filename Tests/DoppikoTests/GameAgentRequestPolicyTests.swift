@@ -14,12 +14,14 @@ final class GameAgentRequestPolicyTests: XCTestCase {
         all += ApplicationAgent.schemas
         all += AgentTaskState.schemas
         all.append(["type": "web_search"])
+        all.append(["type": "computer"])
         let names = Set(GameAgentRequestPolicy.tools(all).compactMap { $0["name"] as? String })
         XCTAssertTrue(names.isSuperset(of: ["game_input", "desktop_action", "read_screen", "read_ui", "app_action", "task_state", "request_confirmation"]))
         XCTAssertFalse(names.contains("file_action"))
         XCTAssertFalse(names.contains("canvas_action"))
         XCTAssertFalse(names.contains("edit_memory"))
         XCTAssertEqual(GameAgentRequestPolicy.tools(all).filter { $0["type"] as? String == "web_search" }.count, 0)
+        XCTAssertEqual(GameAgentRequestPolicy.tools(all).filter { $0["type"] as? String == "computer" }.count, 1)
         XCTAssertLessThan(GameAgentRequestPolicy.instructions.utf8.count, 4000)
         XCTAssertEqual(GameAgentRequestPolicy.outputTokens, 2048)
     }

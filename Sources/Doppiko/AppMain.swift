@@ -18,6 +18,10 @@ struct DoppikoMain {
             exit(64)
         }
         let app = NSApplication.shared
+        if arguments.contains("--computer-use-smoke") {
+            Task { @MainActor in let code = await ComputerUseSmoke.run(); exit(code) }
+            app.run(); return
+        }
         if arguments.contains("--speech-output-check") {
             Task { @MainActor in
                 let report = await StreamedSpeechPlayer.runNativeRouteRecoveryCheck()

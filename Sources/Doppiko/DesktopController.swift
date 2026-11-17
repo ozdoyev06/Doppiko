@@ -633,6 +633,9 @@ final class DesktopController: ObservableObject {
             heldButton = nil
             aiPointer.setPhase(.idle)
             lastAction = "Перетаскивание"
+        case "wait":
+            try await pause(0.5)
+            lastAction = t("Ready", "Готов")
         default: throw DesktopError.invalidAction("неизвестная команда \(kind.prefix(40))")
         }
         try await pause(0.12)
@@ -710,7 +713,7 @@ final class DesktopController: ObservableObject {
         guard let actions = action["actions"] as? [[String: Any]], (1...8).contains(actions.count) else {
             throw DesktopError.invalidAction("группа должна содержать от 1 до 8 действий")
         }
-        let allowed = Set(["clear", "draw", "open_app", "click", "double_click", "doubleclick", "move", "scroll", "key", "keypress", "type", "typing", "type_text", "drag", "point"])
+        let allowed = Set(["clear", "draw", "open_app", "click", "double_click", "doubleclick", "move", "scroll", "key", "keypress", "type", "typing", "type_text", "drag", "point", "wait"])
         for item in actions {
             let kind = ((item["type"] ?? item["action"]) as? String ?? "").lowercased()
             guard allowed.contains(kind) else { throw DesktopError.invalidAction("вложенные группы и неизвестные действия запрещены") }

@@ -40,7 +40,8 @@ struct WebResearchPolicy {
         let currentAnalysis = market && text.range(of: #"(?:^|[.!?;,]\s*|\s+(?:и|and)\s+)(?:проанализируй|оцени|посмотри|сделай\s+прогноз|дай\s+прогноз|analyze|analyse|review|forecast)(?!\p{L})"#,
                                                    options: .regularExpression) != nil
         let online = ["онлайн", "интернет", "сайте", "online", "on the web"].contains(where: text.contains)
-        isActive = !privateChart && !(tradingView && explicitURL == nil && explanation && !currentAnalysis)
+        isActive = !privateChart && !GUIInteractionIntent.requestsInput(request)
+            && !(tradingView && explicitURL == nil && explanation && !currentAnalysis)
             && (tradingView || explicitURL != nil || market && analysis && online)
         isMarketAnalysis = isActive && market && analysis
         initialURL = isActive ? (explicitURL ?? (tradingView

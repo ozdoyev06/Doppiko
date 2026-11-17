@@ -5,19 +5,17 @@ import CryptoKit
 import ImageIO
 
 enum OpenAIModels {
-    // Cheapest compatible Standard models, verified 2026-11-16. Never promote
-    // a failed request to a more expensive general-purpose model.
-    static let assistant = assistantModel(on: Date())
-    static let displayName = assistant == "gpt-5-nano" ? "GPT-5 nano" : "GPT-6 Luna"
+    // Explicit user selection. Auxiliary audio/routing models keep their own
+    // economy contracts; errors never silently change the assistant model.
+    static let assistant = "gpt-6.1-terra"
+    static let displayName = "GPT-6.1 Terra"
     static let routing = "gpt-6-luna" // Optional Decisions supports Luna only.
     static let transcription = transcriptionModel(on: Date())
     static let speech = speechModel(on: Date())
     static let realtimeSpeech = "gpt-realtime-2.1-mini"
     static let legacySpeech = "gpt-4o-mini-tts-2025-12-15"
 
-    static func assistantModel(on date: Date) -> String {
-        date < cutoff(2026, 12, 11) ? "gpt-5-nano" : "gpt-6-luna"
-    }
+    static func assistantModel(on _: Date) -> String { assistant }
     static func transcriptionModel(on date: Date) -> String {
         date < cutoff(2027, 2, 26) ? "gpt-4o-mini-transcribe-2025-12-15" : "gpt-transcribe"
     }
@@ -52,7 +50,7 @@ struct AIModelRates {
         if model == OpenAIModels.routing {
             return AIModelRates(input: 0.10, cachedInput: 0.01, cacheWrite: 0.125, output: 0.50)
         }
-        // Retain historical Terra accounting for existing usage records.
+        // Terra Standard pricing; also retain it for historical Terra records.
         return AIModelRates(input: 1, cachedInput: 0.05, cacheWrite: 1.25, output: 5)
     }
 }
@@ -184,10 +182,15 @@ struct AIReply {
     let usage: AIUsage
     let citations: [AICitation]
     let searchCallCount: Int
+    /// Opaque provider items required when store=false computer turns continue.
+    /// They remain in the current operation, never public text or diagnostics.
+    let continuationItems: [[String: Any]]
     init(text: String, calls: [AIToolCall], responseID: String?, usage: AIUsage,
-         citations: [AICitation] = [], searchCallCount: Int = 0) {
+         citations: [AICitation] = [], searchCallCount: Int = 0,
+         continuationItems: [[String: Any]] = []) {
         self.text = text; self.calls = calls; self.responseID = responseID; self.usage = usage
         self.citations = citations; self.searchCallCount = searchCallCount
+        self.continuationItems = continuationItems
     }
 }
 
@@ -257,9 +260,10 @@ enum AIResponseDecoder {
         var text: [String] = []
         var calls: [AIToolCall] = []
         var citations: [AICitation] = []
+        var callIDs = Set<String>()
         for item in output {
             let type = item["type"] as? String
-            if ["message", "function_call"].contains(type ?? ""),
+            if ["message", "function_call", "computer_call"].contains(type ?? ""),
                let itemStatus = item["status"] as? String, itemStatus != "completed" {
                 throw OpenAIError.responseIncomplete
             }
@@ -287,17 +291,27 @@ enum AIResponseDecoder {
             if type == "function_call" {
                 guard let name = item["name"] as? String, !name.isEmpty,
                       let callID = item["call_id"] as? String, !callID.isEmpty,
+                      callIDs.insert(callID).inserted,
                       let args = item["arguments"] as? String, let data = args.data(using: .utf8),
                       let arguments = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else {
                     throw OpenAIError.invalidToolArguments
                 }
                 calls.append(AIToolCall(name: name, arguments: arguments, callID: callID))
             }
+            if type == "computer_call" {
+                guard item["status"] as? String == "completed" else { throw OpenAIError.responseIncomplete }
+                let computer: ComputerUseCall
+                do { computer = try ComputerUseCall(item: item) }
+                catch { throw OpenAIError.invalidToolArguments }
+                guard callIDs.insert(computer.callID).inserted else { throw OpenAIError.invalidToolArguments }
+                calls.append(AIToolCall(name: "computer", arguments: item, callID: computer.callID))
+            }
         }
         guard !text.isEmpty || !calls.isEmpty else { throw OpenAIError.invalidResponse }
         return AIReply(text: text.joined(separator: "\n"), calls: calls, responseID: json["id"] as? String,
                        usage: AIUsage(json: json["usage"] as? [String: Any] ?? [:]), citations: citations,
-                       searchCallCount: AIWebSearchPricing.counts(in: json).search)
+                       searchCallCount: AIWebSearchPricing.counts(in: json).search,
+                       continuationItems: output.filter { ["reasoning", "computer_call", "function_call"].contains($0["type"] as? String ?? "") })
     }
 }
 
@@ -753,7 +767,8 @@ final class OpenAIClient {
                 if contextTokenEstimate.count > 40 { contextTokenEstimate = [id: contextTokenEstimate[id]!] }
             }
             return AIReply(text: reply.text, calls: reply.calls, responseID: reply.responseID,
-                           usage: totalUsage, citations: reply.citations, searchCallCount: reply.searchCallCount)
+                           usage: totalUsage, citations: reply.citations, searchCallCount: reply.searchCallCount,
+                           continuationItems: reply.continuationItems)
         }
     }
 
@@ -776,7 +791,9 @@ final class OpenAIClient {
                                  requiredTool: String?, streaming: Bool) throws -> PreparedResponse {
         try Task.checkCancellation()
         if let requiredTool {
-            guard tools.contains(where: { $0["type"] as? String == "function" && $0["name"] as? String == requiredTool }) else {
+            let offered = requiredTool == "computer" && tools.contains(where: { $0["type"] as? String == "computer" })
+                || tools.contains(where: { $0["type"] as? String == "function" && $0["name"] as? String == requiredTool })
+            guard offered else {
                 throw OpenAIError.inputLimit
             }
         }
@@ -803,12 +820,18 @@ final class OpenAIClient {
         if Self.model.hasPrefix("gpt-5-nano") { payload["text"] = ["verbosity": "low"] }
         if let previousResponseID { payload["previous_response_id"] = previousResponseID }
         if !tools.isEmpty { payload["tools"] = tools; payload["parallel_tool_calls"] = false }
-        if let requiredTool { payload["tool_choice"] = ["type": "function", "name": requiredTool] }
+        if let requiredTool {
+            payload["tool_choice"] = requiredTool == "computer" && tools.contains(where: { $0["type"] as? String == "computer" })
+                ? ["type": "computer"] : ["type": "function", "name": requiredTool]
+        }
         for tool in tools where tool["type"] as? String != "function" {
             payload["max_tool_calls"] = 1
             break
         }
-        if AIWebSearchPricing.isEnabled(in: tools) { payload["include"] = ["web_search_call.action.sources"] }
+        var include: [String] = []
+        if AIWebSearchPricing.isEnabled(in: tools) { include.append("web_search_call.action.sources") }
+        if tools.contains(where: { $0["type"] as? String == "computer" }) { include.append("reasoning.encrypted_content") }
+        if !include.isEmpty { payload["include"] = include }
         if let instructions, !instructions.isEmpty { payload["instructions"] = instructions }
         if streaming { payload["stream"] = true }
         ResponseTransportTrace.note("respond.payload.ready")
@@ -1626,7 +1649,7 @@ final class OpenAIClient {
             visited += 1
             guard visited <= maximumNodes else { return (max(90_001, textBytes + imageTokens), images) }
             if let dictionary = value as? [String: Any] {
-                if dictionary["type"] as? String == "input_image" {
+                if ["input_image", "computer_screenshot"].contains(dictionary["type"] as? String ?? "") {
                     images += 1
                     imageTokens += imageTokenEstimate(dataURL: dictionary["image_url"] as? String)
                     continue
