@@ -13,6 +13,34 @@ final class ScreenRequestIntegrationTests: XCTestCase {
     }
 
     @MainActor
+    func testChartAnnotationCanZoomWithComputerBeforeMarkingFreshPixels() async throws {
+        let before = try makeSnapshot(), after = try makeSnapshot(red: 0.7)
+        var captures = 0, performed: [[String: Any]] = []
+        try await withModel(replies: [computerReply("chart_zoom", actions: [
+            ["type": "scroll", "x": 20, "y": 15, "scroll_y": -100, "scroll_x": 0, "keys": ["CTRL"]]]),
+            toolCall("desktop_action", ["action": "draw", "shape": "circle", "x": 20, "y": 15, "width": 20, "height": 15]),
+            answer("Отметил видимый паттерн.")], capture: { _ in
+                captures += 1; return captures == 1 ? before : after
+            }, desktopAction: { args, snapshot in
+                performed.append(args)
+                if args["action"] as? String == "draw" { XCTAssertEqual(snapshot.dataURL, after.dataURL) }
+                return "Action completed."
+            }) { model in
+                model.computerEnabled = true
+                model.send("В TradingView приблизь график и обведи паттерн на экране", showConversation: false)
+                await finish(model)
+                XCTAssertNil(model.lastError)
+                XCTAssertEqual(performed.count, 2)
+                XCTAssertEqual(performed.first?["keys"] as? [String], ["CTRL"])
+                XCTAssertGreaterThanOrEqual(captures, 3)
+                for request in ScreenFixtureProtocol.requests {
+                    XCTAssertTrue((request["tools"] as? [[String: Any]] ?? []).contains { $0["type"] as? String == "computer" })
+                    XCTAssertFalse(toolNames(request).contains("web_action"))
+                }
+            }
+    }
+
+    @MainActor
     func testFreshCorrectionFrameFollowsAnOlderClosedComputerPair() async throws {
         let initial = try makeSnapshot(red: 0.1), postAction = try makeSnapshot(red: 0.4), correction = try makeSnapshot(red: 0.9)
         var captures = 0

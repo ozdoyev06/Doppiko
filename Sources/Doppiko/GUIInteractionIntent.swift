@@ -21,13 +21,13 @@ enum GUIInteractionIntent {
         for pattern in [#"(?s)```.*?(?:```|$)"#, #"`[^`\n]*`|«[^»]*»|“[^”]*”|\"[^\"\n]*\""#, #"https?://[^\s<>]+"#] {
             text = text.replacingOccurrences(of: pattern, with: " ", options: .regularExpression)
         }
-        let direct = #"(?:нажми(?:те)?|нажимай(?:те)?|нажать|кликни(?:те)?|кликнуть|щелкни(?:те)?|введи(?:те)?|вводи(?:те)?|ввести|впиши(?:те)?|заполни(?:те)?|заполнить|прокрути(?:те)?|прокрутить|пролистай(?:те)?|перетащи(?:те)?|перетащить|скачай(?:те)?|click|press|type|fill|scroll|drag|download)"#
-        let conditional = #"(?:выбери(?:те)?|выбрать|добавь(?:те)?|добавить|измени(?:те)?|изменить|поменяй(?:те)?|select|choose|add|change)"#
+        let direct = #"(?:нажми(?:те)?|нажимай(?:те)?|нажать|кликни(?:те)?|кликнуть|щелкни(?:те)?|введи(?:те)?|вводи(?:те)?|ввести|впиши(?:те)?|заполни(?:те)?|заполнить|прокрути(?:те)?|прокрутить|пролистай(?:те)?|перетащи(?:те)?|перетащить|скачай(?:те)?|приблизь(?:те)?|отдали(?:те)?|увеличь(?:те)?|уменьши(?:те)?|масштабируй(?:те)?|обведи(?:те)?|click|press|type|fill|scroll|drag|download|zoom|annotate|highlight|circle)"#
+        let conditional = #"(?:покажи(?:те)?|show|выбери(?:те)?|выбрать|добавь(?:те)?|добавить|измени(?:те)?|изменить|поменяй(?:те)?|select|choose|add|change)"#
         let otherLaunchCommand = #"(?:сохрани(?:те)?|перемести(?:те)?|переименуй(?:те)?|удали(?:те)?|закрой(?:те)?|нарисуй(?:те)?|поверни(?:те)?|увеличь(?:те)?|отправь(?:те)?|отправить|save|move|rename|delete|close|draw|rotate|zoom|send|submit)"#
         let verb = requiresUITarget ? "(?:" + direct + "|" + conditional + ")"
             : "(?:" + direct + "|" + conditional + "|" + otherLaunchCommand + ")"
         guard let expression = try? NSRegularExpression(pattern: "(?<!\\p{L})" + verb + "(?!\\p{L})") else { return false }
-        let uiReference = #"(?<!\p{L})(?:кнопк\p{L}*|поле|поля|полю|меню|индикатор\p{L}*|настройк\p{L}*|вкладк\p{L}*|переключател\p{L}*|галочк\p{L}*|флаж\p{L}*|чекбокс\p{L}*|панел\p{L}*|пункт\p{L}*|контакт\p{L}*|button\p{L}*|field\p{L}*|menu\p{L}*|indicator\p{L}*|setting\p{L}*|tab\p{L}*|dropdown\p{L}*|checkbox\p{L}*|toggle\p{L}*|toolbar\p{L}*|dialog\p{L}*|option\p{L}*|rsi|macd)(?!\p{L})"#
+        let uiReference = #"(?<!\p{L})(?:график\p{L}*|паттерн\p{L}*|курсор\p{L}*|chart\p{L}*|pattern\p{L}*|cursor\p{L}*|кнопк\p{L}*|поле|поля|полю|меню|индикатор\p{L}*|настройк\p{L}*|вкладк\p{L}*|переключател\p{L}*|галочк\p{L}*|флаж\p{L}*|чекбокс\p{L}*|панел\p{L}*|пункт\p{L}*|контакт\p{L}*|button\p{L}*|field\p{L}*|menu\p{L}*|indicator\p{L}*|setting\p{L}*|tab\p{L}*|dropdown\p{L}*|checkbox\p{L}*|toggle\p{L}*|toolbar\p{L}*|dialog\p{L}*|option\p{L}*|rsi|macd)(?!\p{L})"#
         let hasUIReference = text.range(of: uiReference, options: .regularExpression) != nil
         let clauses = text.replacingOccurrences(of: #"\s+(?:но|а|but|instead)\s+"#, with: ";", options: .regularExpression)
             .components(separatedBy: CharacterSet(charactersIn: ".!?;,\n"))

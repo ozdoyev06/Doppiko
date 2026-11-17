@@ -215,6 +215,20 @@ enum AssistantPointerSmoke {
             guard desktop.completedCursorTraceCount == countBeforeText + 1,
                   state.windowMouseDowns == downCountBeforeDrawing else { throw CheckError.delivery("text_annotation_not_completed") }
             report["textAnnotationCompleted"] = true
+            action = point; action["action"] = "scroll"; action["delta_y"] = -80; action["keys"] = ["CTRL"]
+            try await perform(action, at: [target], stage: "modified_scroll")
+            guard state.lastScrollModifiers.contains(.control) else { throw CheckError.delivery("scroll_modifier_missing") }
+            action["keys"] = []
+            try await perform(action, at: [target], stage: "unmodified_scroll")
+            guard !state.lastScrollModifiers.contains(.control) else { throw CheckError.delivery("scroll_modifier_leaked") }
+            report["modifiedScrollDeliveredAndReleased"] = true
+            desktop.setCompanionEnabled(true)
+            desktop.beginTask()
+            try await Task.sleep(nanoseconds: 350_000_000)
+            guard desktop.hasAICursor, desktop.isSystemCursorRestored else { throw CheckError.delivery("idle_companion_missing") }
+            report["idleCompanionVisible"] = true
+            desktop.setCompanionEnabled(false)
+
             report["passed"] = state.cursorObserved && desktop.cursorPreferences.controlMode == .assistant
             if report["passed"] as? Bool != true { report["reason"] = "assistant_pointer_not_observed" }
             report["stage"] = "complete"
@@ -285,6 +299,7 @@ enum AssistantPointerSmoke {
         var clickCounts: [Int] = []
         var dragDistance: Double = 0, scrollDelta: Double = 0
         var dragStart: CGPoint?
+        var lastScrollModifiers: NSEvent.ModifierFlags = []
         var monitoring = false, cancelled = false, cursorObserved = false
         var cancelReason: String?
         var operation: Task<String, Error>?
@@ -359,6 +374,7 @@ enum AssistantPointerSmoke {
         }
         override func scrollWheel(with event: NSEvent) {
             guard let state, state.accept(event) else { return }
+            state.lastScrollModifiers = event.modifierFlags
             state.scrolls += 1; state.scrollDelta += Double(event.scrollingDeltaY)
         }
         override func draw(_ dirtyRect: NSRect) {

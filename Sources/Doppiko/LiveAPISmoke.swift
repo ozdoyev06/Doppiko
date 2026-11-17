@@ -140,22 +140,28 @@ enum LiveAPISmoke {
     static func runCanvas() async -> Int32 {
         let ledger = BudgetLedger.shared, started = Date(), cost = BudgetLedger.shared.estimatedSpent
         let previousCap = ledger.taskLimit, previousCapEnabled = ledger.taskLimitEnabled
-        ledger.taskLimit = min(previousCap, 0.05); ledger.taskLimitEnabled = true
+        ledger.taskLimit = previousCapEnabled ? min(previousCap, 0.15) : 0.15; ledger.taskLimitEnabled = true
         defer { ledger.taskLimit = previousCap; ledger.taskLimitEnabled = previousCapEnabled }
         let model = AppModel(persistenceEnabled:false,networkEnabled:true)
         model.isKeyConfigured = KeychainStore.containsKey()
         model.screenEnabled = false; model.computerEnabled = true
         model.decisionsEnabled = false; model.soundEnabled = false
-        defer { model.stop() }
+        let workspace = DrawingWorkspace.shared
+        let originalCursorUpdate = workspace.onCursorUpdate
+        var cursorSamples = 0
+        workspace.onCursorUpdate = { sample in
+            originalCursorUpdate?(sample)
+            if sample != nil { cursorSamples += 1 }
+        }
+        defer { workspace.onCursorUpdate = originalCursorUpdate; model.stop() }
         print("CANVAS_SMOKE START actual_app_pipeline")
-        model.send("любой детский красивый рисунок: домик, дерево, солнце и цветы. Используй 12–18 простых цветных фигур. Создай на отдельном чистом холсте, ничего не меняй в открытых документах.",showConversation:false)
+        model.send("Нарисуй симпатичного слоника курсором на отдельном чистом холсте. Закончи простую композицию одним компактным вызовом, проверь результат и ответь кратко. Ничего не меняй в открытых документах.",showConversation:false)
         var modes = Set<String>()
         while model.isBusy && Date().timeIntervalSince(started) < 75 {
             modes.insert(model.mode.rawValue)
-            if ledger.estimatedSpent - cost > 0.05 { model.stop(); break }
+            if ledger.estimatedSpent - cost > 0.15 { model.stop(); break }
             try? await Task.sleep(nanoseconds:30_000_000)
         }
-        let workspace = DrawingWorkspace.shared
         let directory = FileManager.default.urls(for:.applicationSupportDirectory,in:.userDomainMask)[0].appendingPathComponent("Doppiko/Diagnostics")
         var imageSaved = false
         if workspace.shapeCount > 0 {
@@ -165,8 +171,9 @@ enum LiveAPISmoke {
                 imageSaved = true
             } catch { }
         }
-        let passed = !model.isBusy && model.lastError == nil && workspace.isVisible && workspace.shapeCount >= 8 && imageSaved
+        let passed = !model.isBusy && model.lastError == nil && workspace.isVisible && workspace.shapeCount >= 5 && imageSaved && cursorSamples > 0 && workspace.renderedCursorFrames > 0
         let fields: [String:Any] = ["passed":passed,"shapes":workspace.shapeCount,"imageSaved":imageSaved,"canvasVisible":workspace.isVisible,
+                                   "cursorSamples":cursorSamples,"renderedCursorFrames":workspace.renderedCursorFrames,"lowPower":ProcessInfo.processInfo.isLowPowerModeEnabled,
                                    "voicePlaybackObserved":modes.contains("speaking"),"estimatedUSD":ledger.estimatedSpent-cost,
                                    "seconds":Date().timeIntervalSince(started),"hasError":model.lastError != nil,
                                    "statusMetadata":UserDefaults.standard.dictionary(forKey:"doppiko.lastResponseMetadata") ?? [:]]

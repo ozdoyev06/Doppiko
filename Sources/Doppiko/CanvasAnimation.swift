@@ -170,3 +170,9 @@ enum CanvasTextProgress {
         return String(text.prefix(count))
     }
 }
+
+/// Energy saving lowers refresh frequency, never suppresses task feedback.
+/// Explicit accessibility Reduce Motion still disables animated strokes.
+enum CanvasPresentationPolicy {
+    static func frameInterval(lowPower: Bool) -> TimeInterval { lowPower ? 1.0 / 30 : 1.0 / 60 }
+}

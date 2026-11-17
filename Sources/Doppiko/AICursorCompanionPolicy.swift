@@ -7,14 +7,15 @@ struct AICursorCompanionOwnership {
     var enabled = false
     var actionOwned = false
     var userPointing = false
+    var canvasDrawing = false
     var suspensionDepth = 0
     var environmentAvailable = true
 
     var followsHardware: Bool {
-        enabled && !actionOwned && !userPointing && suspensionDepth == 0 && environmentAvailable
+        enabled && !actionOwned && !userPointing && !canvasDrawing && suspensionDepth == 0 && environmentAvailable
     }
     var mayPresent: Bool {
-        (enabled || actionOwned) && !userPointing && suspensionDepth == 0 && environmentAvailable
+        (enabled || actionOwned) && !userPointing && !canvasDrawing && suspensionDepth == 0 && environmentAvailable
     }
 }
 

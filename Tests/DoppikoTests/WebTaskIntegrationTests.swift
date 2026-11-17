@@ -3,7 +3,7 @@ import XCTest
 @testable import Doppiko
 
 final class WebTaskIntegrationTests: XCTestCase {
-    private let request = "TradingView смотреть монеты прогнозировать все"
+    private let request = "Проанализируй монеты онлайн https://www.tradingview.com/markets/cryptocurrencies/prices-all/"
     private let pageURL = "https://www.tradingview.com/markets/cryptocurrencies/prices-all/"
 
     private func tool(_ action: String, id: String) -> [String: Any] {

@@ -17,7 +17,7 @@ enum AICursorSize: String, Codable, CaseIterable, Identifiable {
     case small, medium, large
     var id: String { rawValue }
     var scale: CGFloat {
-        switch self { case .small: return 0.80; case .medium: return 1; case .large: return 1.28 }
+        switch self { case .small: return 0.66; case .medium: return 1; case .large: return 1.28 }
     }
     var title: String {
         switch self { case .small: return "S"; case .medium: return "M"; case .large: return "L" }
@@ -65,14 +65,14 @@ enum AICursorControlMode: String, Codable, CaseIterable, Identifiable {
 /// computer-action consent remain owned by the controller in either mode.
 struct AICursorPreferences: Codable, Equatable {
     var style: AICursorStyle = .cursor
-    var size: AICursorSize = .medium
+    var size: AICursorSize = .small
     var showsCaptions = true
     var controlMode: AICursorControlMode = .assistant
 
     var showsAssistantPointer: Bool { controlMode.showsAssistantPointer }
     var usesSystemInput: Bool { controlMode.usesSystemInput }
 
-    init(style: AICursorStyle = .cursor, size: AICursorSize = .medium,
+    init(style: AICursorStyle = .cursor, size: AICursorSize = .small,
          showsCaptions: Bool = true, controlMode: AICursorControlMode = .assistant) {
         self.style = style; self.size = size
         self.showsCaptions = showsCaptions; self.controlMode = controlMode.normalized
@@ -82,7 +82,7 @@ struct AICursorPreferences: Codable, Equatable {
     init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
         self.init(style: (try? values.decode(AICursorStyle.self, forKey: .style)) ?? .cursor,
-                  size: (try? values.decode(AICursorSize.self, forKey: .size)) ?? .medium,
+                  size: (try? values.decode(AICursorSize.self, forKey: .size)) ?? .small,
                   showsCaptions: (try? values.decode(Bool.self, forKey: .showsCaptions)) ?? true,
                   controlMode: (try? values.decode(AICursorControlMode.self, forKey: .controlMode)) ?? .assistant)
     }

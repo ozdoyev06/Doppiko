@@ -82,6 +82,17 @@ final class AICursorCompanionTests: XCTestCase {
         XCTAssertFalse(state.mayPresent, "The user's selection gesture must stay unobstructed")
     }
 
+    func testCanvasNibOwnsPresentationWithoutLeavingDesktopCompanionSuspended() {
+        var state = AICursorCompanionOwnership()
+        state.enabled = true
+        state.canvasDrawing = true
+        XCTAssertFalse(state.followsHardware)
+        XCTAssertFalse(state.mayPresent)
+        state.canvasDrawing = false
+        XCTAssertTrue(state.followsHardware)
+        XCTAssertTrue(state.mayPresent)
+    }
+
     func testNestedCaptureAndLockSuspendBothActionAndIdlePresentation() {
         var state = AICursorCompanionOwnership()
         state.enabled = true

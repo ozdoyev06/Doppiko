@@ -26,6 +26,7 @@ final class DrawingWorkspace: NSObject, NSWindowDelegate {
     var hasDocument: Bool { window != nil }
     private(set) var revision = 0
     var shapeCount: Int { document.shapes.count }
+    var renderedCursorFrames: Int { canvas?.renderedCursorFrames ?? 0 }
     var isVisible: Bool { window?.isVisible == true && window?.isMiniaturized == false }
 
     func perform(_ arguments: [String: Any]) async throws -> String {
@@ -46,6 +47,7 @@ final class DrawingWorkspace: NSObject, NSWindowDelegate {
             makeWindowIfNeeded()
             if changed { revision += 1 }
             window?.title = "Doppiko — " + title
+            revealWindow()
             duration = canvas?.setShapes(document.shapes, animatingFrom: 0) ?? 0
             added = shapes.count
         case "add":
@@ -54,6 +56,7 @@ final class DrawingWorkspace: NSObject, NSWindowDelegate {
             let previousCount = document.shapes.count
             try document.add(shapes)
             revision += 1
+            revealWindow()
             duration = canvas?.setShapes(document.shapes, animatingFrom: previousCount) ?? 0
             added = shapes.count
         case "clear":
@@ -67,7 +70,7 @@ final class DrawingWorkspace: NSObject, NSWindowDelegate {
         default:
             throw CanvasValidationError.invalid("action must be create, add, clear, undo, inspect or reveal.")
         }
-        if action != "inspect" { revealWindow() }
+        if !["inspect", "create", "add"].contains(action) { revealWindow() }
         refreshControls()
         if duration > 0 {
             do { try await Task.sleep(nanoseconds: UInt64(duration * 1_000_000_000)) }
@@ -277,6 +280,9 @@ private final class DrawingCanvasView: NSView {
     private var presentation = CanvasAnimationFrame(progress: [], activeShapeIndex: nil, cursorPoint: nil, isDrawing: false)
     private var startedAt: TimeInterval = 0
     private var animationTimer: Timer?
+    private let nibView = AIPointerView(frame: .zero)
+    private var nibPreferences = AICursorPreferences()
+    private(set) var renderedCursorFrames = 0
     override var isFlipped: Bool { true }
     override var isOpaque: Bool { true }
 
@@ -284,12 +290,17 @@ private final class DrawingCanvasView: NSView {
         animationTimer?.invalidate(); animationTimer = nil
         onCursorUpdate?(nil)
         self.shapes = shapes
+        if nibView.superview == nil { addSubview(nibView) }
+        nibView.isHidden = true
+        renderedCursorFrames = 0
+        if let data = UserDefaults.standard.data(forKey: "doppiko.cursorPreferences.v1"),
+           let preferences = try? JSONDecoder().decode(AICursorPreferences.self, from: data) { nibPreferences = preferences }
+        window?.contentView?.layoutSubtreeIfNeeded()
         startedAt = ProcessInfo.processInfo.systemUptime
         let profile = DoppikoUserProfile.load()
         let reducedMotion = profile.motion.reducesMotion
             || UserDefaults.standard.bool(forKey: "doppiko.reducedMotion")
             || NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
-            || ProcessInfo.processInfo.isLowPowerModeEnabled
         let textEnds = Dictionary(uniqueKeysWithValues: shapes.indices.compactMap { index -> (Int, CGPoint)? in
             shapes[index].kind == .text ? (index, CanvasRenderer.textCursorPoint(for: shapes[index], progress: 1)) : nil
         })
@@ -299,7 +310,7 @@ private final class DrawingCanvasView: NSView {
         presentation = timeline.frame(at: 0)
         let duration = timeline.duration
         if duration > 0 {
-            let timer = Timer(timeInterval: 1.0 / 60, repeats: true) { [weak self] _ in
+            let timer = Timer(timeInterval: CanvasPresentationPolicy.frameInterval(lowPower: ProcessInfo.processInfo.isLowPowerModeEnabled), repeats: true) { [weak self] _ in
                 MainActor.assumeIsolated {
                     guard let self else { return }
                     let elapsed = ProcessInfo.processInfo.systemUptime - self.startedAt
@@ -318,20 +329,22 @@ private final class DrawingCanvasView: NSView {
     func finishAnimation() {
         animationTimer?.invalidate(); animationTimer = nil
         presentation = timeline.frame(at: .infinity)
+        nibView.isHidden = true
         onCursorUpdate?(nil)
         needsDisplay = true
     }
 
     private func publishCursor() {
-        guard let window, NSApp.isActive, window.isKeyWindow, window.isVisible,
-              !window.isMiniaturized, window.isOnActiveSpace, window.occlusionState.contains(.visible),
+        guard let window, window.isVisible, !window.isMiniaturized,
               !isHiddenOrHasHiddenAncestor, let index = presentation.activeShapeIndex,
-              let logical = presentation.cursorPoint else { onCursorUpdate?(nil); return }
+              let logical = presentation.cursorPoint else { nibView.isHidden = true; onCursorUpdate?(nil); return }
         // Glyph advance is measured with the same text layout used to paint
         // the visible prefix, rather than guessing from character count.
         let nib = presentation.isDrawing && shapes[index].kind == .text
             ? CanvasRenderer.textCursorPoint(for: shapes[index], progress: presentation.progress[index]) : logical
         guard let point = CanvasViewGeometry.viewPoint(for: nib, bounds: bounds) else { onCursorUpdate?(nil); return }
+        nibView.showCanvasNib(at: point, preferences: nibPreferences, drawing: presentation.isDrawing,
+                              elapsed: CanvasPresentationPolicy.frameInterval(lowPower: ProcessInfo.processInfo.isLowPowerModeEnabled))
         let screen = window.convertPoint(toScreen: convert(point, to: nil))
         guard let quartz = CanvasViewGeometry.quartzPoint(fromAppKitScreen: screen,
             mainDisplayHeight: CGDisplayBounds(CGMainDisplayID()).height) else { onCursorUpdate?(nil); return }
@@ -341,6 +354,7 @@ private final class DrawingCanvasView: NSView {
     override func draw(_ dirtyRect: NSRect) {
         NSColor(calibratedWhite: 0.93, alpha: 1).setFill(); bounds.fill()
         CanvasRenderer.draw(Array(zip(shapes, presentation.progress)), in: CanvasViewGeometry.drawingRect(in: bounds))
+        if !nibView.isHidden, presentation.cursorPoint != nil { renderedCursorFrames += 1 }
     }
 }
 

@@ -3,6 +3,15 @@ import XCTest
 @testable import Doppiko
 
 final class CanvasAnimationTests: XCTestCase {
+    func testLowPowerKeepsVisibleStrokeFeedbackAtThirtyFramesPerSecond() throws {
+        let shape = try line(from: [20, 40], to: [800, 600])
+        let timeline = CanvasAnimationTimeline(shapes: [shape], animatingFrom: 0, reducedMotion: false)
+        let interval = CanvasPresentationPolicy.frameInterval(lowPower: true)
+        XCTAssertEqual(interval, 1.0 / 30)
+        XCTAssertGreaterThan(timeline.duration, interval)
+        XCTAssertNotNil(timeline.frame(at: interval).cursorPoint)
+    }
+
     func testStrokeTipMatchesThePaintedPrefixByDistanceRatherThanVertexCount() throws {
         let points = [CGPoint(x: 0, y: 0), CGPoint(x: 10, y: 0), CGPoint(x: 10, y: 90)]
         XCTAssertEqual(CanvasStrokeGeometry.prefix(points, progress: 0.5).last, CGPoint(x: 10, y: 40))

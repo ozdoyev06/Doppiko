@@ -76,7 +76,6 @@ struct ComputerUseCall {
                 let required: Set<String> = ["type", "x", "y"]
                 let allowed: Set<String> = type == "move" ? ["type", "x", "y", "keys"] : ["type", "x", "y", "button", "keys"]
                 try Self.keys(action, required: required, allowed: allowed)
-                try Self.noPointerModifiers(action)
                 let point = try Self.point(action); coordinates.append(point)
                 var leaf: [String: Any] = ["action": type, "x": point.0, "y": point.1]
                 if type != "move" {
@@ -91,18 +90,22 @@ struct ComputerUseCall {
                     // click_method is intentionally absent, including on a
                     // double click: the native driver's existing policy wins.
                 }
+                let modifiers = try PointerModifiers.parse(action["keys"])
+                if !modifiers.isEmpty { leaf["keys"] = modifiers }
                 leaves.append(leaf); input = true
             case "scroll":
                 try Self.keys(action, required: ["type", "x", "y", "scroll_x", "scroll_y"],
                               allowed: ["type", "x", "y", "scroll_x", "scroll_y", "keys"])
-                try Self.noPointerModifiers(action)
                 let point = try Self.point(action); coordinates.append(point)
                 let dx = try Self.integer(action["scroll_x"], limit: 1200, signed: true)
                 let dy = try Self.integer(action["scroll_y"], limit: 1200, signed: true)
                 guard dx != 0 || dy != 0 else { throw ComputerUseError.invalidArguments }
                 // Both API and native leaf use positive-down deltas; the
                 // native CGEvent boundary performs the required sign inversion.
-                leaves.append(["action": "scroll", "x": point.0, "y": point.1, "delta_x": dx, "delta_y": dy])
+                var leaf: [String: Any] = ["action": "scroll", "x": point.0, "y": point.1, "delta_x": dx, "delta_y": dy]
+                let modifiers = try PointerModifiers.parse(action["keys"])
+                if !modifiers.isEmpty { leaf["keys"] = modifiers }
+                leaves.append(leaf)
                 input = true
             case "keypress":
                 try Self.keys(action, required: ["type", "keys"])
@@ -121,7 +124,6 @@ struct ComputerUseCall {
                 leaves.append(["action": "type", "text": text]); input = true
             case "drag":
                 try Self.keys(action, required: ["type", "path"], allowed: ["type", "path", "keys"])
-                try Self.noPointerModifiers(action)
                 guard let path = action["path"] as? [[String: Any]], (2...64).contains(path.count) else {
                     throw ComputerUseError.invalidArguments
                 }
@@ -131,7 +133,10 @@ struct ComputerUseCall {
                     let point = try Self.point(element); coordinates.append(point)
                     translated.append(["x": point.0, "y": point.1])
                 }
-                leaves.append(["action": "drag", "path": translated]); input = true
+                var leaf: [String: Any] = ["action": "drag", "path": translated]
+                let modifiers = try PointerModifiers.parse(action["keys"])
+                if !modifiers.isEmpty { leaf["keys"] = modifiers }
+                leaves.append(leaf); input = true
             case "wait":
                 try Self.keys(action, required: ["type"])
                 leaves.append(["action": "wait"]) // Fixed 0.5 s in the native driver.
@@ -177,11 +182,6 @@ struct ComputerUseCall {
     private static func keys(_ value: [String: Any], required: Set<String>, allowed: Set<String>? = nil) throws {
         let keys = Set(value.keys)
         guard required.isSubset(of: keys), keys.isSubset(of: allowed ?? required) else { throw ComputerUseError.invalidArguments }
-    }
-    private static func noPointerModifiers(_ value: [String: Any]) throws {
-        if let keys = value["keys"], !(keys is NSNull) {
-            guard let keys = keys as? [String], keys.isEmpty else { throw ComputerUseError.unsupportedAction }
-        }
     }
     private static func integer(_ value: Any?, limit: Int, signed: Bool = false) throws -> Int {
         guard let value = value as? NSNumber, CFGetTypeID(value) != CFBooleanGetTypeID(),

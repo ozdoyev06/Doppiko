@@ -8,6 +8,22 @@ final class ComputerUseCallTests: XCTestCase {
          "actions": actions, "pending_safety_checks": checks]
     }
 
+    func testPointerModifiersSurviveNativeTranslationAndRejectNonModifiers() throws {
+        for action: [String: Any] in [
+            ["type": "click", "x": 20, "y": 30, "keys": ["Shift"]],
+            ["type": "scroll", "x": 20, "y": 30, "scroll_x": 0, "scroll_y": -100, "keys": ["Control"]],
+            ["type": "drag", "path": [["x": 10, "y": 10], ["x": 20, "y": 20]], "keys": ["Option"]]
+        ] {
+            let call = try ComputerUseCall(item: item([action]))
+            let keys = try XCTUnwrap(call.nativeArguments?["keys"] as? [String])
+            XCTAssertEqual(keys.count, 1)
+            XCTAssertFalse(PointerModifiers.flags(keys).isEmpty)
+        }
+        XCTAssertThrowsError(try PointerModifiers.parse(["SHIFT", "Shift"]))
+        XCTAssertThrowsError(try PointerModifiers.parse(["A"]))
+        XCTAssertEqual(PointerModifiers.flags([]).rawValue, 0)
+    }
+
     func testClickThenTypePreservesOrderedNativeBatchWithoutClickMethodOrCodeExecution() throws {
         let call = try ComputerUseCall(item: item([
             ["type": "click", "button": "left", "x": 405, "y": 157],
@@ -65,7 +81,7 @@ final class ComputerUseCallTests: XCTestCase {
             ["type": "move", "x": Double.nan, "y": 1],
             ["type": "move", "x": -1, "y": 1],
             ["type": "click", "x": 1, "y": 1, "button": "back"],
-            ["type": "click", "x": 1, "y": 1, "keys": ["CMD"]],
+            ["type": "click", "x": 1, "y": 1, "keys": ["A"]],
             ["type": "click", "x": 1, "y": 1, "javascript": "buy()"],
             ["type": "keypress", "keys": ["CTRL"]],
             ["type": "keypress", "keys": ["CMD", "A", "A"]],

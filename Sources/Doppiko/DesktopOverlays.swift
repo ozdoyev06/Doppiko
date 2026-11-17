@@ -103,6 +103,13 @@ final class DesktopAIPointer {
         systemCursorHidden = shouldHide
     }
 
+    func setCanvasDrawing(_ drawing: Bool) {
+        guard ownership.canvasDrawing != drawing else { return }
+        ownership.canvasDrawing = drawing
+        if !drawing, ownership.followsHardware { returnToCompanion() }
+        applyVisibility()
+    }
+
     func setUserPointing(_ pointing: Bool) {
         ownership.userPointing = pointing
         if pointing { applyVisibility() }
@@ -284,7 +291,7 @@ final class DesktopAIPointer {
         guard preferences.controlMode.showsAssistantPointer, active, ownership.mayPresent,
               !reducedMotion, animationTimer == nil else { return }
         lastAnimationTime = ProcessInfo.processInfo.systemUptime
-        let timer = Timer(timeInterval: 1.0 / 60, repeats: true) { [weak self] _ in
+        let timer = Timer(timeInterval: CanvasPresentationPolicy.frameInterval(lowPower: ProcessInfo.processInfo.isLowPowerModeEnabled), repeats: true) { [weak self] _ in
             MainActor.assumeIsolated {
                 guard let self else { return }
                 let now = ProcessInfo.processInfo.systemUptime
@@ -419,7 +426,7 @@ final class DesktopAIPointer {
 }
 
 @MainActor
-private final class AIPointerView: NSView {
+final class AIPointerView: NSView {
     static let captionFont = NSFont.systemFont(ofSize: 10.5, weight: .medium)
     private var preferences = AICursorPreferences()
     private var tip = CGPoint(x: 8, y: 8)
@@ -434,6 +441,25 @@ private final class AIPointerView: NSView {
     private var releaseUntil: TimeInterval = 0
     private var indicationStartedAt: TimeInterval?
     override var isFlipped: Bool { true }
+
+    /// A canvas nib is ordinary clipped window content. It remains attached to
+    /// its stroke even when another Doppiko window owns keyboard focus.
+    func showCanvasNib(at point: CGPoint, preferences: AICursorPreferences,
+                       drawing: Bool, elapsed: TimeInterval) {
+        let previous = frame.origin
+        configure(preferences: preferences)
+        reducedMotion = false
+        tip = CGPoint(x: 6, y: 6)
+        frame = CGRect(x: point.x - 6, y: point.y - 6,
+                       width: 40 * preferences.size.scale + 12, height: 44 * preferences.size.scale + 12)
+        pose.visibility = 1
+        setPhase(drawing ? .dragging : .moving)
+        noteMotion(delta: CGPoint(x: frame.minX - previous.x, y: frame.minY - previous.y))
+        _ = advance(now: ProcessInfo.processInfo.systemUptime, elapsed: elapsed)
+        isHidden = !preferences.showsAssistantPointer
+    }
+
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
 
     func configure(preferences: AICursorPreferences) {
         guard self.preferences != preferences else { return }

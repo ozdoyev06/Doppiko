@@ -4,6 +4,33 @@ import XCTest
 
 final class DrawingWorkspaceTests: XCTestCase {
     @MainActor
+    func testCanvasPublishesAndPaintsItsNibWithoutIncludingItInTheSavedArtwork() async throws {
+        _ = NSApplication.shared
+        try XCTSkipIf(NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+            || DoppikoUserProfile.load().motion.reducesMotion
+            || UserDefaults.standard.bool(forKey: "doppiko.reducedMotion"), "Explicit Reduce Motion disables animated ink")
+        let policy = NSApp.activationPolicy()
+        NSApp.setActivationPolicy(.regular)
+        defer { NSApp.setActivationPolicy(policy) }
+        let workspace = DrawingWorkspace(), title = "Nib fixture " + UUID().uuidString
+        var samples = 0
+        workspace.onCursorUpdate = { if $0 != nil { samples += 1 } }
+        defer {
+            if let window = NSApp.windows.first(where: { $0.title == "Doppiko — " + title }) {
+                window.delegate = nil; window.orderOut(nil); window.close()
+            }
+        }
+        let shapes: [[String: Any]] = (0..<8).map { index in
+            ["type": "ellipse", "x": 40 + index * 100, "y": 100, "width": 90, "height": 180, "stroke": "#161616"]
+        }
+        _ = try await workspace.perform(["action": "create", "title": title, "shapes": shapes])
+        XCTAssertGreaterThan(samples, 0, "A nonempty animated document must publish a moving nib")
+        XCTAssertGreaterThan(workspace.renderedCursorFrames, 0, "The nib must actually be painted inside the document view")
+        XCTAssertEqual(try workspace.snapshotPNGData(), try CanvasSnapshotRenderer.pngData(for: CanvasShape.parseBatch(shapes)),
+                       "The presentation cursor must never be exported as artwork")
+    }
+
+    @MainActor
     func testDocumentSnapshotIsOpaqueAndUsesTopLeftCoordinatesWithoutAWindow() throws {
         let top = try rectangle(x: 20, y: 30, fill: "#E02030")
         let bottom = try rectangle(x: 820, y: 560, fill: "#2040D0")

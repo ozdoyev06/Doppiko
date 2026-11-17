@@ -9,7 +9,7 @@ final class AICursorPreferencesTests: XCTestCase {
             let preferences = try JSONDecoder().decode(AICursorPreferences.self, from: Data(json.utf8))
             XCTAssertEqual(preferences.controlMode, .assistant)
             XCTAssertEqual(preferences.style, .cursor)
-            XCTAssertEqual(preferences.size, .medium)
+            XCTAssertEqual(preferences.size, .small)
             XCTAssertTrue(preferences.showsCaptions)
         }
         XCTAssertEqual(AICursorPreferences().controlMode, .assistant)

@@ -3,7 +3,7 @@ import XCTest
 @testable import Doppiko
 
 final class WebResearchPolicyTests: XCTestCase {
-    private let request = "TradingView смотреть монеты прогнозировать все"
+    private let request = "Проанализируй монеты онлайн https://www.tradingview.com/markets/cryptocurrencies/prices-all/"
     private let url = "https://www.tradingview.com/markets/cryptocurrencies/prices-all/"
     private func report(action: String = "open", status: String = "ready", text: String = "Bitcoin BTC price, market capitalization and the source update time.",
                         source: String = "https://www.tradingview.com/markets/cryptocurrencies/prices-all/",
@@ -17,12 +17,12 @@ final class WebResearchPolicyTests: XCTestCase {
         .init(url: url, title: "Market source", startIndex: 0, endIndex: 1)
     }
 
-    func testExactBroadTradingViewRequestUsesPublicCoinPageAndBoundedDefaults() {
+    func testExplicitPublicResearchUsesRequestedURLAndBoundedEvidence() {
         let policy = WebResearchPolicy(request: request)
         XCTAssertTrue(policy.isActive)
         XCTAssertTrue(policy.isMarketAnalysis)
         XCTAssertEqual(policy.initialURL, url)
-        for detail in ["BTC", "ETH", "SOL", "1D", "4H", "3–6", "150 words", "conditional", "uncertainty", "partial", "do not invent", "not orders"] {
+        for detail in ["representative", "3–6", "150 words", "conditional", "uncertainty", "partial", "do not invent", "not orders"] {
             XCTAssertTrue(policy.instructions.contains(detail), detail)
         }
         XCTAssertTrue(policy.instructions.contains("Initial navigation target"))
@@ -31,8 +31,17 @@ final class WebResearchPolicyTests: XCTestCase {
         XCTAssertTrue(policy.shouldRequestMoreEvidence)
     }
 
+
+    func testServiceNameAndChartGesturesNeverSelectAReadOnlyRenderer() {
+        for request in ["TradingView смотреть монеты прогнозировать все", "Покажи курсором паттерны в TradingView",
+                        "Покажи паттерны на https://www.tradingview.com/chart/", "Приблизь график в TradingView",
+                        "Zoom in on https://example.com/chart", "Circle the pattern on https://example.com/chart"] {
+            XCTAssertFalse(WebResearchPolicy(request: request).isActive, request)
+        }
+    }
+
     func testTradingViewHomepageAndPublicURLKeepTheirSpecificNavigationTarget() {
-        XCTAssertEqual(WebResearchPolicy(request: "Открой TradingView").initialURL, "https://www.tradingview.com/")
+        XCTAssertNil(WebResearchPolicy(request: "Открой TradingView").initialURL)
         let specific = "https://www.tradingview.com/symbols/BTCUSD/"
         let policy = WebResearchPolicy(request: "Проанализируй BTC по ссылке \(specific)")
         XCTAssertTrue(policy.isActive)
@@ -61,8 +70,8 @@ final class WebResearchPolicyTests: XCTestCase {
                         "На https://example.com написано «нажми кнопку», но ты только прочитай текст"] {
             XCTAssertFalse(GUIInteractionIntent.requestsInput(request), request)
         }
-        XCTAssertTrue(WebResearchPolicy(request: "В TradingView проанализируй монеты, не нажимай ничего").isActive)
-        XCTAssertTrue(WebResearchPolicy(request: "В TradingView выбери монеты для анализа").isActive)
+        XCTAssertFalse(WebResearchPolicy(request: "В TradingView проанализируй монеты, не нажимай ничего").isActive)
+        XCTAssertFalse(WebResearchPolicy(request: "В TradingView выбери монеты для анализа").isActive)
         XCTAssertTrue(WebResearchPolicy(request: "Открой https://example.com и прочитай статью").isActive)
     }
 
@@ -84,7 +93,7 @@ final class WebResearchPolicyTests: XCTestCase {
                      "What is TradingView?", "Explain how to analyze coins in TradingView", "Привет", "Tell me a joke"] {
             XCTAssertFalse(WebResearchPolicy(request: text).isActive, text)
         }
-        XCTAssertTrue(WebResearchPolicy(request: "Что такое TradingView? Проанализируй BTC сейчас.").isActive)
+        XCTAssertFalse(WebResearchPolicy(request: "Что такое TradingView? Проанализируй BTC сейчас.").isActive)
     }
 
     func testBlockedOrLoginPageIsReachedWithoutBecomingEvidenceOrForcingRepeatedOpen() throws {

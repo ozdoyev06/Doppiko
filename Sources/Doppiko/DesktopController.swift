@@ -72,6 +72,7 @@ final class DesktopController: ObservableObject {
     private var pointResultTimer: Timer?
     private var pointResultLease = AICursorPointResultLease()
     private var stopped = false
+    private var pointerModifiers: CGEventFlags = []
     private var pointingStart: TimeInterval = 0
     private var globalTrail: [(point: CGPoint, time: TimeInterval)] = []
     private var gestureSession = PointerGestureSession()
@@ -108,7 +109,7 @@ final class DesktopController: ObservableObject {
     /// Ordinary GUI sessions opt in; standalone diagnostics stay invisible
     /// until they explicitly present an action cursor.
     func setCompanionEnabled(_ enabled: Bool) {
-        aiPointer.setCompanionEnabled(false, reducedMotion: reducedMotion)
+        aiPointer.setCompanionEnabled(enabled, reducedMotion: reducedMotion)
     }
 
     /// Native file operations have no truthful on-screen icon coordinate.
@@ -148,23 +149,14 @@ final class DesktopController: ObservableObject {
         }
     }
 
-    /// The canvas owns its stroke clock. Follow only its visible, owned view;
-    /// no mouse button or event is posted while drawing document ink.
+    /// Canvas ink and its nib render together inside the owned document view.
+    /// Hide the desktop companion for that short lease; never overlay another
+    /// application's window or inject mouse input while drawing document ink.
     func presentCanvasCursor(_ sample: CanvasDrawingCursorSample?) {
-        guard let sample, cursorPreferences.showsAssistantPointer, !stopped, !isPointing,
-              !DesktopPermissions.screenLocked else {
-            if canvasCursorVisible {
-                canvasCursorVisible = false
-                aiPointer.setPhase(.idle)
-                endPointerPresentation()
-            }
-            return
-        }
-        if !canvasCursorVisible { beginPointerPresentation(); canvasCursorVisible = true }
-        aiPointer.setSystemCursorCovered(false)
-        aiPointer.drive(to: sample.quartzPoint)
-        if sample.isDrawing { aiPointer.setPhase(.dragging) }
-        else { aiPointer.setPhase(.moving) }
+        let active = sample != nil && cursorPreferences.showsAssistantPointer
+            && !stopped && !isPointing && !DesktopPermissions.screenLocked
+        canvasCursorVisible = active
+        aiPointer.setCanvasDrawing(active)
     }
 
     private func t(_ en: String, _ ru: String) -> String { cursorLanguage.text(en, ru) }
@@ -291,6 +283,7 @@ final class DesktopController: ObservableObject {
         gestureFeedback.end()
         pointerPresentationDepth = 0
         canvasCursorVisible = false
+        aiPointer.setCanvasDrawing(false)
         speechCaptionVisible = false
         nativeActionCaptionVisible = false
         aiPointer.setUserPointing(false)
@@ -408,6 +401,16 @@ final class DesktopController: ObservableObject {
         }
         let kind = ((action["type"] ?? action["action"]) as? String ?? "").lowercased()
         let clickMethod = try NativeApplicationInputPolicy.clickMethod(action["click_method"], action: kind)
+        let previousModifiers = pointerModifiers
+        if ["click", "double_click", "doubleclick", "move", "scroll", "drag"].contains(kind) {
+            pointerModifiers = PointerModifiers.flags(try PointerModifiers.parse(action["keys"]))
+            if clickMethod == .application, !pointerModifiers.isEmpty {
+                pointerModifiers = previousModifiers
+                throw DesktopError.invalidAction("Modified clicks require click_method=auto.")
+            }
+        }
+        defer { pointerModifiers = previousModifiers }
+
         let presentationKinds: Set<String> = ["click", "double_click", "doubleclick", "move", "scroll", "key", "keypress", "type", "typing", "type_text", "drag", "draw", "point", "open_app"]
         let batchNeedsPointer = kind == "batch" && (action["actions"] as? [[String:Any]] ?? []).contains {
             presentationKinds.contains((($0["type"] ?? $0["action"]) as? String ?? "").lowercased())
@@ -561,7 +564,10 @@ final class DesktopController: ObservableObject {
             let dx = try integer(action["delta_x"] ?? action["scroll_x"] ?? 0, limit: 1200)
             let dy = try integer(action["delta_y"] ?? action["scroll_y"] ?? 0, limit: 1200)
             guard dx != 0 || dy != 0 else { throw DesktopError.invalidAction("пустая прокрутка") }
-            CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 2, wheel1: Int32(-dy), wheel2: Int32(-dx), wheel3: 0)?.post(tap: .cghidEventTap)
+            let event = CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 2,
+                                wheel1: Int32(-dy), wheel2: Int32(-dx), wheel3: 0)
+            event?.flags = pointerModifiers
+            event?.post(tap: .cghidEventTap)
             lastAction = t("Scrolled", "Прокрутка")
         case "key", "keypress":
             try validateKeyboardTarget()
@@ -973,6 +979,7 @@ final class DesktopController: ObservableObject {
     }
     private func postMouse(type: CGEventType, point: CGPoint, button: CGMouseButton, count: Int = 1) {
         let event = CGEvent(mouseEventSource: nil, mouseType: type, mouseCursorPosition: point, mouseButton: button)
+        event?.flags = pointerModifiers
         event?.setIntegerValueField(.mouseEventClickState, value: Int64(count))
         event?.post(tap: .cghidEventTap)
     }
