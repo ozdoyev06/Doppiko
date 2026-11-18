@@ -4,6 +4,19 @@ import XCTest
 
 final class BudgetTaskLimitTests: XCTestCase {
     @MainActor
+    func testDiagnosticCeilingPreservesPersonalLimitsEvenIfTheRunEndsEarly() throws {
+        try withDefaults { defaults in
+            let bounded = BudgetLedger(defaults: defaults, taskCeiling: 0.12)
+            let reservation = try bounded.reserve(0.08)
+            XCTAssertEqual(bounded.taskRemaining, 0.04, accuracy: 0.000001)
+            XCTAssertThrowsError(try bounded.reserve(0.05))
+            bounded.settle(reservation, actual: 0.01)
+            let normal = BudgetLedger(defaults: defaults)
+            XCTAssertFalse(normal.taskLimitEnabled)
+            XCTAssertEqual(normal.estimatedSpent, 0.01, accuracy: 0.000001)
+        }
+    }
+    @MainActor
     func testDefaultTaskCanSpendPastFormerFiveCentLimit() throws {
         try withDefaults { defaults in
             let ledger = BudgetLedger(defaults: defaults)

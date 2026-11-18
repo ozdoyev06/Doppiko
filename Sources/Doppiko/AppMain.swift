@@ -48,6 +48,10 @@ struct DoppikoMain {
             Task { @MainActor in let code = await FileAgentSmoke.run(); exit(code) }
             app.run(); return
         }
+        if arguments.contains("--motor-coast-check") {
+            Task { @MainActor in let code = await MotorCoastPlayCheck.run(); exit(code) }
+            app.run(); return
+        }
         if arguments.contains("--game-input-check") {
             Task { @MainActor in let code = await GameInputSmoke.run(); exit(code) }
             app.run(); return

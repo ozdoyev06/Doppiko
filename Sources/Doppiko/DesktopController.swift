@@ -388,7 +388,7 @@ final class DesktopController: ObservableObject {
         return snapshot
     }
 
-    func perform(_ action: [String: Any], snapshot: DesktopSnapshot) async throws -> String {
+    func perform(_ action: [String: Any], snapshot: DesktopSnapshot, gameInput: Bool = false) async throws -> String {
         try checkStopped()
         // A cancellation between mouse-down and mouse-up must never leave a
         // synthetic button held in another application.
@@ -432,7 +432,7 @@ final class DesktopController: ObservableObject {
             var results: [String] = []
             for (index, subaction) in actions.enumerated() {
                 try checkStopped()
-                do { results.append(try await perform(subaction, snapshot: snapshot)) }
+                do { results.append(try await perform(subaction, snapshot: snapshot, gameInput: gameInput)) }
                 catch let error as DesktopError {
                     switch error {
                     case .invalidCoordinates, .invalidAction, .appNotFound:
@@ -542,7 +542,7 @@ final class DesktopController: ObservableObject {
                     heldButton = button
                     aiPointer.setPhase(.pressed)
                     postMouse(type: down, point: point, button: button, count: index)
-                    try await pause(0.04)
+                    try await pause(gameInput ? 0.16 : 0.04)
                     postMouse(type: up, point: point, button: button, count: index)
                     heldButton = nil
                     aiPointer.setPhase(.idle)

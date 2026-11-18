@@ -5,6 +5,8 @@ enum GameInputAction: String, Codable, Sendable { case perform, release, status 
 enum GameInputRole: String, Codable, CaseIterable, Sendable { case steering, speed, auxiliary }
 enum GameInputKey: String, Codable, CaseIterable, Sendable {
     case w = "W", a = "A", s = "S", d = "D", q = "Q", e = "E", r = "R", f = "F"
+    case b = "B", i = "I", j = "J", k = "K", l = "L", m = "M", n = "N", o = "O", p = "P", t = "T", u = "U", v = "V", y = "Y"
+    case enter = "ENTER", backspace = "BACKSPACE", minus = "-", equal = "=", comma = ",", period = ".", slash = "/"
     case c = "C", g = "G", h = "H", x = "X", z = "Z"
     case up = "UP", down = "DOWN", left = "LEFT", right = "RIGHT", space = "SPACE", shift = "SHIFT", tab = "TAB"
     case one = "1", two = "2", three = "3", four = "4", five = "5", six = "6", seven = "7", eight = "8", nine = "9", zero = "0"
@@ -12,6 +14,10 @@ enum GameInputKey: String, Codable, CaseIterable, Sendable {
         switch self {
         case .w: return 13; case .a: return 0; case .s: return 1; case .d: return 2
         case .q: return 12; case .e: return 14; case .r: return 15; case .f: return 3
+        case .b: return 11; case .i: return 34; case .j: return 38; case .k: return 40; case .l: return 37
+        case .m: return 46; case .n: return 45; case .o: return 31; case .p: return 35; case .t: return 17
+        case .u: return 32; case .v: return 9; case .y: return 16; case .enter: return 36; case .backspace: return 51
+        case .minus: return 27; case .equal: return 24; case .comma: return 43; case .period: return 47; case .slash: return 44
         case .c: return 8; case .g: return 5; case .h: return 4; case .x: return 7; case .z: return 6
         case .up: return 126; case .down: return 125; case .left: return 123; case .right: return 124
         case .space: return 49; case .shift: return 56; case .tab: return 48
@@ -22,7 +28,7 @@ enum GameInputKey: String, Codable, CaseIterable, Sendable {
     static func parse(_ value: String) -> GameInputKey? {
         let key = value.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
         let aliases = ["ARROWUP": "UP", "ARROWDOWN": "DOWN", "ARROWLEFT": "LEFT", "ARROWRIGHT": "RIGHT",
-                       "SPACEBAR": "SPACE", "LEFTSHIFT": "SHIFT"]
+                       "RETURN": "ENTER", "SPACEBAR": "SPACE", "LEFTSHIFT": "SHIFT"]
         return .init(rawValue: aliases[key] ?? key)
     }
 }
@@ -115,8 +121,9 @@ enum GameInputPolicy {
             return .init(role: command.role, keys: Set(keys), duration: command.durationSeconds)
         }
     }
-    static func combined(_ roles: [GameRoleLease]) -> Set<GameInputKey> {
+    static func combined(_ roles: [GameRoleLease], bundle: String) -> Set<GameInputKey> {
         var keys = roles.reduce(into: Set<GameInputKey>()) { $0.formUnion($1.keys) }
+        guard bundle == "app.zanderrroff.motorcoast.mac" else { return keys }
         if !keys.isDisjoint(with: [.a, .left]), !keys.isDisjoint(with: [.d, .right]) {
             keys.subtract([.a, .left, .d, .right])
         }
@@ -138,7 +145,7 @@ enum GameInputTools {
                 "roles": ["type": "array", "maxItems": 3, "items": [
                     "type": "object", "properties": [
                         "role": ["type": "string", "enum": ["steering", "speed", "auxiliary"]],
-                        "keys": ["type": "array", "minItems": 1, "maxItems": 6, "items": ["type": "string"]],
+                        "keys": ["type": "array", "minItems": 1, "maxItems": 6, "items": ["type": "string", "enum": GameInputKey.allCases.map(\.rawValue)]],
                         "durationSeconds": ["type": "number", "minimum": 0.05, "maximum": 3],
                         "x": ["type": "number"], "y": ["type": "number"],
                         "caption": ["type": "string", "description": "Short description of this role's actual target/action, not a success claim."]

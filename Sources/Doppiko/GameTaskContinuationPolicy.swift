@@ -14,6 +14,14 @@ struct GameTaskContinuationPolicy {
 
     let intent: Intent
     private(set) var completedPlanCount = 0
+    private(set) var observedUIChanges = 0
+    var interactionRevision: Int { completedPlanCount + observedUIChanges }
+
+    mutating func recordUIChange() {
+        observedUIChanges += 1
+        noProgressFinalCount = 0
+        recoveryAttemptCount = 0
+    }
     private(set) var controlledSeconds: TimeInterval = 0
     private(set) var noProgressFinalCount = 0
     private(set) var recoveryAttemptCount = 0
@@ -99,7 +107,7 @@ struct GameTaskContinuationPolicy {
         case .duration:
             if remainingControlSeconds == 0 { return .allowFinal }
         case .objective:
-            if objectiveVerified, completedPlanCount > 0 { return .allowFinal }
+            if objectiveVerified, interactionRevision > 0 { return .allowFinal }
         case .untilStopped: break
         }
         return rejectFinal(.continueTask)

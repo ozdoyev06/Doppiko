@@ -272,7 +272,7 @@ private final class GameInputSessionCore: @unchecked Sendable {
             session = .init(generation: generation, pid: targetPID, bundle: bundle, started: now,
                 roles: roles.map { .init(lease: $0, deadline: now + $0.duration) }, continuation: continuation)
             lastStatus = "running"
-            apply(GameInputPolicy.combined(roles), targetPID: targetPID)
+            apply(GameInputPolicy.combined(roles, bundle: bundle), targetPID: targetPID)
             guard session?.generation == generation else { return }
             if automaticallySchedules {
                 let ticker = DispatchSource.makeTimerSource(queue: queue)
@@ -292,7 +292,7 @@ private final class GameInputSessionCore: @unchecked Sendable {
         session = current
         // Release expired keys BEFORE querying AX: deadlines must not wait
         // for a stalled UI or accessibility server.
-        let desired = GameInputPolicy.combined(current.roles.map(\.lease))
+        let desired = GameInputPolicy.combined(current.roles.map(\.lease), bundle: current.bundle)
         release(owned.subtracting(desired))
         if current.roles.isEmpty { finish(error: nil); return }
         if let reason = invalidEnvironment(io.environment(current.pid), targetPID: current.pid, initial: false) {
@@ -378,6 +378,7 @@ private final class GameInputSessionCore: @unchecked Sendable {
 }
 
 private enum NativeGameInput {
+    private static let keyLookup = Dictionary(uniqueKeysWithValues: GameInputKey.allCases.map { ($0.code, $0) })
     private static let tag: Int64 = 0x444F505047414D45
     static func isOwn(_ event: NSEvent) -> Bool {
         guard let cg = event.cgEvent else { return false }
@@ -398,10 +399,9 @@ private enum NativeGameInput {
             }
             let dictionary = CGSessionCopyCurrentDictionary() as? [String: Any]
             var physical: Set<GameInputKey> = []
-            let lookup = Dictionary(uniqueKeysWithValues: GameInputKey.allCases.map { ($0.code, $0) })
             var other = false
             for code in CGKeyCode(0)...CGKeyCode(127) where CGEventSource.keyState(.hidSystemState, key: code) {
-                if let key = lookup[code] { physical.insert(key) }
+                if let key = keyLookup[code] { physical.insert(key) }
                 else if code != 53, code != 57 { other = true }
             }
             if CGEventSource.buttonState(.hidSystemState, button: .left)

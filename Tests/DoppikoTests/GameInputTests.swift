@@ -342,6 +342,17 @@ final class GameInputTests: XCTestCase {
         }
     }
 
+    func testNonDrivingGameAcceptsCustomChordAndMenuReturn() async throws {
+        let fixture = GameInputFixture()
+        defer { fixture.stop() }
+        let task = fixture.start([.init(role: .auxiliary, keys: ["W","S","J","K","RETURN"], durationSeconds: 0.5)], bundle: "test.game")
+        await eventually { fixture.fake.held == [.w,.s,.j,.k,.enter] }
+        fixture.advance(0.6)
+        _ = try await task.value
+        XCTAssertTrue(fixture.fake.held.isEmpty)
+        XCTAssertEqual(Set(GameInputKey.allCases.map(\.code)).count, GameInputKey.allCases.count)
+    }
+
     func testInvalidDurationsRejectTheWholePlanBeforeEvents() async {
         let fixture = GameInputFixture()
         defer { fixture.stop() }
@@ -395,13 +406,13 @@ private final class GameInputFixture {
         controller = GameInputController(
             io: GameInputIO(send: { key, down in state.send(key, down) },
                             environment: { _ in state.environment() }),
-            resolveTarget: { bundleID, _ in bundleID == "test.game" ? 42 : nil },
+            resolveTarget: { bundleID, _ in ["test.game", "app.zanderrroff.motorcoast.mac"].contains(bundleID) ? 42 : nil },
             clock: { state.now }, automaticallySchedules: automaticallySchedules)
     }
 
-    func start(_ roles: [GameInputRoleCommand]) -> Task<String, Error> {
+    func start(_ roles: [GameInputRoleCommand], bundle: String = "app.zanderrroff.motorcoast.mac") -> Task<String, Error> {
         let controller = controller
-        let request = GameInputRequest(targetBundleID: "test.game", roles: roles)
+        let request = GameInputRequest(targetBundleID: bundle, roles: roles)
         let task = Task { try await controller.perform(request) }
         tasks.append(task)
         return task

@@ -332,6 +332,23 @@ final class ScreenRequestIntegrationTests: XCTestCase {
     }
 
     @MainActor
+    func testGameMenuProgressRequiresANewVisibleStateAfterInput() throws {
+        let menu = try makeSnapshot(red: 0), play = try makeSnapshot(red: 1)
+        var progress = GameSceneProgress()
+        XCTAssertFalse(GameSceneProgress.changesGameUI(["action": "wait"]))
+        XCTAssertTrue(GameSceneProgress.changesGameUI(["action": "batch", "actions": [["action": "click"]]]))
+        XCTAssertFalse(progress.observe(before: menu, after: menu))
+        XCTAssertTrue(progress.observe(before: menu, after: play))
+        XCTAssertFalse(progress.observe(before: menu, after: play))
+        var game = GameTaskContinuationPolicy(userRequest: "Play the game and finish the level")
+        XCTAssertEqual(game.terminalDecision(objectiveVerified: true), .continueTask)
+        game.recordUIChange()
+        XCTAssertEqual(game.controlledSeconds, 0)
+        XCTAssertEqual(game.terminalDecision(), .continueTask)
+        XCTAssertEqual(game.terminalDecision(objectiveVerified: true), .allowFinal)
+    }
+
+    @MainActor
     func testRepeatedSearchUnlocksComputerAndReturnsToVerifiedLaunch() async throws {
         let frame = try makeSnapshot()
         let target = ApplicationCandidate(name: "SpinBoard", bundleID: "fixture.spin", url: URL(fileURLWithPath: "/Applications/SpinBoard.app"))

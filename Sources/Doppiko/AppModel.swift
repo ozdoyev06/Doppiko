@@ -724,6 +724,7 @@ final class AppModel: ObservableObject {
                 var taskState = AgentTaskState(objective: gameTask.requiresContinuation ? gameObjective : text)
                 var verifiedGamePlanCount: Int?
                 var gameBookkeepingRounds = 0
+                var gameScenes = GameSceneProgress()
                 var gameHandoffAvailable = true
                 var nativeUIContext: String?
                 var nativeAppContext: String?
@@ -820,7 +821,13 @@ final class AppModel: ObservableObject {
                         requestInput.append(["role": "user", "content": "Native page retrieval metadata, quoted as data. Retrieval time is not the source's quote timestamp.\n" + observation])
                     }
                     if let progress = taskState.contextMessage { requestInput.append(progress) }
-                    if gameTask.requiresContinuation { requestInput.append(["role": "user", "content": gameTask.continuationHint]) }
+                    if gameTask.requiresContinuation {
+                        var hint = gameTask.continuationHint
+                        if let front = NSWorkspace.shared.frontmostApplication, let bundle = front.bundleIdentifier {
+                            hint += "\nCurrent foreground bundle (macOS observation): " + bundle
+                        }
+                        requestInput.append(["role": "user", "content": hint])
+                    }
                     requestInput += providerContinuation
                     requestInput += input
                     if step == 0, !computerAvailable, let image = currentScreen {
@@ -895,7 +902,7 @@ final class AppModel: ObservableObject {
                         if webMode, !webTask.finalOnly, !webTask.hasOpened || webTask.shouldRequestMoreEvidence {
                             continuation = "The public-web task has not obtained its required readable evidence. Use web_action open/read or a cited web_search. Do not repeat inaccessible pages or invent market data.\n" + webTask.instructions
                         }
-                        switch gameTask.terminalDecision(objectiveVerified: taskState.hasCompletionEvidence && verifiedGamePlanCount == gameTask.completedPlanCount, blocked: gameTask.requiresContinuation && taskState.hasBlockedStep) {
+                        switch gameTask.terminalDecision(objectiveVerified: taskState.hasCompletionEvidence && verifiedGamePlanCount == gameTask.interactionRevision, blocked: gameTask.requiresContinuation && taskState.hasBlockedStep) {
                         case .allowFinal: break
                         case .needsObservation, .continueTask: continuation = gameTask.continuationHint
                         case .recoverTask:
@@ -984,7 +991,9 @@ final class AppModel: ObservableObject {
                     var canvasChanged = false
                     var requestedScreen = false
                     var requestedUI = false
-                    let gamePlansBeforeRound = gameTask.completedPlanCount
+                    let gameRevisionBeforeRound = gameTask.interactionRevision
+                    var sentGameUIInput = false
+                    var observedGameFrame: DesktopSnapshot?
                     var gameFocusResumed = false
                     var refreshAfterLaunch = false
                     var completedToolObservations: [AgentExecutedToolObservation] = []
@@ -1074,7 +1083,7 @@ final class AppModel: ObservableObject {
                                    call.arguments["status"] as? String == "completed",
                                    let note = call.arguments["observation"] as? String, !note.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
                                    taskState.hasCompletionEvidence, !gameTask.hasUnobservedInput, currentScreen != nil {
-                                    verifiedGamePlanCount = gameTask.completedPlanCount
+                                    verifiedGamePlanCount = gameTask.interactionRevision
                                     _ = gameTask.recordCheckpoint(observation: note)
                                 }
                             }
@@ -1123,7 +1132,16 @@ final class AppModel: ObservableObject {
                             if let id = report.transactionID { memoryArguments["transactionID"] = id }
                             memoryArguments["entryCount"] = report.moves.count
                         } else if call.name == "game_input", self.computerEnabled {
-                            let request = try GameInputRequest(arguments: call.arguments)
+                            let request: GameInputRequest
+                            do { request = try GameInputRequest(arguments: call.arguments) }
+                            catch {
+                                guard recovery.failed(tool: call.name, arguments: call.arguments) else { throw error }
+                                let issue = "No keys sent: invalid game_input arguments. Use perform, a foreground targetBundleID and an array of role, keys and durationSeconds."
+                                logAction(issue)
+                                if computerAvailable { providerOutputs.append(["type": "function_call_output", "call_id": originalCall.callID, "output": issue]) }
+                                requestedScreen = self.screenEnabled
+                                continue
+                            }
                             self.desktop.showNativeActionCaption(self.ui("Game controls", "Управляю игрой"))
                             defer { self.desktop.clearNativeActionCaption() }
                             if request.action == .perform, currentScreen == nil || gameTask.hasUnobservedInput {
@@ -1257,7 +1275,8 @@ final class AppModel: ObservableObject {
                             self.writeDiagnostics(capture:"executing native action")
                             do {
                                 if let execute = self.desktopAction { result = try await execute(call.arguments, screen) }
-                                else { result = try await self.desktop.perform(call.arguments, snapshot: screen) }
+                                else { result = try await self.desktop.perform(call.arguments, snapshot: screen, gameInput: focusedGame) }
+                                if focusedGame && GameSceneProgress.changesGameUI(call.arguments) { sentGameUIInput = true }
                                 self.completedActionCount += self.lastActionKind == "batch" ? (call.arguments["actions"] as? [Any])?.count ?? 0 : 1
                                 recovery.succeeded()
                             }
@@ -1312,7 +1331,19 @@ final class AppModel: ObservableObject {
                             revision: observation.revision, step: observation.step, modelVisible: false)
                     }
                     if gameTask.requiresContinuation {
-                        gameBookkeepingRounds = gameTask.completedPlanCount > gamePlansBeforeRound ? 0 : gameBookkeepingRounds + 1
+                        if sentGameUIInput, self.screenEnabled, let before = currentScreen {
+                            try await Task.sleep(for: .milliseconds(180))
+                            try self.check(token)
+                            let after = try self.cleanScreenCapture(pointing: false)
+                            observedGameFrame = after
+                            let sameForeground = snapshotOwnerPID != nil && NSWorkspace.shared.frontmostApplication?.processIdentifier == snapshotOwnerPID
+                            if (self.desktopAction != nil || sameForeground), gameScenes.observe(before: before, after: after) {
+                                gameTask.recordUIChange()
+                                verifiedGamePlanCount = nil
+                                logAction("The game view changed after the UI input. Inspect the new frame and choose the next control.")
+                            }
+                        }
+                        gameBookkeepingRounds = gameTask.interactionRevision > gameRevisionBeforeRound ? 0 : gameBookkeepingRounds + 1
                         if gameBookkeepingRounds >= 5, !taskState.hasBlockedStep {
                             switch gameTask.stalledRoundDecision() {
                             case .recoverTask:
@@ -1352,7 +1383,7 @@ final class AppModel: ObservableObject {
                         currentScreen = nil
                         input = [["role": "user", "content": "Original task: " + text + "\n" + actionLog.suffix(8).joined(separator: "\n")]]
                     } else if currentScreen != nil || requestedScreen {
-                        let fresh = try self.cleanScreenCapture(pointing:false)
+                        let fresh = try observedGameFrame ?? self.cleanScreenCapture(pointing:false)
                         currentScreen = fresh
                         desktopRevision += 1
                         snapshotOwnerPID = self.targetApplication()?.processIdentifier

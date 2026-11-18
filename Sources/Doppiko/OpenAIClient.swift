@@ -400,13 +400,15 @@ final class BudgetLedger: ObservableObject {
     /// Optional cap for explicitly bounded diagnostics. Ordinary user tasks
     /// use the overall remaining budget instead of a hidden five-cent stop.
     @Published var taskLimitEnabled: Bool { didSet { persistLimits() } }
+    private let taskCeiling: Double?
     private let defaults: UserDefaults
     private var day: String
     private var taskID = UUID()
     private var reservations: [UUID: Reservation] = [:]
     struct Reservation { let id: UUID; let amount: Double; let day: String; let taskID: UUID }
 
-    init(defaults: UserDefaults = .standard) {
+    init(defaults: UserDefaults = .standard, taskCeiling: Double? = nil) {
+        self.taskCeiling = taskCeiling
         self.defaults = defaults
         let savedTotal = defaults.double(forKey: "doppiko.budget.total")
         estimatedSpent = savedTotal.isFinite ? max(0, savedTotal) : 0
@@ -426,7 +428,11 @@ final class BudgetLedger: ObservableObject {
         taskLimitEnabled = defaults.object(forKey: "doppiko.budget.taskLimitEnabled") as? Bool ?? false
     }
     var remaining: Double { max(0, totalLimit - estimatedSpent) }
-    var taskRemaining: Double { taskLimitEnabled ? min(remaining, max(0, taskLimit - taskSpent)) : remaining }
+    private var effectiveTaskLimit: Double? {
+        guard let taskCeiling else { return taskLimitEnabled ? taskLimit : nil }
+        return taskLimitEnabled ? min(taskLimit, taskCeiling) : taskCeiling
+    }
+    var taskRemaining: Double { effectiveTaskLimit.map { min(remaining, max(0, $0 - taskSpent)) } ?? remaining }
     var limit: Double { get { totalLimit } set { totalLimit = newValue } }
     func beginTask() { rollover(); taskID = UUID(); taskSpent = 0 }
 
@@ -435,11 +441,11 @@ final class BudgetLedger: ObservableObject {
         rollover()
         ResponseTransportTrace.note("budget.rollover.ready")
         guard amount.isFinite, amount >= 0 else { throw OpenAIError.inputLimit }
-        let limits = [totalLimit] + (taskLimitEnabled ? [taskLimit] : [])
+        let limits = [totalLimit] + (effectiveTaskLimit.map { [$0] } ?? [])
         guard limits.allSatisfy({ $0.isFinite && $0 >= 0 && $0 <= 10 }) else { throw OpenAIError.budget("Лимиты должны быть от $0 до $10. Проверьте настройки расходов.") }
         guard estimatedSpent + amount <= totalLimit + 0.0000001 else { throw OpenAIError.budget("Достигнут общий лимит расходов Doppiko. Проверьте бюджет в настройках.") }
-        if taskLimitEnabled {
-            guard taskSpent + amount <= taskLimit + 0.0000001 else { throw OpenAIError.budget("Достигнут явно включённый лимит этой задачи.") }
+        if let effectiveTaskLimit {
+            guard taskSpent + amount <= effectiveTaskLimit + 0.0000001 else { throw OpenAIError.budget("Достигнут явно включённый лимит этой задачи.") }
         }
         let r = Reservation(id: UUID(), amount: amount, day: day, taskID: taskID)
         reservations[r.id] = r
