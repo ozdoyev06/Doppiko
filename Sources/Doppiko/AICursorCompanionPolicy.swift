@@ -24,10 +24,10 @@ enum AICursorCompanionPolicy {
     /// above or to the left of the primary display; never warp the real mouse.
     static func target(for hardware: CGPoint, display: CGRect, scale: CGFloat) -> CGPoint {
         let width = 36 * scale + 10, height = 38 * scale + 10
-        let x = hardware.x + 24 + width < display.maxX - 8
-            ? hardware.x + 24 : hardware.x - width - 22
-        let y = hardware.y + 22 + height < display.maxY - 8
-            ? hardware.y + 22 : hardware.y - height - 18
+        let x = hardware.x + 17 + width < display.maxX - 8
+            ? hardware.x + 17 : hardware.x - width - 15
+        let y = hardware.y + 17 + height < display.maxY - 8
+            ? hardware.y + 17 : hardware.y - height - 15
         return CGPoint(x: min(max(display.minX + 8, x), max(display.minX + 8, display.maxX - width - 8)),
                        y: min(max(display.minY + 8, y), max(display.minY + 8, display.maxY - height - 8)))
     }

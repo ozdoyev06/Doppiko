@@ -17,7 +17,7 @@ enum AICursorSize: String, Codable, CaseIterable, Identifiable {
     case small, medium, large
     var id: String { rawValue }
     var scale: CGFloat {
-        switch self { case .small: return 0.66; case .medium: return 1; case .large: return 1.28 }
+        switch self { case .small: return 0.60; case .medium: return 1; case .large: return 1.28 }
     }
     var title: String {
         switch self { case .small: return "S"; case .medium: return "M"; case .large: return "L" }

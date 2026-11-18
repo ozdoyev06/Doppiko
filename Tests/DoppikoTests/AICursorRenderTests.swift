@@ -3,6 +3,17 @@ import XCTest
 @testable import Doppiko
 
 final class AICursorRenderTests: XCTestCase {
+    @MainActor
+    func testCanvasNibRemainsVisibleWithSystemMouseAppearance() {
+        let nib = AIPointerView(frame: .zero)
+        nib.isHidden = true
+        nib.showCanvasNib(at: CGPoint(x: 50, y: 40), preferences: .init(controlMode: .system),
+                          drawing: true, elapsed: 1.0 / 60)
+        XCTAssertFalse(nib.isHidden)
+        XCTAssertEqual(nib.frame.origin, CGPoint(x: 44, y: 34))
+        XCTAssertNil(nib.hitTest(CGPoint(x: 6, y: 6)))
+    }
+
     func testVisibleGlyphStartsAtTheActualInputHotspotInEveryPose() {
         XCTAssertEqual(DesktopCursorGlyph.body.boundingBoxOfPath.minX, 0, accuracy: 0.001)
         XCTAssertEqual(DesktopCursorGlyph.body.boundingBoxOfPath.minY, 0, accuracy: 0.001)

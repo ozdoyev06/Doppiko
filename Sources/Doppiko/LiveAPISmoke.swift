@@ -138,24 +138,27 @@ enum LiveAPISmoke {
     }
     @MainActor
     static func runCanvas() async -> Int32 {
-        let ledger = BudgetLedger.shared, started = Date(), cost = BudgetLedger.shared.estimatedSpent
-        let previousCap = ledger.taskLimit, previousCapEnabled = ledger.taskLimitEnabled
-        ledger.taskLimit = previousCapEnabled ? min(previousCap, 0.15) : 0.15; ledger.taskLimitEnabled = true
-        defer { ledger.taskLimit = previousCap; ledger.taskLimitEnabled = previousCapEnabled }
-        let model = AppModel(persistenceEnabled:false,networkEnabled:true)
+        let ledger = BudgetLedger(taskCeiling: 0.10)
+        ledger.beginTask()
+        let started = Date(), cost = ledger.estimatedSpent
+        let model = AppModel(persistenceEnabled:false,networkEnabled:true,client:OpenAIClient(ledger: ledger))
         model.isKeyConfigured = KeychainStore.containsKey()
         model.screenEnabled = false; model.computerEnabled = true
         model.decisionsEnabled = false; model.soundEnabled = false
         let workspace = DrawingWorkspace.shared
         let originalCursorUpdate = workspace.onCursorUpdate
         var cursorSamples = 0
+        var firstStrokeSeconds: TimeInterval?
         workspace.onCursorUpdate = { sample in
             originalCursorUpdate?(sample)
-            if sample != nil { cursorSamples += 1 }
+            if sample != nil {
+                cursorSamples += 1
+                if firstStrokeSeconds == nil { firstStrokeSeconds = Date().timeIntervalSince(started) }
+            }
         }
         defer { workspace.onCursorUpdate = originalCursorUpdate; model.stop() }
         print("CANVAS_SMOKE START actual_app_pipeline")
-        model.send("Нарисуй симпатичного слоника курсором на отдельном чистом холсте. Закончи простую композицию одним компактным вызовом, проверь результат и ответь кратко. Ничего не меняй в открытых документах.",showConversation:false)
+        model.send("Нарисуй слоника курсором", showConversation: false, inputOrigin: .voice)
         var modes = Set<String>()
         while model.isBusy && Date().timeIntervalSince(started) < 75 {
             modes.insert(model.mode.rawValue)
@@ -173,7 +176,7 @@ enum LiveAPISmoke {
         }
         let passed = !model.isBusy && model.lastError == nil && workspace.isVisible && workspace.shapeCount >= 5 && imageSaved && cursorSamples > 0 && workspace.renderedCursorFrames > 0
         let fields: [String:Any] = ["passed":passed,"shapes":workspace.shapeCount,"imageSaved":imageSaved,"canvasVisible":workspace.isVisible,
-                                   "cursorSamples":cursorSamples,"renderedCursorFrames":workspace.renderedCursorFrames,"lowPower":ProcessInfo.processInfo.isLowPowerModeEnabled,
+                                   "cursorSamples":cursorSamples,"firstStrokeSeconds":firstStrokeSeconds ?? -1,"renderedCursorFrames":workspace.renderedCursorFrames,"lowPower":ProcessInfo.processInfo.isLowPowerModeEnabled,
                                    "voicePlaybackObserved":modes.contains("speaking"),"estimatedUSD":ledger.estimatedSpent-cost,
                                    "seconds":Date().timeIntervalSince(started),"hasError":model.lastError != nil,
                                    "statusMetadata":UserDefaults.standard.dictionary(forKey:"doppiko.lastResponseMetadata") ?? [:]]

@@ -564,10 +564,13 @@ final class DesktopController: ObservableObject {
             let dx = try integer(action["delta_x"] ?? action["scroll_x"] ?? 0, limit: 1200)
             let dy = try integer(action["delta_y"] ?? action["scroll_y"] ?? 0, limit: 1200)
             guard dx != 0 || dy != 0 else { throw DesktopError.invalidAction("пустая прокрутка") }
-            let event = CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 2,
-                                wheel1: Int32(-dy), wheel2: Int32(-dx), wheel3: 0)
-            event?.flags = pointerModifiers
-            event?.post(tap: .cghidEventTap)
+            guard let event = CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 2,
+                                      wheel1: Int32(-dy), wheel2: Int32(-dx), wheel3: 0) else {
+                throw DesktopError.invalidAction("Не удалось создать событие прокрутки.")
+            }
+            event.location = scrollPoint
+            event.flags = pointerModifiers
+            event.post(tap: .cghidEventTap)
             lastAction = t("Scrolled", "Прокрутка")
         case "key", "keypress":
             try validateKeyboardTarget()

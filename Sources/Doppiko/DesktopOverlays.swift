@@ -456,7 +456,9 @@ final class AIPointerView: NSView {
         setPhase(drawing ? .dragging : .moving)
         noteMotion(delta: CGPoint(x: frame.minX - previous.x, y: frame.minY - previous.y))
         _ = advance(now: ProcessInfo.processInfo.systemUptime, elapsed: elapsed)
-        isHidden = !preferences.showsAssistantPointer
+        // This view is the drawing tool inside the canvas. Desktop mouse
+        // appearance only controls the floating pointer outside this document.
+        isHidden = false
     }
 
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
@@ -584,6 +586,10 @@ final class AIPointerView: NSView {
             context.addPath(DesktopCursorGlyph.fold)
             context.setFillColor(NSColor(white: preferences.style == .soft ? 0.80 : 0.82, alpha: 1).cgColor)
             context.fillPath()
+            context.setFillColor(NSColor(white: 0.19, alpha: 0.94).cgColor)
+            for x in [CGFloat(4.2), 9.2] {
+                context.fillEllipse(in: CGRect(x: x, y: 11, width: 2, height: phase == .pressed ? 1.2 : 3.2))
+            }
         }
         context.restoreGState()
         if !caption.isEmpty, let captionFrame {

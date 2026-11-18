@@ -29,11 +29,19 @@ final class DrawingWorkspace: NSObject, NSWindowDelegate {
     var renderedCursorFrames: Int { canvas?.renderedCursorFrames ?? 0 }
     var isVisible: Bool { window?.isVisible == true && window?.isMiniaturized == false }
 
-    func perform(_ arguments: [String: Any]) async throws -> String {
+    private var animationDeadline: TimeInterval = 0
+
+    func waitForPresentation() async throws {
+        let remaining = animationDeadline - ProcessInfo.processInfo.systemUptime
+        if remaining > 0 { try await Task.sleep(for: .seconds(remaining)) }
+    }
+
+    func perform(_ arguments: [String: Any], verifyWhileAnimating: Bool = false) async throws -> String {
         try Task.checkCancellation()
         guard let action = arguments["action"] as? String else {
             throw CanvasValidationError.invalid("action must be create, add, clear, undo, inspect or reveal.")
         }
+        if action != "inspect" { try await waitForPresentation() }
         var added = 0
         var duration: TimeInterval = 0
         switch action {
@@ -72,12 +80,17 @@ final class DrawingWorkspace: NSObject, NSWindowDelegate {
         }
         if !["inspect", "create", "add"].contains(action) { revealWindow() }
         refreshControls()
+        // The document is committed. Its exact PNG can be inspected by the
+        // model while AppKit plays the strokes on the user's display.
         if duration > 0 {
-            do { try await Task.sleep(nanoseconds: UInt64(duration * 1_000_000_000)) }
-            catch { canvas?.finishAnimation(); throw error }
+            animationDeadline = ProcessInfo.processInfo.systemUptime + duration
+            if !verifyWhileAnimating {
+                do { try await waitForPresentation() }
+                catch { canvas?.finishAnimation(); throw error }
+            }
         }
         try Task.checkCancellation()
-        if action != "inspect" {
+        if action != "inspect" && (!verifyWhileAnimating || duration == 0) {
             canvas?.finishAnimation()
             window?.displayIfNeeded()
         }
@@ -310,6 +323,7 @@ private final class DrawingCanvasView: NSView {
         presentation = timeline.frame(at: 0)
         let duration = timeline.duration
         if duration > 0 {
+            publishCursor()
             let timer = Timer(timeInterval: CanvasPresentationPolicy.frameInterval(lowPower: ProcessInfo.processInfo.isLowPowerModeEnabled), repeats: true) { [weak self] _ in
                 MainActor.assumeIsolated {
                     guard let self else { return }
@@ -384,10 +398,13 @@ private enum CanvasRenderer {
                         for point in points.dropFirst() { path.addLine(to: CGPoint(x: point.x, y: point.y)) }
                         path.closeSubpath()
                     }
-                    context.setFillColor(color(fill).withAlphaComponent(progress).cgColor)
+                    // Trace the perimeter before laying in the fill. Shapes with
+                    // only a fill still have a visible leading stroke under the nib.
+                    let opacity = min(1, max(0, (progress - 0.72) / 0.28))
+                    context.setFillColor(color(fill).withAlphaComponent(opacity).cgColor)
                     context.addPath(path); context.fillPath()
                 }
-                if let stroke = shape.stroke {
+                if let stroke = shape.stroke ?? (progress < 1 ? shape.fill : nil) {
                     context.setStrokeColor(color(stroke).cgColor)
                     context.setLineWidth(shape.strokeWidth)
                     context.setLineCap(.round); context.setLineJoin(.round)

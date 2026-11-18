@@ -46,7 +46,7 @@ struct VisualRequestContext: Equatable {
             lines.append("The target is the Mac desktop wallpaper/background, not Doppiko's chat or a browser page. Preserve that target scene while marking it. An attached screenshot may show covering windows; distinguish an obscured target from missing screen access.")
         }
         if requestsAnnotation {
-            lines.append("Place the requested marks only on objects located in the CURRENT screenshot. Previous assistant object names, cities and descriptions are unverified claims; re-check the pixels. If identity is uncertain, describe visible features or use neutral labels instead of inventing a landmark. Do not reuse coordinates from an earlier scene.")
+            lines.append("Locate each target in the current viewport. When detail is too small or context is missing, use the visible application controls, scroll or shortcuts to zoom in or out. Inspect the changed screen before placing a point or mark. If the viewport did not change, try a visible control. Only mark identifiable objects in the CURRENT screenshot. Previous assistant object names, cities and descriptions are unverified claims; re-check the pixels. If identity is uncertain, describe visible features or use neutral labels instead of inventing a landmark. Do not reuse coordinates from an earlier scene.")
         }
         return lines.joined(separator: "\n")
     }
@@ -87,6 +87,9 @@ struct VisualRequestContext: Equatable {
         }
         if tokens.contains(where: direct.contains) || englishCommand(["annotate", "highlight", "outline", "circle", "label"]) { return true }
         let phrase = tokens.joined(separator: " ")
+        let show = tokens.contains("покажи") || tokens.contains("покажите") || tokens.contains("показать")
+            || englishCommand(["show", "point"])
+        if show && tokens.contains(where: { ["курсором", "указателем", "cursor", "pointer"].contains($0) }) { return true }
         if ["покажи где", "покажите где"].contains(where: phrase.contains) { return true }
         // Showing a particular target ON the wallpaper asks for a visual mark;
         // merely showing the wallpaper itself only asks to reveal the desktop.
