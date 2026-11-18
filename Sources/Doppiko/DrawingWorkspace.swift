@@ -23,7 +23,8 @@ final class DrawingWorkspace: NSObject, NSWindowDelegate {
 
     /// A minimized or covered window still owns an editable document and can
     /// provide its exact rendered artwork for model verification.
-    var hasDocument: Bool { window != nil }
+    private(set) var hasDocument = false
+    private var draftPreview: (owner: UUID, wasVisible: Bool, wasMiniaturized: Bool, shown: [CanvasShape])?
     private(set) var revision = 0
     var shapeCount: Int { document.shapes.count }
     var renderedCursorFrames: Int { canvas?.renderedCursorFrames ?? 0 }
@@ -36,7 +37,38 @@ final class DrawingWorkspace: NSObject, NSWindowDelegate {
         if remaining > 0 { try await Task.sleep(for: .seconds(remaining)) }
     }
 
-    func perform(_ arguments: [String: Any], verifyWhileAnimating: Bool = false) async throws -> String {
+    func preview(_ shapes: [CanvasShape], for owner: UUID) {
+        guard !shapes.isEmpty else { return }
+        if let draft = draftPreview, draft.owner != owner { discardPreview(for: draft.owner) }
+        if draftPreview == nil {
+            draftPreview = (owner, isVisible, window?.isMiniaturized == true, [])
+            makeWindowIfNeeded()
+            window?.title = t("Doppiko — Drawing…", "Doppiko — Рисую…")
+            revealWindow()
+        }
+        guard let shown = draftPreview?.shown, shown != shapes else { return }
+        if !shown.isEmpty && shapes.starts(with: shown) && ProcessInfo.processInfo.systemUptime < animationDeadline { return }
+        let from = shapes.starts(with: shown) ? shown.count : 0
+        canvas?.holdsNib = true
+        let duration = canvas?.setShapes(shapes, animatingFrom: from) ?? 0
+        draftPreview?.shown = shapes
+        animationDeadline = ProcessInfo.processInfo.systemUptime + duration
+        refreshControls()
+    }
+
+    func discardPreview(for owner: UUID) {
+        guard let draft = draftPreview, draft.owner == owner else { return }
+        draftPreview = nil
+        canvas?.holdsNib = false
+        _ = canvas?.setShapes(document.shapes)
+        animationDeadline = 0
+        window?.title = "Doppiko — " + title
+        if draft.wasMiniaturized { window?.miniaturize(nil) }
+        else if !draft.wasVisible { window?.orderOut(nil) }
+        refreshControls()
+    }
+
+    func perform(_ arguments: [String: Any], verifyWhileAnimating: Bool = false, previewOwner: UUID? = nil) async throws -> String {
         try Task.checkCancellation()
         guard let action = arguments["action"] as? String else {
             throw CanvasValidationError.invalid("action must be create, add, clear, undo, inspect or reveal.")
@@ -51,15 +83,21 @@ final class DrawingWorkspace: NSObject, NSWindowDelegate {
             // Validate the whole request before replacing unsaved artwork.
             let changed = !hasDocument || document.shapes != shapes || title != newTitle
             try document.replace(with: shapes)
+            hasDocument = true
+            let shown = draftPreview.flatMap { $0.owner == previewOwner ? $0.shown : nil } ?? []
+            let painted = shapes.starts(with: shown) ? shown.count : 0
+            draftPreview = nil
+            canvas?.holdsNib = false
             title = newTitle
             makeWindowIfNeeded()
             if changed { revision += 1 }
             window?.title = "Doppiko — " + title
             revealWindow()
-            duration = canvas?.setShapes(document.shapes, animatingFrom: 0) ?? 0
+            if painted == shapes.count { canvas?.finishAnimation() }
+            else { duration = canvas?.setShapes(document.shapes, animatingFrom: painted) ?? 0 }
             added = shapes.count
         case "add":
-            guard window != nil else { throw CanvasValidationError.invalid("Create a drawing workspace first.") }
+            guard hasDocument else { throw CanvasValidationError.invalid("Create a drawing workspace first.") }
             let shapes = try CanvasShape.parseBatch(arguments["shapes"])
             let previousCount = document.shapes.count
             try document.add(shapes)
@@ -68,10 +106,10 @@ final class DrawingWorkspace: NSObject, NSWindowDelegate {
             duration = canvas?.setShapes(document.shapes, animatingFrom: previousCount) ?? 0
             added = shapes.count
         case "clear":
-            guard window != nil else { throw CanvasValidationError.invalid("No drawing workspace is open.") }
+            guard hasDocument else { throw CanvasValidationError.invalid("No drawing workspace is open.") }
             clear()
         case "undo":
-            guard window != nil else { throw CanvasValidationError.invalid("No drawing workspace is open.") }
+            guard hasDocument else { throw CanvasValidationError.invalid("No drawing workspace is open.") }
             undo()
         case "inspect", "reveal":
             guard hasDocument else { throw CanvasValidationError.invalid("No drawing workspace is open.") }
@@ -212,9 +250,10 @@ final class DrawingWorkspace: NSObject, NSWindowDelegate {
     }
 
     private func refreshControls() {
-        undoButton?.isEnabled = document.canUndo
-        clearButton?.isEnabled = !document.shapes.isEmpty
-        countLabel?.stringValue = "\(document.shapes.count) · 1000 × 700"
+        undoButton?.isEnabled = draftPreview == nil && document.canUndo
+        clearButton?.isEnabled = draftPreview == nil && !document.shapes.isEmpty
+        saveButton?.isEnabled = draftPreview == nil && hasDocument
+        countLabel?.stringValue = "\(draftPreview?.shown.count ?? document.shapes.count) · 1000 × 700"
         undoButton?.title = t("Undo", "Отменить"); clearButton?.title = t("Clear", "Очистить")
         saveButton?.title = t("Save PNG…", "Сохранить PNG…")
     }
@@ -293,6 +332,7 @@ private final class DrawingCanvasView: NSView {
     private var presentation = CanvasAnimationFrame(progress: [], activeShapeIndex: nil, cursorPoint: nil, isDrawing: false)
     private var startedAt: TimeInterval = 0
     private var animationTimer: Timer?
+    var holdsNib = false
     private let nibView = AIPointerView(frame: .zero)
     private var nibPreferences = AICursorPreferences()
     private(set) var renderedCursorFrames = 0
@@ -305,7 +345,7 @@ private final class DrawingCanvasView: NSView {
         self.shapes = shapes
         if nibView.superview == nil { addSubview(nibView) }
         nibView.isHidden = true
-        renderedCursorFrames = 0
+        if (index ?? 0) == 0 { renderedCursorFrames = 0 }
         if let data = UserDefaults.standard.data(forKey: "doppiko.cursorPreferences.v1"),
            let preferences = try? JSONDecoder().decode(AICursorPreferences.self, from: data) { nibPreferences = preferences }
         window?.contentView?.layoutSubtreeIfNeeded()
@@ -328,10 +368,15 @@ private final class DrawingCanvasView: NSView {
                 MainActor.assumeIsolated {
                     guard let self else { return }
                     let elapsed = ProcessInfo.processInfo.systemUptime - self.startedAt
-                    self.presentation = self.timeline.frame(at: elapsed)
+                    self.presentation = self.timeline.frame(at: min(elapsed, self.timeline.duration.nextDown))
                     self.needsDisplay = true
                     self.publishCursor()
-                    if elapsed >= self.timeline.duration { self.finishAnimation() }
+                    if elapsed >= self.timeline.duration {
+                        if self.holdsNib {
+                            self.presentation = self.timeline.frame(at: .infinity)
+                            self.animationTimer?.invalidate(); self.animationTimer = nil
+                        } else { self.finishAnimation() }
+                    }
                 }
             }
             animationTimer = timer; RunLoop.main.add(timer, forMode: .common)

@@ -97,10 +97,12 @@ struct AISpeechTextUpdate: Equatable {
     let isItemComplete: Bool
 }
 
-/// Deltas are disposable preview only. Tool arguments never leave this
-/// accumulator; the final response is still decoded atomically.
+/// Public speech and validated drawing previews are disposable. All tool
+/// calls are decoded and executed atomically from the terminal response.
 struct ResponseStreamAccumulator {
     private let requestID: UUID
+    private var canvasItem: (index: Int, id: String)?
+    private var canvasStream = CanvasShapeStream()
     private var dataLines: [String] = []
     private var eventBytes = 0
     private var items: [Int: (type: String, phase: String, id: String)] = [:]
@@ -119,17 +121,17 @@ struct ResponseStreamAccumulator {
         return result
     }
 
-    mutating func consume(line incoming: String) throws -> String? {
+    mutating func consume(line incoming: String, previewCanvas: (([CanvasShape]) -> Void)? = nil) throws -> String? {
         let line = incoming.hasSuffix("\r") ? String(incoming.dropLast()) : incoming
         if line.hasPrefix("data:") {
             let value = String(line.dropFirst(5)).trimmingCharacters(in: .whitespaces)
             eventBytes += value.utf8.count
             guard eventBytes <= 2_000_000 else { throw OpenAIError.inputLimit }
             dataLines.append(value)
-        } else if line.isEmpty { return try flush() }
+        } else if line.isEmpty { return try flush(previewCanvas: previewCanvas) }
         return nil
     }
-    mutating func flush() throws -> String? {
+    mutating func flush(previewCanvas: (([CanvasShape]) -> Void)? = nil) throws -> String? {
         guard !dataLines.isEmpty else { return nil }
         let payload = dataLines.joined(separator: "\n")
         dataLines.removeAll(keepingCapacity: true); eventBytes = 0
@@ -147,6 +149,12 @@ struct ResponseStreamAccumulator {
                             item["id"] as? String ?? items[index]?.id ?? "output_\(index)")
             if item["phase"] as? String == "commentary" { parts.removeValue(forKey: index) }
             let complete = event["type"] as? String == "response.output_item.done"
+            if !complete, previewCanvas != nil, item["type"] as? String == "function_call",
+               item["name"] as? String == "canvas_action", let id = item["id"] as? String {
+                canvasItem = (index, id)
+                canvasStream = CanvasShapeStream()
+            }
+            if complete, canvasItem?.index == index { canvasItem = nil }
             if complete, let content = item["content"] as? [[String: Any]] {
                 guard content.count <= 64 else { throw OpenAIError.inputLimit }
                 var completed: [Int: String] = [:]
@@ -159,6 +167,11 @@ struct ResponseStreamAccumulator {
                 speechParts[index] = completed
             }
             try publishSpeech(index: index, complete: complete)
+        case "response.function_call_arguments.delta":
+            if let previewCanvas, let canvasItem, event["output_index"] as? Int == canvasItem.index,
+               event["item_id"] as? String == canvasItem.id, let delta = event["delta"] as? String,
+               let shapes = canvasStream.consume(delta) { previewCanvas(shapes) }
+            return nil
         case "response.output_text.delta", "response.refusal.delta":
             guard let index = event["output_index"] as? Int, let content = event["content_index"] as? Int,
                   index >= 0, index < 256, content >= 0, content < 64,

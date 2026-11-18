@@ -27,8 +27,11 @@ enum MotorCoastPlayCheck {
         _ = app.activate(options: [])
         try await Task.sleep(for: .milliseconds(450))
         func requireGame() throws {
-            guard !app.isTerminated, !DesktopPermissions.screenLocked,
-                  NSWorkspace.shared.frontmostApplication?.processIdentifier == pid else { throw DesktopError.stopped }
+            guard !app.isTerminated else { throw Failure.missingGame }
+            guard !DesktopPermissions.screenLocked else { throw DesktopError.sessionLocked }
+            guard NSWorkspace.shared.frontmostApplication?.processIdentifier == pid else {
+                throw GameInputError.invalid("Motor Coast lost foreground during the acceptance check.")
+            }
         }
         let desktop = DesktopController()
         desktop.beginTask()
@@ -36,7 +39,12 @@ enum MotorCoastPlayCheck {
             guard name == bundle, expected == nil || expected == pid, (try? requireGame()) != nil else { return nil }
             return pid
         })
-        let applications = ApplicationAgent(catalog: { _ in [] }, launcher: { _ in throw DesktopError.stopped })
+        guard let url = app.bundleURL else { throw Failure.missingGame }
+        let candidate = ApplicationCandidate(name: "Motor Coast", bundleID: bundle, url: url, processID: pid)
+        let applications = ApplicationAgent(catalog: { _ in [candidate] }, launcher: { _ in
+            try requireGame()
+            return ApplicationLaunchReceipt(name: candidate.name, bundleID: bundle, url: url, processID: pid)
+        })
         var frames = 0
         let output = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support/Doppiko/Diagnostics/gameplay-" + UUID().uuidString, isDirectory: true)
         try FileManager.default.createDirectory(at: output, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
@@ -66,7 +74,7 @@ enum MotorCoastPlayCheck {
                 try requireGame()
                 // During this check the only permitted menu interaction is the observed Resume button.
                 let actions = arguments["action"] as? String == "batch" ? arguments["actions"] as? [[String: Any]] ?? [] : [arguments]
-                guard !actions.isEmpty, actions.count <= 8 else { throw DesktopError.stopped }
+                guard !actions.isEmpty, actions.count <= 8 else { throw DesktopError.invalidAction("Empty or oversized game menu action group.") }
                 for action in actions {
                     let kind = action["action"] as? String
                     if kind == "move" || kind == "wait" { continue }
@@ -77,6 +85,7 @@ enum MotorCoastPlayCheck {
                         throw DesktopError.invalidAction("This check permits Resume and gameplay keys only.")
                     }
                 }
+                print("GAMEPLAY_CHECK dispatch menu input: " + actions.compactMap { $0["action"] as? String }.joined(separator: ","))
                 return try await desktop.perform(arguments, snapshot: snapshot, gameInput: true)
             }, uiInspection: { _ in try requireGame(); return "Motor Coast, foreground bundle " + bundle })
         defer {

@@ -715,11 +715,12 @@ final class OpenAIClient {
                  reasoningEffort: String = "none", maxOutputTokens: Int? = nil,
                  requiredTool: String? = nil,
                  responseTimeout: TimeInterval = 300,
+                 previewCanvas: (@MainActor ([CanvasShape]) -> Void)? = nil,
                  onTextDelta: (@MainActor (String) -> Void)? = nil,
                  onPublicSpeech: (@MainActor (AISpeechTextUpdate) -> Void)? = nil) async throws -> AIReply {
         ResponseTransportTrace.note("respond.enter")
         guard responseTimeout.isFinite, (10...300).contains(responseTimeout) else { throw OpenAIError.inputLimit }
-        let streaming = onTextDelta != nil || onPublicSpeech != nil
+        let streaming = previewCanvas != nil || onTextDelta != nil || onPublicSpeech != nil
         var nextLimit = maxOutputTokens
         var nextInstructions = instructions
         var recoveryAttempts = 0
@@ -731,7 +732,7 @@ final class OpenAIClient {
             let json: [String: Any]
             if streaming {
                 json = try await postResponseStream(payload: prepared.payload, key: prepared.key, reservation: prepared.reservation,
-                                                    onTextDelta: onTextDelta, onPublicSpeech: onPublicSpeech, responseTimeout: responseTimeout)
+                                                    previewCanvas: previewCanvas, onTextDelta: onTextDelta, onPublicSpeech: onPublicSpeech, responseTimeout: responseTimeout)
             } else {
                 json = try await postJSON("responses", payload: prepared.payload, key: prepared.key, reservation: prepared.reservation, responseTimeout: responseTimeout)
             }
@@ -1418,6 +1419,7 @@ final class OpenAIClient {
         throw OpenAIError.missingKey
     }
     private func postResponseStream(payload: [String: Any], key: String, reservation: BudgetLedger.Reservation,
+                                    previewCanvas: (@MainActor ([CanvasShape]) -> Void)?,
                                     onTextDelta: (@MainActor (String) -> Void)?,
                                     onPublicSpeech: (@MainActor (AISpeechTextUpdate) -> Void)?, responseTimeout: TimeInterval) async throws -> [String: Any] {
         ResponseTransportTrace.note("stream.enter")
@@ -1455,7 +1457,7 @@ final class OpenAIClient {
                             guard jsonFallback.utf8.count + line.utf8.count <= 2_000_000 else { throw OpenAIError.inputLimit }
                             jsonFallback += line + "\n"
                         } else {
-                            let preview = try stream.consume(line: line)
+                            let preview = try stream.consume(line: line, previewCanvas: previewCanvas)
                             for update in stream.takePublicSpeechUpdates() { onPublicSpeech?(update) }
                             if let preview {
                                 let now = ProcessInfo.processInfo.systemUptime
@@ -1498,7 +1500,7 @@ final class OpenAIClient {
                                   let json = try JSONSerialization.jsonObject(with: data) as? [String: Any] else { throw OpenAIError.invalidResponse }
                             return json
                         }
-                        _ = try stream.flush()
+                        _ = try stream.flush(previewCanvas: previewCanvas)
                         for update in stream.takePublicSpeechUpdates() { onPublicSpeech?(update) }
                         return try stream.finish()
                     }

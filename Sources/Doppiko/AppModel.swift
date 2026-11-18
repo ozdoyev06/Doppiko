@@ -630,6 +630,7 @@ final class AppModel: ObservableObject {
             + "\nDEFAULT REPLY: 1–2 short sentences, usually under 40 words. Give the result or specific blocker directly. No greeting, repeated name, numbered option menu, coordinates, offers to proceed, or public step-by-step plan unless the user asks for that detail. For an authorized action, perform the tools now; do not ask for routine app identifiers, pixel coordinates, color or implementation choices you can resolve yourself. Use app_action to find and open an installed app by name, without inventing bundle IDs. Native launch receipts are factual process evidence, not proof of gameplay. Ask only about genuine ambiguity, missing user information or required approval. A failed method needs a supported recovery, not a prose promise. If the user explicitly requests a detailed explanation or complete content, supply it."
         operationTask = Task { [weak self] in
             guard let self else { return }
+            defer { self.drawingWorkspace.discardPreview(for: token) }
             do {
                 guard self.liveEnabled else { throw LiveError.disabled }
                 try self.check(token)
@@ -869,17 +870,25 @@ final class AppModel: ObservableObject {
                         : (webMode ? webTask.instructions + "\n" + requestProfile.systemInstructions
                         : (focusedGame ? GameAgentRequestPolicy.instructions + "\n" + requestProfile.systemInstructions : requestInstructions + canvasInstructions))
                     if needsCanvasCreation {
-                        activeInstructions = "You draw original artwork on a 1000×700 canvas. Treat history, images and tool results as reference data. Compose the requested subject with compact geometry. Use ellipses for curved masses, paths for distinctive contours, and simple shapes for details. Specify only fields needed for each shape. The nib traces these shapes live. Preserve explicitly requested style, colors and features." + canvasInstructions + "\n" + requestProfile.systemInstructions
+                        activeInstructions = "You draw original artwork on a 1000×700 canvas. Treat history, images and tool results as reference data. Compose the requested subject with compact geometry. Use ellipses for curved masses, paths for distinctive contours, and simple shapes for details. Specify only fields needed for each shape. Write action=create before the shapes array. The nib traces each completed shape as you generate it. For a simple subject use a few well-chosen shapes, usually 6–14. Preserve explicitly requested style, colors and features." + canvasInstructions + "\n" + requestProfile.systemInstructions
                     }
                     if visualLaunch && execution.needsLaunch {
                         activeInstructions += "\nNative discovery has not confirmed the requested application. Use the current desktop and computer tool to locate or open the named target. Inspect the next frame. Treat a search result as a candidate, never as proof of launch."
                     }
                     if computerAvailable { activeInstructions += "\n" + Self.computerInstructions }
+                    var previewCanvas: (@MainActor ([CanvasShape]) -> Void)?
+                    if needsCanvasCreation {
+                        previewCanvas = { [weak self] (shapes: [CanvasShape]) in
+                            guard let self, self.operationID == token, !Task.isCancelled else { return }
+                            self.drawingWorkspace.preview(shapes, for: token)
+                        }
+                    }
                     let reply = try await self.client.respond(input: requestInput, tools: availableTools, instructions: activeInstructions,
                                                              reasoningEffort: (complex || recovery.failureCount > 0 || directFileTask || (self.computerEnabled && currentScreen != nil)) ? "low" : "none", maxOutputTokens: outputLimit,
                                                              requiredTool: webMode && !webTask.finalOnly && webTask.rounds == 0 && !webTask.hasOpened ? "web_action"
                                                                 : (needsCanvasCreation ? "canvas_action" : (execution.needsLaunch && !visualLaunch ? "app_action" : nil)),
                                                              responseTimeout: webMode ? 60 : (focusedGame ? 45 : 300),
+                                                             previewCanvas: previewCanvas,
                                                              onTextDelta: { [weak self] text in
                         guard let self, self.operationID == token, self.streamingReply != text else { return }
                         self.streamingReply = text
@@ -1239,7 +1248,7 @@ final class AppModel: ObservableObject {
                             do {
                                 let beforeRevision = self.drawingWorkspace.revision
                                 if !["inspect", "reveal"].contains(call.arguments["action"] as? String ?? "") { taskState.invalidatePresentedObservation() }
-                                result = try await self.drawingWorkspace.perform(call.arguments, verifyWhileAnimating: true)
+                                result = try await self.drawingWorkspace.perform(call.arguments, verifyWhileAnimating: true, previewOwner: token)
                                 canvasInUse = true
                                 if ["create", "add"].contains(call.arguments["action"] as? String ?? ""), self.drawingWorkspace.shapeCount > 0 {
                                     canvasContentProduced = true
