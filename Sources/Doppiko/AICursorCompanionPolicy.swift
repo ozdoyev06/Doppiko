@@ -32,8 +32,24 @@ enum AICursorCompanionPolicy {
                        y: min(max(display.minY + 8, y), max(display.minY + 8, display.maxY - height - 8)))
     }
 
-    /// Time-based, non-overshooting catch-up. Once settled the caller stops
-    /// its timer completely, rather than rendering a permanent idle loop.
+    /// Position the bird's centre on an ellipse around the system hotspot.
+    /// Keep its entire silhouette inside the active display at its edges.
+    static func orbit(around mouse: CGPoint, display: CGRect, scale: CGFloat, time: TimeInterval) -> CGPoint {
+        let angle = (time.truncatingRemainder(dividingBy: 6.4) / 6.4) * 2 * .pi
+        let radius = 19 + 8 * scale
+        let x = mouse.x + radius * cos(angle) - 12 * scale
+        let y = mouse.y + radius * 0.87 * sin(angle) - 12 * scale
+        let clearance = min(mouse.x - display.minX, display.maxX - mouse.x,
+                            mouse.y - display.minY, display.maxY - mouse.y)
+        let margin = radius + 22 * scale + 4
+        guard clearance < margin + 10 else { return CGPoint(x: x, y: y) }
+        let resting = target(for: mouse, display: display, scale: scale)
+        let blend = max(0, (clearance - margin) / 10)
+        return CGPoint(x: resting.x + (x - resting.x) * blend,
+                       y: resting.y + (y - resting.y) * blend)
+    }
+
+    /// Time-based, non-overshooting catch-up.
     static func step(from position: CGPoint, toward target: CGPoint, elapsed: TimeInterval,
                      reducedMotion: Bool) -> (position: CGPoint, settled: Bool) {
         guard !reducedMotion else { return (target, true) }

@@ -6,7 +6,7 @@ enum AICursorStyle: String, Codable, CaseIterable, Identifiable {
     var id: String { rawValue }
     func title(in language: AppLanguage) -> String {
         switch self {
-        case .cursor: return language.text("Pointer", "Стрелка")
+        case .cursor: return language.text("Bird", "Птичка")
         case .soft: return language.text("Soft", "Мягкий")
         case .dot: return language.text("Dot", "Точка")
         }

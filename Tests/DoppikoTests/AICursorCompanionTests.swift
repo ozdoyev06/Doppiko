@@ -3,6 +3,27 @@ import XCTest
 @testable import Doppiko
 
 final class AICursorCompanionTests: XCTestCase {
+    func testBirdCompletesAnOrbitWithoutMovingTheAnchorAndStaysClearAtTheEdge() {
+        let display = CGRect(x: -1000, y: 80, width: 1000, height: 750)
+        let mouse = CGPoint(x: -500, y: 440)
+        for size in AICursorSize.allCases {
+            let scale = size.scale
+            func tip(_ time: Double) -> CGPoint {
+                AICursorCompanionPolicy.orbit(around: mouse, display: display, scale: scale, time: time)
+            }
+            XCTAssertGreaterThan(tip(0).x, mouse.x)
+            XCTAssertLessThan(tip(3.2).x, mouse.x)
+            XCTAssertGreaterThan(tip(1.6).y, mouse.y)
+            XCTAssertLessThan(tip(4.8).y, mouse.y)
+            XCTAssertEqual(tip(0), tip(6.4))
+            let edge = CGPoint(x: display.minX + 3, y: display.maxY - 2)
+            let resting = AICursorCompanionPolicy.target(for: edge, display: display, scale: scale)
+            for t in [0.0, 1.6, 3.2, 4.8] {
+                XCTAssertEqual(AICursorCompanionPolicy.orbit(around: edge, display: display, scale: scale, time: t), resting)
+            }
+        }
+    }
+
     func testIdleCompanionStaysDistinctFromHardwarePointerOnEveryMonitorEdge() {
         let displays = [CGRect(x: 0, y: 0, width: 1440, height: 900),
                         CGRect(x: -1920, y: -1080, width: 1920, height: 1080)]

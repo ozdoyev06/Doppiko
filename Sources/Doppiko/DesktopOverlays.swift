@@ -34,6 +34,7 @@ final class DesktopAIPointer {
     private var active = false
     private var ownership = AICursorCompanionOwnership()
     private var followTarget: CGPoint?
+    private var orbitAnchor: (mouse: CGPoint, display: CGRect)?
     private var lastAnimationTime: TimeInterval = 0
     private var mouseMonitors: [Any] = []
     private var workspaceObservers: [NSObjectProtocol] = []
@@ -291,10 +292,16 @@ final class DesktopAIPointer {
         guard preferences.controlMode.showsAssistantPointer, active, ownership.mayPresent,
               !reducedMotion, animationTimer == nil else { return }
         lastAnimationTime = ProcessInfo.processInfo.systemUptime
-        let timer = Timer(timeInterval: CanvasPresentationPolicy.frameInterval(lowPower: ProcessInfo.processInfo.isLowPowerModeEnabled), repeats: true) { [weak self] _ in
+        let interval = ownership.followsHardware ? 1.0 / 30 : CanvasPresentationPolicy.frameInterval(lowPower: ProcessInfo.processInfo.isLowPowerModeEnabled)
+        let timer = Timer(timeInterval: interval, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated {
                 guard let self else { return }
                 let now = ProcessInfo.processInfo.systemUptime
+                let orbiting = self.ownership.followsHardware && self.preferences.style == .cursor && self.orbitAnchor != nil
+                if orbiting, let anchor = self.orbitAnchor {
+                    self.followTarget = AICursorCompanionPolicy.orbit(around: anchor.mouse, display: anchor.display,
+                        scale: self.preferences.size.scale, time: now)
+                }
                 var following = false
                 if self.ownership.followsHardware, let target = self.followTarget, let position = self.position {
                     let next = AICursorCompanionPolicy.step(from: position, toward: target,
@@ -305,7 +312,7 @@ final class DesktopAIPointer {
                 }
                 let posing = self.pointerView?.advance(now: now, elapsed: now - self.lastAnimationTime) == true
                 self.lastAnimationTime = now
-                guard self.active, self.ownership.mayPresent, following || posing else {
+                guard self.active, self.ownership.mayPresent, following || posing || orbiting else {
                     self.animationTimer?.invalidate(); self.animationTimer = nil
                     return
                 }
@@ -331,7 +338,11 @@ final class DesktopAIPointer {
         let point = CGPoint(x: mouse.x, y: CGDisplayBounds(CGMainDisplayID()).height - mouse.y)
         if !displayBounds.contains(where: { $0.contains(point) }) { refreshDisplays() }
         guard let display = displayBounds.first(where: { $0.contains(point) }) else { return }
-        let target = AICursorCompanionPolicy.target(for: point, display: display, scale: preferences.size.scale)
+        orbitAnchor = (point, display)
+        let target = !reducedMotion && preferences.style == .cursor
+            ? AICursorCompanionPolicy.orbit(around: point, display: display, scale: preferences.size.scale,
+                                            time: ProcessInfo.processInfo.systemUptime)
+            : AICursorCompanionPolicy.target(for: point, display: display, scale: preferences.size.scale)
         let needsInitialPosition = panel == nil || (position.map { !display.contains($0) } ?? true)
         ensurePanel(at: target)
         if reducedMotion || needsInitialPosition { followTarget = nil; move(to: target); setPhase(.idle) }
@@ -427,6 +438,13 @@ final class DesktopAIPointer {
 
 @MainActor
 final class AIPointerView: NSView {
+    static let bird: NSImage? = {
+        var url = Bundle.main.url(forResource: "DoppikoCursor", withExtension: "png")
+        #if SWIFT_PACKAGE
+        if url == nil { url = Bundle.module.url(forResource: "DoppikoCursor", withExtension: "png", subdirectory: "Resources") }
+        #endif
+        return url.flatMap { NSImage(contentsOf: $0) }
+    }()
     static let captionFont = NSFont.systemFont(ofSize: 10.5, weight: .medium)
     private var preferences = AICursorPreferences()
     private var tip = CGPoint(x: 8, y: 8)
@@ -569,6 +587,10 @@ final class AIPointerView: NSView {
             // The dot's centre, rather than its outside edge, is the hotspot.
             context.addEllipse(in: CGRect(x: -4, y: -4, width: 8, height: 8))
             context.drawPath(using: .fillStroke)
+        } else if preferences.style == .cursor, let bird = Self.bird {
+            bird.draw(in: CGRect(x: -1.4, y: -2.2, width: 31, height: 30.42), from: .zero,
+                      operation: .sourceOver, fraction: 1, respectFlipped: true,
+                      hints: [.interpolation: NSImageInterpolation.high.rawValue])
         } else {
             context.setShadow(offset: CGSize(width: 0, height: 1),
                               blur: preferences.style == .soft ? 3 : 2,
