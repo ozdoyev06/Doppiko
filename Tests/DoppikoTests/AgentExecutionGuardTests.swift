@@ -163,6 +163,20 @@ final class AgentExecutionGuardTests: XCTestCase {
         XCTAssertEqual(declined.finalDecision(), .allow)
     }
 
+    func testVisualLaunchRequiresMatchingForegroundProcess() {
+        var state = AgentExecutionGuard(request: "Open SpinBoard")
+        XCTAssertFalse(state.shouldTryVisualLaunch)
+        XCTAssertTrue(state.finishToolRound())
+        XCTAssertTrue(state.finishToolRound())
+        XCTAssertTrue(state.shouldTryVisualLaunch)
+        XCTAssertFalse(state.recordForeground(name: "Board", bundleID: "fixture.board", pid: 77, fileName: nil))
+        XCTAssertFalse(state.recordForeground(name: "SpinBoard", bundleID: "fixture.spin", pid: 0, fileName: nil))
+        XCTAssertTrue(state.needsLaunch)
+        XCTAssertTrue(state.recordForeground(name: "Localized title", bundleID: "fixture.spin", pid: 77, fileName: "SpinBoard"))
+        state.markReportsPresented()
+        XCTAssertEqual(state.finalDecision(), .allow)
+    }
+
     func testReadOnlyLaunchPreparationStopsOnTheFifthRoundWithoutClaimingProgress() {
         var guardState = AgentExecutionGuard(request: launchRequest)
         var allowed: [Bool] = []

@@ -332,6 +332,34 @@ final class ScreenRequestIntegrationTests: XCTestCase {
     }
 
     @MainActor
+    func testRepeatedSearchUnlocksComputerAndReturnsToVerifiedLaunch() async throws {
+        let frame = try makeSnapshot()
+        let target = ApplicationCandidate(name: "SpinBoard", bundleID: "fixture.spin", url: URL(fileURLWithPath: "/Applications/SpinBoard.app"))
+        let agent = ApplicationAgent(catalog: { _ in [target] }, launcher: { app in
+            ApplicationLaunchReceipt(name: app.name, bundleID: app.bundleID, url: app.url, processID: 9001)
+        })
+        let search = toolCall("app_action", ["action": "search", "query": "SpinBoard"])
+        let screenshot = computerReply("observe_launch", actions: [["type": "screenshot"]])
+        let launch = toolCall("app_action", ["action": "launch", "query": target.bundleID])
+        try await withModel(replies: [search, search, screenshot, launch, answer("SpinBoard открыт.")],
+                            capture: { _ in frame }, applicationAgent: agent,
+                            desktopAction: { _, _ in XCTFail("Observation must not click"); return "" }) { model in
+            model.computerEnabled = true
+            model.send("Открой SpinBoard", showConversation: false)
+            await finish(model)
+            XCTAssertNil(model.lastError)
+            let requests = ScreenFixtureProtocol.requests
+            XCTAssertEqual(requests.count, 5)
+            guard requests.count == 5 else { return }
+            XCTAssertNil(requests[2]["tool_choice"])
+            XCTAssertEqual(imageURLs(requests[2]), [frame.dataURL])
+            XCTAssertTrue((requests[2]["tools"] as? [[String: Any]] ?? []).contains { $0["type"] as? String == "computer" })
+            XCTAssertTrue((requests[3]["input"] as? [[String: Any]] ?? []).contains { $0["type"] as? String == "computer_call_output" })
+            XCTAssertEqual(model.messages.last?.text, "SpinBoard открыт.")
+        }
+    }
+
+    @MainActor
     func testNativeApplicationAmbiguityAllowsOneQuestionWithoutLaunchingOrForcingForever() async throws {
         let first = ApplicationCandidate(name: "Motor Coast", bundleID: "app.zanderrroff.motorcoast.mac",
             url: URL(fileURLWithPath: "/Applications/Motor Coast.app"))

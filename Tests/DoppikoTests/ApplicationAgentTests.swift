@@ -56,7 +56,7 @@ final class ApplicationAgentTests: XCTestCase {
     @MainActor
     func testMotorCoastAliasRequiresTheActuallyInstalledKnownBundle() async throws {
         let installed = app("MotorCoast", motorBundle)
-        for query in ["Motor Coast", "MotorQuast", "Мотор Кваст", "Мотор Коаст"] {
+        for query in ["Motor Coast", "MotorQuast", "MotorQuest", "Мотор Квест", "Мотор Кваст", "Мотор Коаст"] {
             var selected: ApplicationCandidate?
             let agent = ApplicationAgent(catalog: { _ in [installed] }, launcher: { app in
                 selected = app; return self.receipt(app)
@@ -72,6 +72,17 @@ final class ApplicationAgentTests: XCTestCase {
         do { _ = try await agent.launch("Motor Coast"); XCTFail("An alias must not invent or substitute the installed identity") }
         catch ApplicationAgentError.notFound { }
         XCTAssertEqual(launches, 0)
+    }
+
+    @MainActor
+    func testLiteralMotorQuestTitleTakesPrecedenceOverTheSpeechVariant() async throws {
+        let literal = app("MotorQuest", "test.motorquest")
+        let coast = app("Motor Coast", motorBundle)
+        let agent = ApplicationAgent(catalog: { _ in [coast, literal] }, launcher: { selected in
+            XCTAssertEqual(selected, literal)
+            return self.receipt(selected)
+        })
+        _ = try await agent.launch("MotorQuest")
     }
 
     @MainActor

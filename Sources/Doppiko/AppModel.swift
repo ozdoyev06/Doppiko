@@ -733,6 +733,7 @@ final class AppModel: ObservableObject {
                 _ = self.startAnswerSpeech(token: token, voice: requestProfile.voice)
                 let complex = createsDrawing || text.split(separator:" ").count > 22 || ["проанализ", "спланир", "составь", "сравни", "разбер"].contains { text.lowercased().contains($0) }
                 var step = 0
+                var visualLaunch = false
                 while true {
                     try self.check(token)
                     if webMode, webTask.finalOnly, !webTask.hasEvidence {
@@ -747,6 +748,15 @@ final class AppModel: ObservableObject {
                     self.prepareVoice()
                     self.currentRound = step + 1
                     self.taskDetail = step == 0 ? self.ui("Thinking", "Думаю") : self.ui("Step \(step + 1) · checking", "Шаг \(step + 1) · проверяю результат")
+                    let canUseVisualLaunch = nativeLaunchOnly && self.screenEnabled
+                        && (self.desktopAction != nil || DesktopPermissions.accessibilityGranted)
+                    if canUseVisualLaunch && execution.shouldTryVisualLaunch { visualLaunch = true }
+                    if visualLaunch, let front = NSWorkspace.shared.frontmostApplication, !front.isTerminated,
+                       let bundle = front.bundleIdentifier, front.processIdentifier != ProcessInfo.processInfo.processIdentifier,
+                       execution.recordForeground(name: front.localizedName ?? "", bundleID: bundle, pid: front.processIdentifier,
+                           fileName: front.bundleURL?.deletingPathExtension().lastPathComponent) {
+                        nativeAppContext = "macOS confirms the requested foreground app: " + bundle + " PID " + String(front.processIdentifier)
+                    }
                     let canOperate = self.computerEnabled && currentScreen != nil && (DesktopPermissions.accessibilityGranted || self.desktopAction != nil)
                     let canUseCanvas = self.computerEnabled && !execution.isLaunchTask && !drawsOnScreen && (createsDrawing || self.drawingWorkspace.hasDocument)
                     let needsCanvasCreation = createsDrawing && canUseCanvas && (!canvasContentProduced || self.drawingWorkspace.shapeCount == 0)
@@ -774,7 +784,7 @@ final class AppModel: ObservableObject {
                     let explicitWebRequest = ["интернет", "онлайн", "web", "online", "google", "гугл", "поищи", "search"].contains { text.lowercased().contains($0) }
                     if self.webSearchEnabled, explicitWebRequest || (!createsDrawing && !directFileTask && !execution.requiresAction && !gameTask.requiresContinuation) { availableTools.append(["type": "web_search", "search_context_size": "low"]) }
                     let computerEligible = self.computerEnabled && self.screenEnabled && !standaloneChat && !webMode
-                        && !nativeLaunchOnly && !directFileTask && !createsDrawing
+                        && (!nativeLaunchOnly || visualLaunch) && !directFileTask && !createsDrawing
                         && (self.desktopAction != nil || DesktopPermissions.accessibilityGranted)
                     if computerEligible { availableTools.append(["type": "computer"]) }
                     if focusedGame { availableTools = GameAgentRequestPolicy.tools(availableTools) }
@@ -843,18 +853,21 @@ final class AppModel: ObservableObject {
                         requestInput = try ComputerInputImagePolicy.normalized(requestInput,
                             preferredImageURL: currentScreen?.dataURL)
                     }
-                    let holdFinalSpeech = webMode || createsDrawing || gameTask.requiresContinuation || taskState.isActive || canvasInUse
+                    let holdFinalSpeech = execution.needsLaunch || webMode || createsDrawing || gameTask.requiresContinuation || taskState.isActive || canvasInUse
                     let canvasInstructions = needsCanvasCreation
                         ? "\nThis request creates an artwork document. Call canvas_action now with action=create and 1–24 complete, valid, nonempty shapes for the requested subject. Include shapes in this first call; an empty window or prose promise is not an artwork. For a simple subject finish the coherent drawing in this first call, then verify the attached CURRENT DRAWING DOCUMENT render. Add another batch only if the observed image needs a specific correction."
                         : ""
                     var activeInstructions = standaloneChat ? StandaloneChatPolicy.instructions + "\n" + requestProfile.systemInstructions
                         : (webMode ? webTask.instructions + "\n" + requestProfile.systemInstructions
                         : (focusedGame ? GameAgentRequestPolicy.instructions + "\n" + requestProfile.systemInstructions : requestInstructions + canvasInstructions))
+                    if visualLaunch && execution.needsLaunch {
+                        activeInstructions += "\nNative discovery has not confirmed the requested application. Use the current desktop and computer tool to locate or open the named target. Inspect the next frame. Treat a search result as a candidate, never as proof of launch."
+                    }
                     if computerAvailable { activeInstructions += "\n" + Self.computerInstructions }
                     let reply = try await self.client.respond(input: requestInput, tools: availableTools, instructions: activeInstructions,
                                                              reasoningEffort: (complex || recovery.failureCount > 0 || directFileTask || (self.computerEnabled && currentScreen != nil)) ? "low" : "none", maxOutputTokens: outputLimit,
                                                              requiredTool: webMode && !webTask.finalOnly && webTask.rounds == 0 && !webTask.hasOpened ? "web_action"
-                                                                : (needsCanvasCreation ? "canvas_action" : (execution.needsLaunch ? "app_action" : nil)),
+                                                                : (needsCanvasCreation ? "canvas_action" : (execution.needsLaunch && !visualLaunch ? "app_action" : nil)),
                                                              responseTimeout: webMode ? 60 : (focusedGame ? 45 : 300),
                                                              onTextDelta: { [weak self] text in
                         guard let self, self.operationID == token, self.streamingReply != text else { return }
@@ -973,6 +986,7 @@ final class AppModel: ObservableObject {
                     var requestedUI = false
                     let gamePlansBeforeRound = gameTask.completedPlanCount
                     var gameFocusResumed = false
+                    var refreshAfterLaunch = false
                     var completedToolObservations: [AgentExecutedToolObservation] = []
                     var uiObservationStep: Int?
                     var providerOutputs: [[String: Any]] = []
@@ -1030,6 +1044,14 @@ final class AppModel: ObservableObject {
                                 if call.arguments["action"] as? String == "launch" {
                                     self.completedActionCount += 1
                                     self.lastActionKind = "app_launch"
+                                    if self.screenEnabled && (!nativeLaunchOnly || visualLaunch) {
+                                        requestedScreen = true
+                                        refreshAfterLaunch = true
+                                        if let report = try? JSONSerialization.jsonObject(with: Data(result.utf8)) as? [String: Any],
+                                           let identity = report["application"] as? [String: Any], let pid = identity["processID"] as? Int32,
+                                           let running = NSRunningApplication(processIdentifier: pid),
+                                           running.bundleIdentifier == identity["bundleID"] as? String { actionTarget = running }
+                                    }
                                     recovery.succeeded()
                                 } else { mayReplenishProgress = false }
                             } catch is CancellationError { throw CancellationError() }
@@ -1274,14 +1296,16 @@ final class AppModel: ObservableObject {
                         if computer == nil, computerAvailable {
                             providerOutputs.append(["type": "function_call_output", "call_id": originalCall.callID, "output": result])
                         }
-                        if gameFocusResumed { break }
+                        if gameFocusResumed || refreshAfterLaunch { break }
                     }
                     // Notes authored in this model round cannot cite results the model has not received yet.
-                    guard execution.finishToolRound() else {
+                    guard execution.finishToolRound(visualRecovery: visualLaunch) else {
                         throw NSError(domain: "Doppiko.Execution", code: 2, userInfo: [NSLocalizedDescriptionKey:
-                            self.ui("Application discovery did not reach a verified launch. No launch result was confirmed.",
-                                    "Поиск приложения не завершился подтверждённым запуском.")])
+                            (visualLaunch
+                                ? self.ui("The requested app could not be verified in the foreground after desktop search.", "После поиска на экране macOS не подтвердила, что нужное приложение открыто.")
+                                : self.ui("Local search could not confirm the requested app. Screen access and computer control are required to try the desktop.", "Локальный поиск не подтвердил запуск. Для поиска на рабочем столе нужны доступ к экрану и управление компьютером."))])
                     }
+                    if canUseVisualLaunch && execution.shouldTryVisualLaunch { requestedScreen = true }
                     for observation in completedToolObservations {
                         taskState.recordToolObservation(tool: observation.tool, summary: observation.summary,
                             madeProgress: observation.progress, succeeded: observation.succeeded, surface: observation.surface,

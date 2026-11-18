@@ -100,7 +100,8 @@ final class ApplicationAgent {
         "textedit": "com.apple.TextEdit", "finder": "com.apple.finder",
         "motorcoast": "app.zanderrroff.motorcoast.mac", "motorquast": "app.zanderrroff.motorcoast.mac",
         "моторкоаст": "app.zanderrroff.motorcoast.mac", "моторкост": "app.zanderrroff.motorcoast.mac",
-        "моторкваст": "app.zanderrroff.motorcoast.mac"
+        "моторкваст": "app.zanderrroff.motorcoast.mac", "motorquest": "app.zanderrroff.motorcoast.mac",
+        "моторквест": "app.zanderrroff.motorcoast.mac"
     ]
     private static func validated(_ value: String) throws -> String {
         let query = value.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -128,6 +129,12 @@ final class ApplicationAgent {
     }
     private static func exact(_ query: String, applications: [ApplicationCandidate]) -> [ApplicationCandidate] {
         let name = normalized(query)
+        // Speech may turn Motor Coast into MotorQuest. An installed title with
+        // that literal name takes precedence over this pronunciation fallback.
+        if name == "motorquest" || name == "моторквест" {
+            let literal = applications.filter { normalized($0.name) == name || normalized($0.url.deletingPathExtension().lastPathComponent) == name }
+            if !literal.isEmpty { return literal }
+        }
         let alias = aliases[name]
         return applications.filter {
             $0.bundleID.caseInsensitiveCompare(query) == .orderedSame

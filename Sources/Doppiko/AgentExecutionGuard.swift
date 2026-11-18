@@ -57,10 +57,21 @@ struct AgentExecutionGuard {
     mutating func markReportsPresented() { if hasAction { actionPresented = true } }
 
     /// Launch discovery must not become an endless paid search/status loop.
-    mutating func finishToolRound() -> Bool {
+    var shouldTryVisualLaunch: Bool { needsLaunch && launchPreparationRounds >= 2 }
+
+    mutating func recordForeground(name: String, bundleID: String, pid: Int32, fileName: String?) -> Bool {
+        guard needsLaunch, pid > 0, matchesTarget(names: [name, fileName].compactMap { $0 }, bundle: bundleID) else { return false }
+        hasLaunch = true
+        hasAction = true
+        actionPresented = false
+        pending.removeValue(forKey: "launch")
+        return true
+    }
+
+    mutating func finishToolRound(visualRecovery: Bool = false) -> Bool {
         guard needsLaunch else { return true }
         launchPreparationRounds += 1
-        return launchPreparationRounds < 5
+        return launchPreparationRounds < (visualRecovery ? 10 : 5)
     }
 
     mutating func finalDecision() -> Decision {
@@ -115,12 +126,27 @@ struct AgentExecutionGuard {
         guard let data = result.data(using: .utf8), let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               json["status"] as? String == "launched", let app = json["application"] as? [String: Any],
               let bundle = app["bundleID"] as? String, let pid = app["processID"] as? NSNumber, pid.intValue > 0 else { return false }
-        let names = [app["name"] as? String, bundle].compactMap { $0 }
+        let fileName = (app["path"] as? String).map { URL(fileURLWithPath: $0).deletingPathExtension().lastPathComponent }
+        return matchesTarget(names: [app["name"] as? String, fileName].compactMap { $0 }, bundle: bundle)
+    }
+
+    private func matchesTarget(names: [String], bundle: String) -> Bool {
+        let names = names + [bundle]
             + ApplicationAgent.aliases.filter { $0.value.caseInsensitiveCompare(bundle) == .orderedSame }.map(\.key)
-        let target = String(Self.normalized(request).filter { $0.isLetter || $0.isNumber })
+        let words = Self.normalized(request).split { !$0.isLetter && !$0.isNumber }
         return names.contains {
             let name = String(Self.normalized($0).filter { $0.isLetter || $0.isNumber })
-            return name.count >= 3 && target.contains(name)
+            guard !name.isEmpty else { return false }
+            // Accept joined speech tokens, but never a substring of a different app name.
+            return words.indices.contains { start in
+                var candidate = ""
+                for word in words[start...] {
+                    candidate += word
+                    if candidate == name { return true }
+                    if !name.hasPrefix(candidate) { break }
+                }
+                return false
+            }
         }
     }
     private static func isNegated(_ text: String) -> Bool {

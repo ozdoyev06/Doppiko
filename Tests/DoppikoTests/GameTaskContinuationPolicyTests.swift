@@ -3,6 +3,21 @@ import XCTest
 @testable import Doppiko
 
 final class GameTaskContinuationPolicyTests: XCTestCase {
+    func testLaunchThenPlayKeepsTheGameObjectiveAcrossClauses() {
+        for request in [
+            "Открой игру MotorQuest и начни играть. Машинку надо, чтобы на трамплине она выехала и начала разгоняться.",
+            "Открой игру. Потом начните играть и прыгните с трамплина.",
+            "Open the game, then start playing and jump the ramp."
+        ] {
+            XCTAssertEqual(GameTaskContinuationPolicy.intent(for: request), .objective, request)
+            XCTAssertFalse(AgentExecutionGuard(request: request).isLaunchTask, request)
+        }
+        for request in ["Открой игру и не начинай играть", "Open the game but do not start playing",
+                        "Открой игру, я люблю играть", "Открой игру MotorQuest"] {
+            XCTAssertEqual(GameTaskContinuationPolicy.intent(for: request), .none, request)
+        }
+    }
+
     func testOneShortLeaseDoesNotFinishThirtySecondsOfDriving() {
         var policy = GameTaskContinuationPolicy(userRequest: "Drive the car in Motor Coast for 30 seconds")
         XCTAssertEqual(policy.intent, .duration(30))

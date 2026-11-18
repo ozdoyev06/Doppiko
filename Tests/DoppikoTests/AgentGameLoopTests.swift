@@ -9,6 +9,36 @@ final class AgentGameLoopTests: XCTestCase {
     private let premature = "Fixture premature Done: the whole game task is complete."
 
     @MainActor
+    func testOpenThenStartPlayingUsesNewFrameBeforeFirstControl() async throws {
+        let target = ApplicationCandidate(name: "Motor Coast", bundleID: "app.zanderrroff.motorcoast.mac",
+            url: URL(fileURLWithPath: "/fixture/Motor Coast.app"))
+        var launches = 0
+        let apps = ApplicationAgent(catalog: { _ in [target] }, launcher: { candidate in
+            launches += 1
+            return ApplicationLaunchReceipt(name: candidate.name, bundleID: candidate.bundleID, url: candidate.url, processID: 42)
+        })
+        let launch: [String: Any] = ["type": "function_call", "name": "app_action", "call_id": "launch",
+            "arguments": #"{"action":"launch","query":"MotorQuest"}"#]
+        // The D input belongs to the pre-launch frame and must be discarded.
+        try await withFixture(replies: [calls([launch, gameCall("D", bundle: target.bundleID)]), calls([gameCall("W", bundle: target.bundleID)]), answer("Игра управлялась три секунды.")],
+                              applicationAgent: apps) { model, game, captures in
+            model.send("Открой игру MotorQuest и начни играть на 3 секунды", showConversation: false, inputOrigin: .voice)
+            await finish(model, advancing: game)
+            XCTAssertNil(model.lastError)
+            XCTAssertEqual(launches, 1)
+            XCTAssertEqual(game.downs(.d), 0)
+            XCTAssertEqual(game.downs(.w), 1)
+            XCTAssertTrue(game.held.isEmpty)
+            let rounds = AgentGameProtocol.requests
+            XCTAssertEqual(rounds.count, 3)
+            guard rounds.count == 3 else { return }
+            XCTAssertNil(rounds[0]["tool_choice"])
+            XCTAssertNotEqual(imageURLs(rounds[0]), imageURLs(rounds[1]))
+            XCTAssertGreaterThanOrEqual(captures.count, 2)
+        }
+    }
+
+    @MainActor
     func testFocusLossPausesLocallyThenReplansFromFreshFrameWithoutReplayingLease() async throws {
         try await withFixture(replies: [calls([gameCall("W"), gameCall("A")]), calls([gameCall("D")]),
                                         answer("Verified resumed control")]) { model, game, captures in
@@ -267,6 +297,7 @@ final class AgentGameLoopTests: XCTestCase {
 
     @MainActor
     private func withFixture(replies: [[String: Any]], screenEnabled: Bool = true, initialForeground: pid_t = 42,
+                             applicationAgent: ApplicationAgent? = nil,
                              uiInspection: (@MainActor (DesktopSnapshot?) async throws -> String)? = nil,
                              body: @MainActor (AppModel, AgentGameInputFixture, AgentGameCaptures) async throws -> Void) async throws {
         let suite = "Doppiko.AgentGameLoop.\(UUID())"
@@ -288,13 +319,13 @@ final class AgentGameLoopTests: XCTestCase {
         fake.setForeground(initialForeground)
         let controller = GameInputController(io: .init(send: { fake.send($0, down: $1) },
             environment: { _ in fake.readEnvironment() }), resolveTarget: { bundle, _ in
-                bundle == "test.foreground.game" ? 42 : nil
+                ["test.foreground.game", "app.zanderrroff.motorcoast.mac"].contains(bundle) ? 42 : nil
             }, clock: { fake.now }, automaticallySchedules: false)
         fake.controller = controller
         let captures = AgentGameCaptures()
         let model = AppModel(persistenceEnabled: false, storageURL: directory.appendingPathComponent("history.json"),
             userDefaults: defaults, networkEnabled: true, client: client, screenCapture: { _ in try captures.capture() },
-            gameInputController: controller, uiInspection: uiInspection)
+            gameInputController: controller, applicationAgent: applicationAgent, uiInspection: uiInspection)
         model.screenEnabled = screenEnabled
         model.computerEnabled = true
         model.soundEnabled = false
@@ -326,8 +357,8 @@ final class AgentGameLoopTests: XCTestCase {
         XCTAssertFalse(model.isBusy, "The fully intercepted game task must stop or finish without any external service")
     }
 
-    private func gameCall(_ key: String) -> [String: Any] {
-        let arguments: [String: Any] = ["action": "perform", "targetBundleID": "test.foreground.game",
+    private func gameCall(_ key: String, bundle: String = "test.foreground.game") -> [String: Any] {
+        let arguments: [String: Any] = ["action": "perform", "targetBundleID": bundle,
             "roles": [["role": key == "D" ? "steering" : "speed", "keys": [key], "durationSeconds": 3]]]
         return ["type": "function_call", "name": "game_input", "call_id": "game_\(key)",
             "arguments": String(data: try! JSONSerialization.data(withJSONObject: arguments), encoding: .utf8)!]

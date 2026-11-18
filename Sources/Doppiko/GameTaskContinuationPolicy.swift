@@ -151,7 +151,7 @@ struct GameTaskContinuationPolicy {
         if ["я люблю ", "я умею ", "мне нравится ", "i like ", "i love ", "i enjoy "].contains(where: command.hasPrefix) { return .none }
         // Negation belongs to the requested game/control verb, not the Stop
         // clause in an otherwise positive task ("пока я не скажу стоп").
-        if command.range(of: #"(?<!\p{L})(?:не\s+(?:(?:надо|нужно|следует|стоит)\s+)?(?:игр|поигр|сыгр|управл|прохо|прой|ехать|выигр|побед|рул|нажим|нажм|зажим|удержив)\p{L}*|(?:don\s+t|do\s+not|never)\s+(?:play\p{L}*|driv\p{L}*|race\p{L}*|press|tap|hold)|not\s+(?:to\s+)?(?:play|drive|race))(?!\p{L})"#,
+        if command.range(of: #"(?<!\p{L})(?:не\s+(?:(?:надо|нужно|следует|стоит)\s+)?(?:(?:начинай|начни|продолжай)\s+)?(?:игр|поигр|сыгр|управл|прохо|прой|ехать|выигр|побед|рул|нажим|нажм|зажим|удержив)\p{L}*|(?:don\s+t|do\s+not|never)\s+(?:(?:(?:start|begin|resume)\s+)?play\p{L}*|driv\p{L}*|race\p{L}*|press|tap|hold)|not\s+(?:to\s+)?(?:play|drive|race))(?!\p{L})"#,
                          options: .regularExpression) != nil { return .none }
         let advice = words.firstIndex { word in
             ["teach", "learn", "explain"].contains(word) || word.hasPrefix("науч") || word.hasPrefix("объясн")
@@ -161,12 +161,15 @@ struct GameTaskContinuationPolicy {
                 || (gameContext && ["управляй", "пройди", "продолжай", "продолжи", "continue", "finish", "win", "complete", "reach", "park", "beat"].contains(word))
         }
         if let advice, advice < (imperative ?? words.count) { return .none }
-        let playing = imperative != nil
+        let startsPlaying = command.range(of: #"(?<!\p{L})(?:start|begin|resume)\s+playing(?!\p{L})"#, options: .regularExpression) != nil
+        let playing = imperative != nil || startsPlaying && gameContext
         let russianAction = ["играть", "поиграть", "поиграл", "поиграла", "сыграть", "сыграл", "сыграла", "играл", "играла", "проходить", "пройти", "прошел", "прошла", "доехать", "доехал", "доехала", "добраться", "победить", "победил", "победила", "выиграть", "выиграл", "выиграла", "управлять", "порулить", "ехать", "продолжить"]
         let assigned = command.range(of: #"^(?:(?:(?:я|мы|ты|вы)\s+)?(?:давай|давайте|хочу|хотим|можешь|можете|попробуй|нужно|надо|прошу|поручаю|начни|начните)|(?:твоя|ваша)\s+задача|(?:твое|ваше)\s+задание|(?:тебе|вам)\s+(?:надо|нужно|поручено))(?!\p{L})"#,
                                      options: .regularExpression) != nil
+        // An explicit instruction can occur after the app name ("open X and start playing").
+        let startPlay = command.range(of: #"(?<!\p{L})(?:начни(?:те)?|продолжи(?:те)?|давай(?:те)?)\s+(?:играть|поиграть|проходить|ехать|управлять)(?!\p{L})"#, options: .regularExpression) != nil
         let requestedInfinitive = gameContext && words.contains(where: { russianAction.contains($0) })
-            && (assigned || russianAction.contains(first))
+            && (assigned || startPlay || russianAction.contains(first))
         // Advice/diagnosis and launching an app are not a mandate to play it.
         if !playing && !requestedInfinitive, ["open", "launch", "открой", "запусти"].contains(first) { return .none }
         let directInput = words.contains { ["press", "tap", "hold", "нажми", "нажимай", "зажми", "удерживай"].contains($0) }
