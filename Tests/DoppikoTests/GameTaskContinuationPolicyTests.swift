@@ -44,6 +44,15 @@ final class GameTaskContinuationPolicyTests: XCTestCase {
         XCTAssertEqual(policy.terminalDecision(), .allowFinal)
     }
 
+    func testSubTickRemainderDoesNotTriggerAnotherKeyboardLease() {
+        var policy = GameTaskContinuationPolicy(userRequest: "Play Motor Coast for two seconds")
+        XCTAssertTrue(policy.recordCompletedPlan(plan(), result: report(seconds: 1.993)))
+        XCTAssertEqual(policy.terminalDecision(), .needsObservation)
+        policy.recordObservation()
+        XCTAssertEqual(policy.terminalDecision(), .allowFinal)
+        XCTAssertEqual(policy.controlledSeconds, 1.993, accuracy: 0.0001)
+    }
+
     func testOpenEndedPlayContinuesEvenAfterAnObjectiveCheckpoint() {
         var policy = GameTaskContinuationPolicy(userRequest: "Играй в Motor Coast пока я не скажу стоп")
         XCTAssertEqual(policy.intent, .untilStopped)

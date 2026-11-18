@@ -41,7 +41,9 @@ struct GameTaskContinuationPolicy {
     var remainingControlSeconds: TimeInterval? {
         guard case .duration(let requested) = intent else { return nil }
         let remaining = max(0, requested - controlledSeconds)
-        return controlledSeconds > 0 && remaining <= 0.000_001 ? 0 : remaining
+        // A native key takes a few milliseconds to post. Do not ask for a
+        // new model round for a remainder shorter than one 20 ms input tick.
+        return controlledSeconds > 0 && remaining < min(0.020, requested * 0.02) ? 0 : remaining
     }
 
     /// Call only after `perform` returns normally. Status/release, neutral plans,
@@ -120,6 +122,9 @@ struct GameTaskContinuationPolicy {
         }
         if let remaining = remainingControlSeconds {
             message += String(format: "Native control so far: %.2f seconds; requested control remaining: %.2f seconds. Model/network waiting time does not count as gameplay. ", controlledSeconds, remaining)
+        }
+        if remainingControlSeconds == 0 && !hasUnobservedInput {
+            message += "The requested control duration has been delivered and the post-input frame is attached. Read any requested visible result from it and answer now. "
         }
         if let lastCheckpoint {
             message += "Last model-read checkpoint (quoted context, not completion proof): " + lastCheckpoint + ". "

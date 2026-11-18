@@ -9,6 +9,30 @@ final class AgentGameLoopTests: XCTestCase {
     private let premature = "Fixture premature Done: the whole game task is complete."
 
     @MainActor
+    func testHeldInputAtStartWaitsLocallyThenControlsFromFreshFrame() async throws {
+        try await withFixture(replies: [calls([gameCall("W"), gameCall("A")]), calls([gameCall("D")]),
+                                        answer("Verified keyboard control")]) { model, game, captures in
+            game.setPhysicalInput(true)
+            model.send("Play Motor Coast for 0.2 seconds.", showConversation: false, inputOrigin: .voice)
+            try await waitUntil { model.gamePausedForFocus }
+            let before = captures.count
+            try await Task.sleep(for: .milliseconds(350))
+            XCTAssertEqual(AgentGameProtocol.requests.count, 1)
+            XCTAssertEqual(game.eventCount, 0)
+            game.setPhysicalInput(false)
+            try await waitUntil { game.held == [.d] }
+            XCTAssertGreaterThan(captures.count, before)
+            game.advance(3)
+            await finish(model, advancing: game)
+            XCTAssertNil(model.lastError)
+            XCTAssertEqual(model.messages.last?.text, "Verified keyboard control")
+            XCTAssertEqual(game.downs(.w), 0)
+            XCTAssertEqual(game.downs(.a), 0)
+            XCTAssertTrue(game.held.isEmpty)
+        }
+    }
+
+    @MainActor
     func testOpenThenStartPlayingUsesNewFrameBeforeFirstControl() async throws {
         let target = ApplicationCandidate(name: "Motor Coast", bundleID: "app.zanderrroff.motorcoast.mac",
             url: URL(fileURLWithPath: "/fixture/Motor Coast.app"))
@@ -395,6 +419,8 @@ private final class AgentGameInputFixture: @unchecked Sendable {
     private var frontmost: pid_t = 42
     private var keys: Set<GameInputKey> = []
     private var events: [(GameInputKey, Bool)] = []
+    private var physicalInput = false
+    func setPhysicalInput(_ value: Bool) { lock.withLock { physicalInput = value } }
     private var environmentReads = 0
     @MainActor weak var controller: GameInputController?
     var now: TimeInterval { lock.withLock { time } }
@@ -404,7 +430,7 @@ private final class AgentGameInputFixture: @unchecked Sendable {
     var eventCount: Int { lock.withLock { events.count } }
     var environmentReadCount: Int { lock.withLock { environmentReads } }
     func readEnvironment() -> GameInputEnvironment {
-        lock.withLock { environmentReads += 1; return .init(frontmostPID: frontmost) }
+        lock.withLock { environmentReads += 1; return .init(frontmostPID: frontmost, otherPhysicalKeysHeld: physicalInput) }
     }
     func send(_ key: GameInputKey, down: Bool) {
         lock.withLock {

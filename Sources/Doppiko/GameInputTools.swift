@@ -46,18 +46,21 @@ struct GameInputRoleCommand: Codable, Sendable {
     }
 }
 struct GameInputRequest: Codable, Sendable {
+    struct PointerTarget: Codable, Sendable { let x: Double; let y: Double }
+    var pointer: PointerTarget?
     var action: GameInputAction
     var targetBundleID: String?
     var roles: [GameInputRoleCommand]
     init(action: GameInputAction = .perform, targetBundleID: String? = nil, roles: [GameInputRoleCommand] = []) {
         self.action = action; self.targetBundleID = targetBundleID; self.roles = roles
     }
-    private enum CodingKeys: String, CodingKey { case action, targetBundleID, roles }
+    private enum CodingKeys: String, CodingKey { case action, targetBundleID, roles, pointer }
     init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
         self.init(action: try values.decodeIfPresent(GameInputAction.self, forKey: .action) ?? .perform,
             targetBundleID: try values.decodeIfPresent(String.self, forKey: .targetBundleID),
             roles: try values.decodeIfPresent([GameInputRoleCommand].self, forKey: .roles) ?? [])
+        pointer = try values.decodeIfPresent(PointerTarget.self, forKey: .pointer)
     }
     init(arguments: [String: Any]) throws {
         self = try JSONDecoder().decode(Self.self, from: JSONSerialization.data(withJSONObject: arguments))
@@ -65,10 +68,18 @@ struct GameInputRequest: Codable, Sendable {
 }
 enum GameInputError: LocalizedError {
     case invalid(String), interrupted(String), busy
-    case focusLost(targetPID: pid_t)
+    case focusLost(targetPID: pid_t), inputBusy(targetPID: pid_t)
+
+    var resumableTarget: pid_t? {
+        switch self {
+        case .focusLost(let pid), .inputBusy(let pid): return pid
+        default: return nil
+        }
+    }
     var errorDescription: String? {
         switch self {
         case .invalid(let value), .interrupted(let value): return value
+        case .inputBusy: return "Waiting for the input already held at the start of the game action to be released."
         case .focusLost: return "The target game lost focus; owned keys released. The task can pause locally until that same game returns to the foreground."
         case .busy: return "Game input is already running. One coordinated plan owns the input lane."
         }
@@ -89,10 +100,15 @@ struct GameInputEnvironment: Sendable {
     }
 }
 struct GameInputIO: Sendable {
+    let move: (@Sendable (CGPoint, CGPoint) -> Bool)?
+    let pointerLocation: @Sendable () -> CGPoint?
     let send: @Sendable (GameInputKey, Bool) -> Void
     let environment: @Sendable (pid_t) -> GameInputEnvironment
     init(send: @escaping @Sendable (GameInputKey, Bool) -> Void,
+         pointerLocation: @escaping @Sendable () -> CGPoint? = { nil },
+         move: (@Sendable (CGPoint, CGPoint) -> Bool)? = nil,
          environment: @escaping @Sendable (pid_t) -> GameInputEnvironment) {
+        self.pointerLocation = pointerLocation; self.move = move
         self.send = send; self.environment = environment
     }
 }
@@ -142,6 +158,7 @@ enum GameInputTools {
             "type": "object", "properties": [
                 "action": ["type": "string", "enum": ["perform", "release", "status"]],
                 "targetBundleID": ["type": "string", "description": "Exact foreground game identifier, e.g. app.zanderrroff.motorcoast.mac."],
+                "pointer": ["type": "object", "description": "Optional real mouse move during the key hold. Use x/y from the CURRENT full screenshot. Omit for keyboard-only play. This does not click.", "properties": ["x": ["type": "number"], "y": ["type": "number"]], "required": ["x", "y"], "additionalProperties": false],
                 "roles": ["type": "array", "maxItems": 3, "items": [
                     "type": "object", "properties": [
                         "role": ["type": "string", "enum": ["steering", "speed", "auxiliary"]],

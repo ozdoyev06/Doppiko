@@ -19,6 +19,7 @@ final class GameInputController {
     private var performingGeneration: UUID?
     private var focusWaitGeneration: UUID?
     private var focusWaitInputGeneration = UUID()
+    private var focusWaitEscapePressed = false
     private var preferences = AICursorPreferences()
     private var language: AppLanguage = .english
     private var reducedMotion = false
@@ -71,6 +72,7 @@ final class GameInputController {
         guard focusWaitGeneration == nil, performingGeneration == nil, !core.isRunning else { throw GameInputError.busy }
         let generation = UUID()
         focusWaitGeneration = generation
+        focusWaitEscapePressed = false
         focusWaitInputGeneration = UUID()
         var quietInputGeneration: UUID?
         installMonitors()
@@ -91,7 +93,7 @@ final class GameInputController {
             }
             let state = environment(targetPID)
             if state.screenLocked { throw GameInputError.interrupted("Mac locked while game control was paused.") }
-            if state.emergencyStop { throw GameInputError.interrupted("Escape stopped the paused game task.") }
+            if state.emergencyStop || focusWaitEscapePressed { throw GameInputError.interrupted("Escape stopped the paused game task.") }
             if !state.targetAlive { throw GameInputError.interrupted("The original target game exited while control was paused.") }
             if state.frontmostPID == targetPID, !state.otherPhysicalKeysHeld, state.physicalHeldKeys.isEmpty {
                 // A click that brings the game back must finish before control
@@ -122,6 +124,10 @@ final class GameInputController {
             throw GameInputError.invalid("The requested live game could not be identified unambiguously. No input was sent and no application was activated.")
         }
         if native, !AXIsProcessTrusted() { throw GameInputError.invalid("Game keyboard control requires Doppiko's existing Accessibility permission.") }
+        let pointerTarget = try request.pointer.map { point in
+            guard let snapshot else { throw GameInputError.invalid("Moving the game pointer requires a current screenshot.") }
+            return try snapshot.globalPoint(x: point.x, y: point.y)
+        }
         var points: [GameInputRole: CGPoint] = [:]
         for role in request.roles {
             guard (role.x == nil) == (role.y == nil) else { throw GameInputError.invalid("A visual role target needs both x and y.") }
@@ -133,7 +139,7 @@ final class GameInputController {
         guard performingGeneration == nil, focusWaitGeneration == nil, !core.isRunning else { throw GameInputError.busy }
         let generation = UUID()
         performingGeneration = generation
-        installMonitors()
+        installMonitors(movesMouse: pointerTarget != nil)
         visualGeneration = generation
         showVisuals(request.roles, points: points, generation: generation)
         defer {
@@ -144,7 +150,7 @@ final class GameInputController {
         }
         let core = self.core
         return try await withTaskCancellationHandler(operation: {
-            try await core.run(targetPID: pid, bundle: bundle, roles: leases, generation: generation)
+            try await core.run(targetPID: pid, bundle: bundle, roles: leases, pointer: pointerTarget, generation: generation)
         }, onCancel: { core.stop(generation: generation) })
     }
 
@@ -178,28 +184,38 @@ final class GameInputController {
         for cursor in cursors.values { cursor.end() }
         cursors = [:]
     }
-    private func installMonitors() {
+    private func installMonitors(movesMouse: Bool = false) {
         guard native, monitors.isEmpty else { return }
-        // This controller owns keyboard keys only. Plain pointer movement
-        // (including Komek head tracking) can continue alongside game roles.
-        let mask: NSEvent.EventTypeMask = [.keyDown, .keyUp, .flagsChanged, .leftMouseDown, .rightMouseDown,
+        // Keyboard-only plans let the user move the pointer independently.
+        var mask: NSEvent.EventTypeMask = [.keyDown, .keyUp, .flagsChanged, .leftMouseDown, .rightMouseDown,
             .otherMouseDown, .leftMouseDragged, .rightMouseDragged, .otherMouseDragged, .scrollWheel]
+        if movesMouse { mask.insert(.mouseMoved) }
         let core = self.core
         let waiting = focusWaitGeneration
         if let global = NSEvent.addGlobalMonitorForEvents(matching: mask, handler: { event in
             if !NativeGameInput.isOwn(event) {
                 core.interrupt("User or another controller took over input.", at: event.timestamp)
-                if let waiting { Task { @MainActor [weak self] in
-                    if self?.focusWaitGeneration == waiting { self?.focusWaitInputGeneration = UUID() }
-                } }
+                if let waiting {
+                    let escaped = event.type == .keyDown && event.keyCode == 53
+                    Task { @MainActor [weak self] in
+                        guard let self, self.focusWaitGeneration == waiting else { return }
+                        self.focusWaitInputGeneration = UUID()
+                        if escaped { self.focusWaitEscapePressed = true }
+                    }
+                }
             }
         }) { monitors.append(global) }
         if let local = NSEvent.addLocalMonitorForEvents(matching: mask, handler: { event in
             if !NativeGameInput.isOwn(event) {
                 core.interrupt("User input took over the game controls.", at: event.timestamp)
-                if let waiting { Task { @MainActor [weak self] in
-                    if self?.focusWaitGeneration == waiting { self?.focusWaitInputGeneration = UUID() }
-                } }
+                if let waiting {
+                    let escaped = event.type == .keyDown && event.keyCode == 53
+                    Task { @MainActor [weak self] in
+                        guard let self, self.focusWaitGeneration == waiting else { return }
+                        self.focusWaitInputGeneration = UUID()
+                        if escaped { self.focusWaitEscapePressed = true }
+                    }
+                }
             }
             return event
         }) { monitors.append(local) }
@@ -216,6 +232,11 @@ private final class GameInputSessionCore: @unchecked Sendable {
         let pid: pid_t
         let bundle: String
         let started: TimeInterval
+        var pointer: CGPoint?
+        var pointerStart: CGPoint
+        var lastPoint: CGPoint
+        var pointerReached: Bool
+        let pointerDuration: TimeInterval
         var roles: [ActiveRole]
         let continuation: CheckedContinuation<String, Error>
     }
@@ -251,7 +272,7 @@ private final class GameInputSessionCore: @unchecked Sendable {
         return Self.json(object)
     }
 
-    func run(targetPID: pid_t, bundle: String, roles: [GameRoleLease], generation: UUID) async throws -> String {
+    func run(targetPID: pid_t, bundle: String, roles: [GameRoleLease], pointer: CGPoint?, generation: UUID) async throws -> String {
         try Task.checkCancellation()
         return try await withCheckedThrowingContinuation { continuation in
             lock.lock(); defer { lock.unlock() }
@@ -269,7 +290,13 @@ private final class GameInputSessionCore: @unchecked Sendable {
             controlledSeconds = 0
             lastControlAccounting = now
             controlAccountingDeadline = nil
+            let start = pointer == nil ? CGPoint.zero : io.pointerLocation()
+            guard let start, pointer == nil || io.move != nil else {
+                continuation.resume(throwing: GameInputError.invalid("The native pointer is unavailable.")); return
+            }
             session = .init(generation: generation, pid: targetPID, bundle: bundle, started: now,
+                pointer: pointer, pointerStart: start, lastPoint: start, pointerReached: false,
+                pointerDuration: min(0.22, (roles.map(\.duration).max() ?? 0.05) * 0.65),
                 roles: roles.map { .init(lease: $0, deadline: now + $0.duration) }, continuation: continuation)
             lastStatus = "running"
             apply(GameInputPolicy.combined(roles, bundle: bundle), targetPID: targetPID)
@@ -299,6 +326,18 @@ private final class GameInputSessionCore: @unchecked Sendable {
             finish(error: reason); return
         }
         apply(desired, targetPID: current.pid)
+        guard session?.generation == current.generation, let destination = current.pointer,
+              !current.pointerReached, !owned.isEmpty else { return }
+        let fraction = min(1, max(0, (now - current.started) / current.pointerDuration))
+        let eased = fraction * fraction * (3 - 2 * fraction)
+        let point = CGPoint(x: current.pointerStart.x + (destination.x - current.pointerStart.x) * eased,
+                            y: current.pointerStart.y + (destination.y - current.pointerStart.y) * eased)
+        guard io.move?(point, current.lastPoint) == true else {
+            finish(error: GameInputError.invalid("Unable to post the game pointer event.")); return
+        }
+        current.lastPoint = point
+        current.pointerReached = fraction >= 1
+        session = current
     }
     func stop(generation: UUID? = nil) {
         lock.lock(); defer { lock.unlock() }
@@ -316,7 +355,9 @@ private final class GameInputSessionCore: @unchecked Sendable {
         if state.emergencyStop { return .interrupted("Escape stopped game input; owned keys released.") }
         if !state.targetAlive { return .interrupted("The target game exited; owned keys released.") }
         if state.otherPhysicalKeysHeld || !(initial ? state.physicalHeldKeys : state.physicalHeldKeys.subtracting(postedInSession)).isEmpty {
-            return .interrupted("Physical keyboard input is already active; game control yielded to the user.")
+            // A held activation modifier or menu click predates this lease.
+            // Reobserve after release. Actual takeover during a lease still stops it.
+            return initial ? .inputBusy(targetPID: targetPID) : .interrupted("User input took over the game controls.")
         }
         if state.frontmostPID != targetPID { return .focusLost(targetPID: targetPID) }
         return nil
@@ -369,7 +410,8 @@ private final class GameInputSessionCore: @unchecked Sendable {
                 "taskComplete": false, "requiresObservation": true, "keyDownCount": keyDownCount,
                 "controlledSeconds": controlledSeconds, "targetBundleID": current.bundle,
                 "elapsedSeconds": max(0, clock() - current.started), "heldKeys": [],
-                "message": "Only this short input lease completed; the user's game task is not marked complete. All owned keys were released. Inspect a fresh game frame, verify actual progress, and continue the original objective as needed. Status/release are not gameplay progress."]))
+                "pointerRequested": current.pointer != nil, "pointerReached": current.pointerReached,
+                "message": "Owned keys released. Inspect the fresh game frame before the next action."]))
         }
     }
     private static func json(_ value: [String: Any]) -> String {
@@ -387,7 +429,14 @@ private enum NativeGameInput {
     }
     static func makeIO() -> GameInputIO {
         let emitter = NativeGameKeyEmitter(tag: tag)
-        return .init(send: { emitter.send($0, down: $1) }, environment: { pid in
+        return .init(send: { emitter.send($0, down: $1) }, pointerLocation: { CGEvent(source: nil)?.location }, move: { point, previous in
+            guard let event = CGEvent(mouseEventSource: nil, mouseType: .mouseMoved, mouseCursorPosition: point, mouseButton: .left) else { return false }
+            event.setIntegerValueField(.eventSourceUserData, value: tag)
+            event.setIntegerValueField(.mouseEventDeltaX, value: Int64((point.x - previous.x).rounded()))
+            event.setIntegerValueField(.mouseEventDeltaY, value: Int64((point.y - previous.y).rounded()))
+            event.post(tap: .cghidEventTap)
+            return true
+        }, environment: { pid in
             let system = AXUIElementCreateSystemWide()
             _ = AXUIElementSetMessagingTimeout(system, 0.015)
             var application: CFTypeRef?

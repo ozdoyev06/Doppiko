@@ -4,6 +4,28 @@ import XCTest
 
 @MainActor
 final class GameInputTests: XCTestCase {
+    func testRealPointerMovesDuringHeldKeysAndStopsAtTheTarget() async throws {
+        let fixture = GameInputFixture()
+        defer { fixture.stop() }
+        let command = try GameInputRequest(arguments: ["targetBundleID": "test.game", "action": "perform",
+            "pointer": ["x": 80, "y": 40], "roles": [["role": "speed", "keys": ["W"], "durationSeconds": 1]]])
+        let snapshot = DesktopSnapshot(jpegData: Data(), width: 100, height: 100,
+            displayBounds: CGRect(x: 10, y: 20, width: 100, height: 100), displayID: 1, cursor: .zero, trail: [], capturedAt: Date())
+        let task = Task { try await fixture.controller.perform(command, snapshot: snapshot) }
+        await eventually { fixture.fake.held == [.w] }
+        fixture.advance(0.1)
+        XCTAssertGreaterThan(fixture.fake.pointerPoints.first?.x ?? 0, 0)
+        XCTAssertLessThan(fixture.fake.pointerPoints.first?.x ?? 90, 90)
+        fixture.advance(0.15)
+        XCTAssertEqual(fixture.fake.pointerPoints.last, CGPoint(x: 90, y: 60))
+        XCTAssertEqual(fixture.fake.held, [.w])
+        fixture.advance(1)
+        let result = try await task.value
+        XCTAssertTrue(result.contains("\"pointerReached\":true"))
+        XCTAssertEqual(fixture.fake.pointerPoints.count, 2)
+        XCTAssertTrue(fixture.fake.held.isEmpty)
+    }
+
     func testSteeringExpiryDoesNotReleaseTheSpeedRole() async throws {
         let fixture = GameInputFixture()
         defer { fixture.stop() }
@@ -405,6 +427,7 @@ private final class GameInputFixture {
         fake = state
         controller = GameInputController(
             io: GameInputIO(send: { key, down in state.send(key, down) },
+                            pointerLocation: { .zero }, move: { point, _ in state.recordPointer(point); return true },
                             environment: { _ in state.environment() }),
             resolveTarget: { bundleID, _ in ["test.game", "app.zanderrroff.motorcoast.mac"].contains(bundleID) ? 42 : nil },
             clock: { state.now }, automaticallySchedules: automaticallySchedules)
@@ -438,6 +461,9 @@ private final class GameInputFake: @unchecked Sendable {
     private let lock = NSLock()
     private var recorded: [Event] = []
     private var heldHistory: [Set<GameInputKey>] = []
+    private var positions: [CGPoint] = []
+    var pointerPoints: [CGPoint] { lock.withLock { positions } }
+    func recordPointer(_ point: CGPoint) { lock.withLock { positions.append(point) } }
     private var owned: Set<GameInputKey> = []
     private var time: TimeInterval = 100
     private var frontmost: pid_t? = 42

@@ -1183,12 +1183,17 @@ final class AppModel: ObservableObject {
                             } catch is CancellationError { throw CancellationError() }
                             catch let error as GameInputError {
                                 try self.check(token)
-                                if case .focusLost(let targetPID) = error, let bundle = request.targetBundleID {
+                                if let targetPID = error.resumableTarget, let bundle = request.targetBundleID {
                                     toolSucceeded = false
                                     mayReplenishProgress = false
                                     self.gamePausedForFocus = true
-                                    self.taskDetail = self.ui("Game paused · return to the game to resume · Esc to stop",
-                                                              "Игра на паузе · вернитесь в игру для продолжения · Esc — стоп")
+                                    if case .inputBusy = error {
+                                        self.taskDetail = self.ui("Release the held keys or mouse button to resume · Esc to stop",
+                                                                  "Отпустите клавиши или кнопку мыши для продолжения · Esc — стоп")
+                                    } else {
+                                        self.taskDetail = self.ui("Game paused · return to the game to resume · Esc to stop",
+                                                                  "Игра на паузе · вернитесь в игру для продолжения · Esc — стоп")
+                                    }
                                     self.endWorkActivity()
                                     self.writeDiagnostics()
                                     // Wait locally: no input, model calls or
@@ -1199,7 +1204,7 @@ final class AppModel: ObservableObject {
                                     self.beginWorkActivity()
                                     gameFocusResumed = true
                                     requestedScreen = true
-                                    result = "Game focus returned to the same process after a local pause. All interrupted keys were released; this lease did not complete. Remaining calls from the old frame were discarded. Inspect the fresh screen and choose a NEW plan toward the original objective."
+                                    result = "The same game is in front and user input is idle after a local pause. No lease completed. Remaining calls from the old frame were discarded. Inspect the fresh screen and choose a NEW plan toward the original objective."
                                 } else if case .interrupted = error {
                                     self.taskDetail = self.ui("Game control stopped", "Игровое управление остановлено")
                                     self.appendMessage(.init(role: .assistant, text: self.ui("Game control stopped: ", "Игровое управление остановлено: ") + error.localizedDescription))

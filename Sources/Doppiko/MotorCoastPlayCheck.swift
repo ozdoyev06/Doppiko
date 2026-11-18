@@ -43,21 +43,25 @@ enum MotorCoastPlayCheck {
         print("GAMEPLAY_CHECK frames directory: " + output.path)
         var observedThrottle = false
         var maxHeldSpeedKeys = 0
+        func captureGameWindow() throws -> DesktopSnapshot {
+            try requireGame()
+            let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
+            guard let window = windows.first(where: {
+                $0[kCGWindowOwnerPID as String] as? Int32 == pid && $0[kCGWindowLayer as String] as? Int == 0
+            }), let id = window[kCGWindowNumber as String] as? UInt32,
+            let boundsInfo = window[kCGWindowBounds as String] as? [String: Any],
+            let bounds = CGRect(dictionaryRepresentation: boundsInfo as CFDictionary) else { throw Failure.noGameWindow }
+            guard let image = CGWindowListCreateImage(.null, .optionIncludingWindow, id, [.boundsIgnoreFraming, .nominalResolution]),
+                  let jpeg = NSBitmapImageRep(cgImage: image).representation(using: .jpeg, properties: [.compressionFactor: 0.78]) else { throw Failure.badFrame }
+            return DesktopSnapshot(jpegData: jpeg, width: image.width, height: image.height, displayBounds: bounds,
+                displayID: CGMainDisplayID(), cursor: .zero, trail: [], capturedAt: Date())
+        }
         let model = AppModel(persistenceEnabled: false, userDefaults: defaults, networkEnabled: true, client: client,
             screenCapture: { _ in
-                try requireGame()
-                let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
-                guard let window = windows.first(where: {
-                    $0[kCGWindowOwnerPID as String] as? Int32 == pid && $0[kCGWindowLayer as String] as? Int == 0
-                }), let id = window[kCGWindowNumber as String] as? UInt32,
-                let boundsInfo = window[kCGWindowBounds as String] as? [String: Any],
-                let bounds = CGRect(dictionaryRepresentation: boundsInfo as CFDictionary) else { throw Failure.noGameWindow }
-                guard let image = CGWindowListCreateImage(.null, .optionIncludingWindow, id, [.boundsIgnoreFraming, .nominalResolution]),
-                      let jpeg = NSBitmapImageRep(cgImage: image).representation(using: .jpeg, properties: [.compressionFactor: 0.78]) else { throw Failure.badFrame }
+                let frame = try captureGameWindow()
                 frames += 1
-                if frames <= 20 { try jpeg.write(to: output.appendingPathComponent("frame-\(frames).jpg"), options: .atomic) }
-                return DesktopSnapshot(jpegData: jpeg, width: image.width, height: image.height, displayBounds: bounds,
-                    displayID: CGMainDisplayID(), cursor: .zero, trail: [], capturedAt: Date())
+                if frames <= 20 { try frame.jpegData.write(to: output.appendingPathComponent("frame-\(frames).jpg"), options: .atomic) }
+                return frame
             }, gameInputController: keys, applicationAgent: applications, desktopAction: { arguments, snapshot in
                 try requireGame()
                 // During this check the only permitted menu interaction is the observed Resume button.
@@ -82,16 +86,26 @@ enum MotorCoastPlayCheck {
         model.computerEnabled = true; model.screenEnabled = true; model.isKeyConfigured = true
         model.soundEnabled = false; model.decisionsEnabled = false; model.webSearchEnabled = false
         model.send("Играй в уже открытую Motor Coast. Если на паузе, нажми Продолжить. Разгоняй машину по направлению к трамплину 2 секунды клавиатурой, затем прочитай скорость на экране. Не меняй машину и не сбрасывай заезд.", showConversation: false, inputOrigin: .voice)
-        let deadline = Date().addingTimeInterval(95)
+        let deadline = Date().addingTimeInterval(120)
+        var throttleFrames = 0
+        var nextSample = Date.distantPast
         while model.isBusy, Date() < deadline {
             if let data = keys.statusString.data(using: .utf8),
                let status = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
                status["targetPID"] as? Int32 == pid, let held = status["heldKeys"] as? [String],
-               held.contains("W") || held.contains("UP") { observedThrottle = true; maxHeldSpeedKeys = max(maxHeldSpeedKeys, held.count) }
+               held.contains("W") || held.contains("UP") {
+                observedThrottle = true
+                maxHeldSpeedKeys = max(maxHeldSpeedKeys, held.count)
+                if throttleFrames < 5, Date() >= nextSample {
+                    throttleFrames += 1
+                    nextSample = Date().addingTimeInterval(0.4)
+                    try captureGameWindow().jpegData.write(to: output.appendingPathComponent("throttle-\(throttleFrames).jpg"))
+                }
+            }
             try await Task.sleep(for: .milliseconds(75))
         }
         let passed = !model.isBusy && model.lastError == nil && observedThrottle && frames > 1
-        print("GAMEPLAY_CHECK agentFinished=\(passed) frames=\(frames) observedThrottle=\(observedThrottle) maxHeldKeys=\(maxHeldSpeedKeys) cost=\(ledger.estimatedSpent-initial) reply=\(model.messages.last?.text ?? "")")
+        print("GAMEPLAY_CHECK agentFinished=\(!model.isBusy) passed=\(passed) paused=\(model.gamePausedForFocus) frames=\(frames) observedThrottle=\(observedThrottle) maxHeldKeys=\(maxHeldSpeedKeys) cost=\(ledger.estimatedSpent-initial) reply=\(model.messages.last?.text ?? "")")
         if !passed { throw Failure.notCompleted }
     }
 }
