@@ -4,6 +4,22 @@ import XCTest
 
 final class StreamedSpeechRecoveryTests: XCTestCase {
     @MainActor
+    func testShortGestureCueStartsAsSoonAsSynthesisEnds() async throws {
+        let graph = SpeechPlaybackGraphFixture()
+        let player = StreamedSpeechPlayer(makeGraph: { graph })
+        try player.begin()
+        player.beginGestureBuffering()
+        player.appendPCM(samples(0..<1200), utterance: "Here")
+        XCTAssertEqual(graph.playCalls, 0)
+        player.finishUtterance()
+        XCTAssertTrue(player.hasQueuedPlayback)
+        XCTAssertEqual(graph.playCalls, 1)
+        graph.completeAll()
+        XCTAssertFalse(player.hasQueuedPlayback)
+        try await player.finish()
+    }
+
+    @MainActor
     func testUsableConfigurationNotificationKeepsQueueAndDoesNotRestartOrRepeatSpeech() async throws {
         let graph = SpeechPlaybackGraphFixture()
         var constructions = 0, starts = 0

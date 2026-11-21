@@ -142,8 +142,9 @@ final class DesktopController: ObservableObject {
 
     func showSpeechCaption(_ text: String) {
         guard !isPointing, !AICursorCaptionPolicy.text(text).isEmpty else { return }
-        cancelPointResult()
-        aiPointer.begin(at: aiPointer.position ?? frozenPointer ?? currentPointer(), reducedMotion: reducedMotion)
+        if pointerPresentationDepth == 0 && !speechCaptionVisible {
+            aiPointer.begin(at: aiPointer.position ?? frozenPointer ?? currentPointer(), reducedMotion: reducedMotion)
+        }
         speechCaptionVisible = true
         aiPointer.setSpeaking(true)
         aiPointer.showCaption(text: text, kind: .speech)
@@ -415,7 +416,7 @@ final class DesktopController: ObservableObject {
         return snapshot
     }
 
-    func perform(_ action: [String: Any], snapshot: DesktopSnapshot, gameInput: Bool = false) async throws -> String {
+    func perform(_ action: [String: Any], snapshot: DesktopSnapshot, gameInput: Bool = false, visualCue: ((String) async throws -> Void)? = nil) async throws -> String {
         try checkStopped()
         // A cancellation between mouse-down and mouse-up must never leave a
         // synthetic button held in another application.
@@ -459,7 +460,7 @@ final class DesktopController: ObservableObject {
             var results: [String] = []
             for (index, subaction) in actions.enumerated() {
                 try checkStopped()
-                do { results.append(try await perform(subaction, snapshot: snapshot, gameInput: gameInput)) }
+                do { results.append(try await perform(subaction, snapshot: snapshot, gameInput: gameInput, visualCue: visualCue)) }
                 catch let error as DesktopError {
                     switch error {
                     case .invalidCoordinates, .invalidAction, .appNotFound:
@@ -484,6 +485,10 @@ final class DesktopController: ObservableObject {
         }
         if !caption.isEmpty { aiPointer.showCaption(text: caption, kind: .action) }
         if kind == "clear" { clearDrawings(); return "Screen drawings cleared." }
+        if ["point", "draw"].contains(kind), let label = action["text"] as? String, !label.isEmpty {
+            try await visualCue?(label)
+            try checkStopped()
+        }
         if kind == "draw" {
             try await draw(action, snapshot: snapshot)
             guard hasActiveDrawings else { throw DesktopError.invalidAction("Annotation window is not visible. Inspect the display and retry.") }

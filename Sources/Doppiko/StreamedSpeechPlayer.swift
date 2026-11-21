@@ -8,6 +8,9 @@ protocol StreamedSpeechOutput: AnyObject {
     var receivedAudio: Bool { get }
     var onPlaybackStarted: (() -> Void)? { get set }
     var onUtterancePlaybackStarted: ((String) -> Void)? { get set }
+    var hasQueuedPlayback: Bool { get }
+    func beginGestureBuffering()
+    func finishUtterance()
     func begin() throws
     func appendPCM(_ data: Data, utterance: String?)
     func finish() async throws
@@ -15,6 +18,9 @@ protocol StreamedSpeechOutput: AnyObject {
 }
 
 extension StreamedSpeechOutput {
+    var hasQueuedPlayback: Bool { false }
+    func beginGestureBuffering() {}
+    func finishUtterance() {}
     func appendPCM(_ data: Data) { appendPCM(data, utterance: nil) }
 }
 
@@ -134,7 +140,10 @@ final class StreamedSpeechPlayer: StreamedSpeechOutput {
     private let recoveryDelays: [TimeInterval]
     private let recoverySleep: @MainActor (TimeInterval) async throws -> Void
     private let now: @MainActor () -> TimeInterval
-    private let prebufferFrames: Int64 = 1_920 // 80 ms.
+    private var prebufferFrames: Int64 = 1_920
+    var hasQueuedPlayback: Bool { graphPlaying && !pending.isEmpty }
+    func beginGestureBuffering() { prebufferFrames = 3_840 }
+    func finishUtterance() { startPlaybackIfNeeded(force: true) }
     var isStarted: Bool { state.isStarted }
     var isReadyToPlay: Bool { state.isStarted && recoveryTask == nil && graphReady }
     var onPlaybackStarted: (() -> Void)?
@@ -362,6 +371,7 @@ final class StreamedSpeechPlayer: StreamedSpeechOutput {
     }
     private func clearQueue() {
         captionTimer?.invalidate(); captionTimer = nil
+        prebufferFrames = 1_920
         pending = []; scheduledFrames = 0; confirmedFrames = 0; renderedFrames = 0
         captions = SpeechCaptionSchedule(); playbackStarted = false
         danglingByte = nil; rebuildAttempts = 0

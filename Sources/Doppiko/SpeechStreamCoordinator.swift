@@ -74,7 +74,7 @@ final class SpeechStreamCoordinator {
 
     private var commentary: [String] = []
     func narrate(_ update: AISpeechTextUpdate) {
-        guard update.phase == .commentary, update.isItemComplete, !finalized, queue.isEmpty else { return }
+        guard update.phase == .commentary, update.isItemComplete, !finalized, queue.count < 4 else { return }
         let phrase = SpokenReplyPolicy.text(update.text)
         guard !phrase.isEmpty, !commentary.contains(phrase) else { return }
         commentary.append(phrase)

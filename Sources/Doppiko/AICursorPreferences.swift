@@ -125,7 +125,7 @@ struct AICursorPresentationLayout: Equatable {
             let y = min(max(display.minY + 8, point.y + 13 * scale), display.maxY - 30)
             caption = CGRect(x: x, y: y, width: width, height: 22)
         }
-        let frame = (caption.map { glyph.union($0) } ?? glyph).insetBy(dx: -2, dy: -2)
+        let frame = (caption.map { glyph.union($0) } ?? glyph).insetBy(dx: -38, dy: -38)
         return .init(frame: frame,
                      tip: CGPoint(x: point.x - frame.minX, y: point.y - frame.minY),
                      captionFrame: caption.map { $0.offsetBy(dx: -frame.minX, dy: -frame.minY) })

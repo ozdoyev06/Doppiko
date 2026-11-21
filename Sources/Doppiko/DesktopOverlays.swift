@@ -461,6 +461,7 @@ final class AIPointerView: NSView {
     private var reducedMotion = false
     private var phase: DesktopCursorPhase = .idle
     private var pose = AICursorRenderPose()
+    private var motes: [(offset: CGPoint, born: TimeInterval)] = []
     private var targetLean: CGFloat = 0
     private var lastMovement: TimeInterval = 0
     private var releaseUntil: TimeInterval = 0
@@ -549,11 +550,21 @@ final class AIPointerView: NSView {
         needsDisplay = true
     }
     func noteMotion(delta: CGPoint) {
+        let now = ProcessInfo.processInfo.systemUptime
+        motes = motes.compactMap {
+            let offset = CGPoint(x: $0.offset.x-delta.x, y: $0.offset.y-delta.y)
+            return now-$0.born < 0.32 && hypot(offset.x, offset.y) < 36 ? (offset, $0.born) : nil
+        }
+        if !reducedMotion, phase == .moving || phase == .dragging,
+           hypot(delta.x, delta.y) > 0.6, now-(motes.last?.born ?? 0) > 0.027 {
+            motes.append((.zero, now))
+        }
         targetLean = reducedMotion ? 0 : DesktopMotion.cursorLean(delta: delta)
         lastMovement = ProcessInfo.processInfo.systemUptime
     }
     @discardableResult func advance(now: TimeInterval, elapsed: TimeInterval) -> Bool {
         guard !reducedMotion else { return false }
+        motes.removeAll { now-$0.born >= 0.32 }
         var targetScale: CGFloat
         switch phase {
         case .pressed: targetScale = 0.88
@@ -589,7 +600,7 @@ final class AIPointerView: NSView {
                                         captionOpacity: captionTargetOpacity, character: face)
         let settling = pose.advance(toward: target, elapsed: elapsed)
         needsDisplay = true
-        return speaking || onLanding || indicating || settling || now < releaseUntil || (now - lastMovement < 0.08 && abs(targetLean) > 0.0005)
+        return !motes.isEmpty || speaking || onLanding || indicating || settling || now < releaseUntil || (now - lastMovement < 0.08 && abs(targetLean) > 0.0005)
     }
     func showPreview(phase: DesktopCursorPhase, language: AppLanguage = .english) {
         self.phase = phase
@@ -607,6 +618,15 @@ final class AIPointerView: NSView {
     override func draw(_ dirtyRect: NSRect) {
         guard let context = NSGraphicsContext.current?.cgContext else { return }
         context.saveGState()
+        if !reducedMotion {
+            let now = ProcessInfo.processInfo.systemUptime
+            for mote in motes {
+                let life = max(0, 1-(now-mote.born)/0.32)
+                let r = 0.7+1.4*life
+                context.setFillColor(NSColor(calibratedRed: 0.72, green: 0.83, blue: 1, alpha: life*0.75).cgColor)
+                context.fillEllipse(in: CGRect(x: tip.x+mote.offset.x-r, y: tip.y+mote.offset.y-r, width: 2*r, height: 2*r))
+            }
+        }
         context.concatenate(DesktopCursorGlyph.transform(anchor: tip,
             scale: pose.scale * preferences.size.scale, stretch: pose.stretch, lean: pose.lean))
         context.setAlpha(pose.visibility)
@@ -1071,73 +1091,60 @@ final class DrawingView: NSView {
     }
 }
 
-/// Four narrow, click-through glass strips keep the screen centre entirely clear.
+/// Independent radial lights share one transparent window, including at corners.
 @MainActor
 final class DesktopWorkEdges {
-    private var strips: [NSPanel] = []
+    private var panel: NSPanel?
     private var hiddenDepth = 0
 
     func show(on screen: NSScreen) {
-        guard strips.isEmpty else { return }
-        let f = screen.frame, w: CGFloat = 54
-        let frames = [CGRect(x: f.minX, y: f.minY, width: w, height: f.height),
-                      CGRect(x: f.maxX-w, y: f.minY, width: w, height: f.height),
-                      CGRect(x: f.minX+w, y: f.minY, width: f.width-2*w, height: w),
-                      CGRect(x: f.minX+w, y: f.maxY-w, width: f.width-2*w, height: w)]
-        for (index, frame) in frames.enumerated() {
-            let panel = DesktopFeedbackPanel(frame: frame)
-            panel.sharingType = .none
-            let view = NSView(frame: CGRect(origin: .zero, size: frame.size))
-            view.wantsLayer = true
-            let layer = CAGradientLayer()
-            layer.frame = view.bounds
-            // Sample one continuous clockwise phase along all four edges.
-            let vertical = index < 2
-            layer.startPoint = .zero
-            layer.endPoint = vertical ? CGPoint(x: 0, y: 1) : CGPoint(x: 1, y: 0)
-            let perimeter = 2 * (f.width + f.height)
-            func colors(_ phase: Double) -> [CGColor] {
-                (0...16).map { sample in
-                    let u = CGFloat(sample) / 16
-                    let distance: CGFloat
-                    switch index {
-                    case 0: distance = u * f.height
-                    case 3: distance = f.height + w + u * frame.width
-                    case 1: distance = f.height + f.width + (1-u) * f.height
-                    default: distance = 2*f.height + f.width + w + (1-u)*frame.width
-                    }
-                    let theta = Double(distance / perimeter) - phase
-                    let wave = (1 + cos(2 * .pi * theta)) / 2
-                    return NSColor(calibratedHue: 0.68 + 0.14 * sin(2 * .pi * theta),
-                        saturation: 0.64, brightness: 1, alpha: 0.14 + 0.76 * pow(wave, 4)).cgColor
-                }
+        guard panel?.frame != screen.frame else { return }
+        stop()
+        let window = DesktopFeedbackPanel(frame: screen.frame)
+        window.sharingType = .none
+        window.hasShadow = false
+        let view = NSView(frame: CGRect(origin: .zero, size: screen.frame.size))
+        view.wantsLayer = true
+        let bounds = view.bounds
+        let radius = min(420, bounds.height * 0.38)
+        let colors: [NSColor] = [.systemIndigo, .systemPink, .systemTeal]
+        for (index, color) in colors.enumerated() {
+            let light = CAGradientLayer()
+            light.type = .radial
+            light.bounds = CGRect(x: 0, y: 0, width: 2*radius, height: 2*radius)
+            light.startPoint = CGPoint(x: 0.5, y: 0.5)
+            light.endPoint = CGPoint(x: 1, y: 1)
+            light.colors = [0.82, 0.34, 0.07, 0].map { color.withAlphaComponent($0).cgColor }
+            light.locations = [0, 0.32, 0.68, 1]
+            let orbit = CGMutablePath()
+            let offset = Double(index) / Double(colors.count)
+            for step in 0...160 {
+                let angle = 2 * Double.pi * (Double(step)/160 + offset)
+                func curved(_ v: Double) -> Double { copysign(pow(abs(v), 0.36), v) }
+                let position = CGPoint(x: bounds.midX + (bounds.midX + radius*0.13)*curved(cos(angle)),
+                                       y: bounds.midY - (bounds.midY + radius*0.13)*curved(sin(angle)))
+                if step == 0 { orbit.move(to: position); light.position = position }
+                else { orbit.addLine(to: position) }
             }
-            layer.colors = colors(0)
-            let mask = CAGradientLayer()
-            mask.frame = view.bounds
-            mask.colors = [NSColor.white.cgColor, NSColor.white.withAlphaComponent(0.42).cgColor, NSColor.clear.cgColor]
-            mask.locations = [0, 0.32, 1]
-            let ends = [CGPoint(x: 1,y: 0.5), CGPoint(x: 0,y: 0.5), CGPoint(x: 0.5,y: 1), CGPoint(x: 0.5,y: 0)]
-            mask.endPoint = ends[index]
-            mask.startPoint = CGPoint(x: 1-mask.endPoint.x, y: 1-mask.endPoint.y)
-            layer.mask = mask
+            view.layer?.addSublayer(light)
             if !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
-                let rotation = CAKeyframeAnimation(keyPath: "colors")
-                rotation.values = (0...24).map { colors(Double($0)/24) }
-                rotation.duration = 6
-                rotation.repeatCount = .infinity
-                layer.add(rotation, forKey: "clockwise")
+                let drift = CAKeyframeAnimation(keyPath: "position")
+                drift.path = orbit
+                drift.calculationMode = .paced
+                drift.duration = 9
+                drift.repeatCount = .infinity
+                light.add(drift, forKey: "lightTravel")
             }
-            view.layer?.addSublayer(layer)
-            panel.contentView = view
-            strips.append(panel)
-            if hiddenDepth == 0 { panel.orderFrontRegardless() }
         }
+        window.contentView = view
+        panel = window
+        if hiddenDepth == 0 { window.orderFrontRegardless() }
     }
-    func suspend() { hiddenDepth += 1; strips.forEach { $0.orderOut(nil) } }
+
+    func suspend() { hiddenDepth += 1; panel?.orderOut(nil) }
     func resume() {
         hiddenDepth = max(0, hiddenDepth-1)
-        if hiddenDepth == 0 { strips.forEach { $0.orderFrontRegardless() } }
+        if hiddenDepth == 0 { panel?.orderFrontRegardless() }
     }
-    func stop() { strips.forEach { $0.orderOut(nil) }; strips.removeAll() }
+    func stop() { panel?.orderOut(nil); panel = nil }
 }

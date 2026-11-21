@@ -1359,7 +1359,11 @@ final class AppModel: ObservableObject {
                             self.writeDiagnostics(capture:"executing native action")
                             do {
                                 if let execute = self.desktopAction { result = try await execute(call.arguments, screen) }
-                                else { result = try await self.desktop.perform(call.arguments, snapshot: screen, gameInput: focusedGame) }
+                                else {
+                                    result = try await self.desktop.perform(call.arguments, snapshot: screen, gameInput: focusedGame) { label in
+                                        try await self.synchronizeGesture(label, token: token)
+                                    }
+                                }
                                 let leaves = self.lastActionKind == "batch" ? (call.arguments["actions"] as? [[String: Any]] ?? []) : [call.arguments]
                                 if leaves.contains(where: { ["point", "draw"].contains((($0["type"] ?? $0["action"]) as? String ?? "").lowercased()) }) {
                                     visibleMarkDelivered = true
@@ -1918,6 +1922,7 @@ final class AppModel: ObservableObject {
                 }
                 try self.check(token)
                 guard self.speechGeneration == generation, self.soundEnabled else { throw CancellationError() }
+                if output.streaming { self.streamedPlayer.finishUtterance() }
                 if !output.streaming {
                     // A failed initial output graph can use the complete local
                     // audio once. Partially streamed audio is never replayed.
@@ -1952,6 +1957,22 @@ final class AppModel: ObservableObject {
             })
         answerSpeech = coordinator
         return coordinator
+    }
+
+    private func synchronizeGesture(_ label: String, token: UUID) async throws {
+        guard soundEnabled, let voice = answerSpeech else { return }
+        streamedPlayer.beginGestureBuffering()
+        @MainActor func audible() -> Bool { streamedPlayer.hasQueuedPlayback || player?.isPlaying == true }
+        if audible() { return }
+        if voice.utteranceCount == 0 || voice.spokenCharacterCount > 0 {
+            voice.narrate(.init(requestID: token, itemID: UUID().uuidString, phase: .commentary,
+                                text: label, isItemComplete: true))
+        }
+        let until = ProcessInfo.processInfo.systemUptime + 1.2
+        while !audible(), !voice.hasFailed, !voice.isCancelled, ProcessInfo.processInfo.systemUptime < until {
+            try await Task.sleep(for: .milliseconds(24))
+            try check(token)
+        }
     }
 
     private func finishAnswerSpeech(_ text: String, token: UUID, voice: String) async {
