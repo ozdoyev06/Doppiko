@@ -848,6 +848,156 @@ final class ScreenRequestIntegrationTests: XCTestCase {
         }
     }
 
+    @MainActor
+    func testSendingSelectedBuildingsPreparesOriginalsAndVerifiesActualOutgoingImages() async throws {
+        let chat = try LocalImageChat()
+        defer { chat.cleanUp() }
+        let source = try chat.source()
+        chat.recipient = "Other Chat"
+        let request = "Отправь два выделенных здания Test Contact в Telegram."
+        let drawing = toolCall("desktop_action",["action":"draw","shape":"circle","x":20,"y":25])
+        let prepare = toolCall("prepare_images",["items":LocalImageChat.sourceBoxes,"recipient":"Test Contact","messenger":"Telegram"])
+        let attach = toolCall("attach_images",["box":LocalImageChat.header,"composer":LocalImageChat.composer])
+        let send = toolCall("submit_images",["box":LocalImageChat.send,"boxes":LocalImageChat.preview])
+        let verify = toolCall("verify_images",["box":LocalImageChat.header,"composer":LocalImageChat.composer,"boxes":LocalImageChat.outgoing])
+        let lookup = toolCall("search_contact",["box":LocalImageChat.search])
+        let choose = toolCall("choose_contact",["box":LocalImageChat.result])
+        try await withModel(replies:[drawing,prepare,lookup,choose,attach,send,verify],capture:{ _ in source },
+            desktopAction:{ _,_ in XCTFail("A selection share dispatched a generic desktop action"); return "" },
+            sharingMessenger:{ app in XCTAssertEqual(app,"Telegram"); return chat.host }) { model in
+                model.computerEnabled = true
+                model.send(request,showConversation:false,inputOrigin:.voice)
+                await waitForShare(model) { model.pendingApproval != nil }
+                XCTAssertTrue(model.pendingApproval?.contains("Test Contact") == true)
+                XCTAssertEqual(model.shareApprovalImages.count,2)
+                XCTAssertEqual(chat.pasteCount,0)
+                model.approvePendingAction()
+                await waitForShare(model) { !model.isBusy }
+                XCTAssertNil(model.lastError)
+                XCTAssertEqual(chat.navigation,["search Test Contact","open Test Contact"])
+                XCTAssertEqual(chat.sendClicks,1)
+                XCTAssertEqual(chat.pasteCount,1)
+                XCTAssertEqual(chat.outgoing.count,2)
+                XCTAssertTrue(model.messages.last?.text.contains("Test Contact") == true)
+                for request in ScreenFixtureProtocol.requests {
+                    XCTAssertFalse(toolNames(request).contains("canvas_action"))
+                    XCTAssertFalse(toolNames(request).contains("desktop_action"))
+                    XCTAssertFalse(toolNames(request).contains("computer"))
+                }
+            }
+    }
+
+    @MainActor
+    func testAdditionalPointerSelectionsArrivingDuringPlanningAreKeptAsOriginalAttachments() async throws {
+        let chat = try LocalImageChat()
+        defer { chat.cleanUp() }
+        var source = try chat.source()
+        let replies = [toolCall("unavailable_selection",[:]),
+                       toolCall("prepare_images",["all_current":true,"messenger":"Telegram"]),
+                       toolCall("share_destination",["recipient":"Test Contact"]),
+                       toolCall("attach_images",["box":LocalImageChat.header,"composer":LocalImageChat.composer])]
+        try await withModel(replies:replies,capture:{ _ in source },sharingMessenger:{ _ in chat.host }) { model in
+            model.computerEnabled = true
+            let started = expectation(description:"Selection request started")
+            ScreenFixtureProtocol.holdNextResponse { started.fulfill() }
+            model.send("Отправь все выделенные здания в Telegram",showConversation:false,inputOrigin:.voice)
+            await fulfillment(of:[started],timeout:4)
+            for bytes in chat.originals {
+                model.rememberPointedObject(.init(kind:.loop,time:Date(),displayID:1,area:.zero,label:"",jpeg:bytes))
+            }
+            source = try chat.frame()
+            ScreenFixtureProtocol.releaseHeldResponse()
+            await waitForShare(model) { !model.isBusy }
+            XCTAssertTrue(model.messages.last?.text.contains("2") == true)
+            model.send("Test Contact")
+            await waitForShare(model) { model.pendingApproval != nil }
+            XCTAssertEqual(model.shareApprovalImages.map(\.bytes),chat.originals)
+            model.rejectPendingAction()
+            await waitForShare(model) { !model.isBusy }
+            XCTAssertEqual(chat.pasteCount,0)
+        }
+    }
+
+    @MainActor
+    func testUnspecifiedPersonRetainsOriginalBatchForDestinationReplyAndRefusalNeverPastes() async throws {
+        let chat = try LocalImageChat()
+        defer { chat.cleanUp() }
+        var screen = try chat.source()
+        let replies = [toolCall("prepare_images",["items":LocalImageChat.sourceBoxes,"recipient":"человеку","messenger":"Telegram"]),
+                       toolCall("share_destination",["recipient":"Test Contact"]),
+                       toolCall("attach_images",["box":LocalImageChat.header,"composer":LocalImageChat.composer])]
+        try await withModel(replies:replies,capture:{ _ in screen },sharingMessenger:{ _ in chat.host }) { model in
+            model.computerEnabled = true
+            model.send("Отправь выделенные мной здания человеку в Telegram.")
+            await waitForShare(model) { !model.isBusy }
+            XCTAssertTrue(model.messages.last?.text.contains("2") == true)
+            XCTAssertEqual(chat.pasteCount,0)
+            screen = try chat.frame()
+            model.send("Test Contact")
+            await waitForShare(model) { model.pendingApproval != nil }
+            XCTAssertEqual(model.shareApprovalImages.count,2)
+            model.rejectPendingAction()
+            await waitForShare(model) { !model.isBusy }
+            XCTAssertEqual(chat.pasteCount,0)
+            XCTAssertEqual(chat.sendClicks,0)
+            XCTAssertFalse(ScreenFixtureProtocol.requests.dropFirst().contains { toolNames($0).contains("prepare_images") })
+        }
+    }
+
+    @MainActor
+    func testTwoMatchingContactsAskForAnExactHandleBeforeAnyPaste() async throws {
+        let chat = try LocalImageChat()
+        defer { chat.cleanUp() }
+        chat.recipient = "Other Chat"
+        chat.duplicateSearchResult = true
+        let source = try chat.source()
+        let replies = [toolCall("prepare_images",["items":LocalImageChat.sourceBoxes,"recipient":"Test Contact","messenger":"Telegram"]),
+                       toolCall("search_contact",["box":LocalImageChat.search]),
+                       toolCall("choose_contact",["box":LocalImageChat.result])]
+        try await withModel(replies:replies,capture:{ _ in source },sharingMessenger:{ _ in chat.host }) { model in
+            model.computerEnabled = true
+            model.send("Send these buildings to Test Contact in Telegram")
+            await waitForShare(model) { !model.isBusy }
+            XCTAssertTrue(model.messages.last?.text.lowercased().contains("username") == true)
+            XCTAssertEqual(chat.pasteCount,0)
+            XCTAssertEqual(chat.sendClicks,0)
+            XCTAssertEqual(chat.recipient,"Other Chat")
+        }
+    }
+
+    @MainActor
+    func testChangedRecipientAfterPermissionAndUnchangedPreviewCannotReportDelivery() async throws {
+        for switchChat in [true,false] {
+            let chat = try LocalImageChat()
+            defer { chat.cleanUp() }
+            chat.forwardsClicks = false
+            let prepare = toolCall("prepare_images",["items":LocalImageChat.sourceBoxes,"recipient":"Test Contact","messenger":"Telegram"])
+            let attach = toolCall("attach_images",["box":LocalImageChat.header,"composer":LocalImageChat.composer])
+            let send = toolCall("submit_images",["box":LocalImageChat.send,"boxes":LocalImageChat.preview])
+            let bogus = toolCall("verify_images",["box":LocalImageChat.header,"composer":LocalImageChat.composer,"boxes":LocalImageChat.preview])
+            let stop = toolCall("cannot_verify",["reason":"The attachment preview is still open."])
+            let source = try chat.source()
+            try await withModel(replies:[prepare,attach,send,bogus,stop],capture:{ _ in source },sharingMessenger:{ _ in chat.host }) { model in
+                model.computerEnabled = true
+                model.send("Send these two buildings to Test Contact in Telegram")
+                await waitForShare(model) { model.pendingApproval != nil }
+                if switchChat { chat.recipient = "Wrong Person" }
+                model.approvePendingAction()
+                await waitForShare(model) { !model.isBusy }
+                XCTAssertNotNil(model.lastError)
+                XCTAssertEqual(chat.pasteCount,switchChat ? 0 : 1)
+                XCTAssertEqual(chat.sendClicks,switchChat ? 0 : 1)
+                XCTAssertTrue(chat.outgoing.isEmpty)
+            }
+        }
+    }
+
+    @MainActor private func waitForShare(_ model: AppModel, until ready: () -> Bool) async {
+        let deadline = Date().addingTimeInterval(45)
+        while !ready(), model.isBusy, Date() < deadline { try? await Task.sleep(for:.milliseconds(20)) }
+        XCTAssertTrue(ready(),model.lastError ?? "Sharing fixture did not reach the expected state.")
+    }
+
     private func toolCall(_ name: String, _ arguments: [String: Any]) -> [String: Any] {
         let encoded = (try? JSONSerialization.data(withJSONObject: arguments)).flatMap { String(data: $0, encoding: .utf8) } ?? "{}"
         return ["id": UUID().uuidString, "status": "completed", "usage": ["input_tokens": 100, "output_tokens": 20],
@@ -1383,6 +1533,7 @@ final class ScreenRequestIntegrationTests: XCTestCase {
                            workspace: DrawingWorkspace? = nil,
                            applicationAgent: ApplicationAgent? = nil,
                            desktopAction: (@MainActor ([String: Any], DesktopSnapshot) async throws -> String)? = nil,
+                           sharingMessenger: (@MainActor (String) async throws -> SelectedImageDelivery.Messenger)? = nil,
                            body: @MainActor (AppModel) async throws -> Void) async throws {
         let suite = "ScreenRequestIntegrationTests.\(UUID())"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
@@ -1401,7 +1552,7 @@ final class ScreenRequestIntegrationTests: XCTestCase {
                                   keyProvider: { "test-key" }, session: session)
         let model = AppModel(persistenceEnabled: false, userDefaults: defaults, networkEnabled: true,
                              client: client, screenCapture: capture, drawingWorkspace: workspace,
-                             applicationAgent: applicationAgent, desktopAction: desktopAction)
+                             applicationAgent: applicationAgent, desktopAction: desktopAction, sharingMessenger:sharingMessenger)
         model.soundEnabled = false
         model.computerEnabled = false
         model.decisionsEnabled = false

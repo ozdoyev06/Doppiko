@@ -223,6 +223,9 @@ final class AppModel: ObservableObject {
         didSet { if oldValue != isKeyConfigured { reconcileWakeListener() } }
     }
     @Published var pendingApproval: String?
+    @Published private(set) var shareApprovalImages: [ShareImage] = []
+    private var pendingImageShare: ImageShareDraft?
+    private let sharingMessenger: (@MainActor (String) async throws -> SelectedImageDelivery.Messenger)?
     @Published var permissionStatus = "Checking permissions"
     @Published var microphoneGranted = false
     @Published var screenGranted = false
@@ -412,6 +415,7 @@ final class AppModel: ObservableObject {
         applicationAgent: ApplicationAgent? = nil,
         browserAgent: BrowserAgent? = nil,
         desktopAction: (@MainActor ([String: Any], DesktopSnapshot) async throws -> String)? = nil,
+        sharingMessenger: (@MainActor (String) async throws -> SelectedImageDelivery.Messenger)? = nil,
         uiInspection: (@MainActor (DesktopSnapshot?) async throws -> String)? = nil
     ) {
         self.persistenceEnabled = persistenceEnabled
@@ -426,6 +430,7 @@ final class AppModel: ObservableObject {
         self.applications = applicationAgent ?? .shared
         self.browser = browserAgent ?? .shared
         self.desktopAction = desktopAction
+        self.sharingMessenger = sharingMessenger
         self.game = gameInputController ?? GameInputController()
         self.gameInputInjected = gameInputController != nil
         self.uiInspectionInjected = uiInspection != nil
@@ -630,10 +635,98 @@ final class AppModel: ObservableObject {
         let token = beginOperation(.thinking)
         lastInputOrigin = inputOrigin == .voice ? "voice" : "typed"
         let publicWeb = computerEnabled && WebResearchPolicy(request: submitted).isActive
-        let initialScreen = !StandaloneChatPolicy.matches(submitted) && !publicWeb && !(computerEnabled && AgentExecutionGuard.isLaunchRequest(submitted)) && !Self.requestCreatesDrawing(submitted) && (inputOrigin == .voice || Self.requestNeedsScreen(submitted)) ? captureScreen(pointing:inputOrigin == .voice) : nil
+        let share = SelectedImageShareIntent.matches(submitted)
+        let initialScreen = share ? captureScreen(pointing:inputOrigin == .voice) : !StandaloneChatPolicy.matches(submitted) && !publicWeb && !(computerEnabled && AgentExecutionGuard.isLaunchRequest(submitted)) && !Self.requestCreatesDrawing(submitted) && (inputOrigin == .voice || Self.requestNeedsScreen(submitted)) ? captureScreen(pointing:inputOrigin == .voice) : nil
         BudgetLedger.shared.beginTask()
         prepareVoice()
         runRequest(submitted, snapshot: initialScreen, target: target, token: token, origin:inputOrigin)
+    }
+
+    private func shareSelectedImages(_ text: String, snapshot: DesktopSnapshot?, pending: ImageShareDraft?, token: UUID) async throws -> String {
+        let task = SelectedImageDelivery(plan: { input, tools, instructions in
+            try self.check(token)
+            self.currentRound += 1
+            return try await self.client.respond(input: input, tools: tools, instructions: instructions, reasoningEffort: "low", maxOutputTokens: 3072)
+        }, language: profile.language)
+        lastIntent = "share_images"
+        taskDetail = ui("Preparing selected images", "Готовлю выбранные снимки")
+        var source = pending == nil ? (snapshot ?? captureScreen(pointing:false)) : nil
+        if pending == nil, source == nil, pointingMemory.count(pointingThread) == 0 { throw lastCaptureError ?? DesktopError.captureFailed }
+        if pending == nil { observeUserPointing() }
+        func prepareCurrentSelection() async throws -> ImageShareDraft {
+            while true {
+                let count = pointingMemory.count(pointingThread)
+                do {
+                    let selection = try await task.prepare(request:text, thread:pointingThread, source:source, points:pointingMemory, first:firstPointInTurn, pending:pending)
+                    try check(token)
+                    if pending != nil || count == pointingMemory.count(pointingThread) { return selection }
+                } catch is ShareSelectionChanged { try check(token) }
+                source = try cleanScreenCapture(pointing:true)
+            }
+        }
+        var draft = try await prepareCurrentSelection()
+        // Cursor travel across the destination app must never enter the attachment set.
+        desktop.stopObservingConversationPointer()
+        guard let app = draft.messenger, draft.recipient != nil else {
+            pendingImageShare = draft
+            let count = draft.batch.images.count
+            if let app = draft.messenger { return ui("I have the selected images (\(count)). Who should receive them in \(app)?", "Снимки готовы (\(count)). Кому отправить их в \(app)?") }
+            if let recipient = draft.recipient { return ui("Which messaging app should I use for \(recipient)? The \(count) selected images are ready.", "В каком мессенджере отправить снимки получателю «\(recipient)»? Подборка готова (\(count)).") }
+            return ui("I have the selected images (\(count)). Which messenger and recipient should I use?", "Снимки готовы (\(count)). Кому и в каком мессенджере их отправить?")
+        }
+        mode = .working
+        taskDetail = ui("Opening the conversation", "Открываю чат")
+        let messenger: SelectedImageDelivery.Messenger
+        if let sharingMessenger { messenger = try await sharingMessenger(app) }
+        else {
+            guard DesktopPermissions.accessibilityGranted else { throw DesktopError.accessibilityPermission }
+            prepareForDesktopAction?()
+            let json = try await applications.launch(app)
+            try check(token)
+            guard let report = try JSONSerialization.jsonObject(with:Data(json.utf8)) as? [String:Any],
+                  let target = report["application"] as? [String:Any], let pid = target["processID"] as? Int32,
+                  let process = NSRunningApplication(processIdentifier:pid) else { throw DesktopError.appNotFound }
+            func requireTarget() throws {
+                try self.check(token)
+                guard self.computerEnabled, self.screenEnabled, !process.isTerminated, !DesktopPermissions.screenLocked,
+                      NSWorkspace.shared.frontmostApplication?.processIdentifier == pid else {
+                    throw ImageShareIssue(self.ui("The messaging app lost focus. Check its current draft before continuing.", "Мессенджер потерял фокус. Проверьте открытый в нём черновик."))
+                }
+            }
+            messenger = .init(pid:pid,capture:{
+                try requireTarget()
+                let window = try GuideWindow.list(excluding: GuideWindow.excludedPanels()).first { $0.layer == 0 && $0.pid == pid }
+                var display = CGDirectDisplayID(), matches: UInt32 = 0
+                if let window { CGGetDisplaysWithPoint(CGPoint(x:window.bounds.midX,y:window.bounds.midY), 1, &display, &matches) }
+                return try self.cleanScreenCapture(pointing:false,display:matches > 0 ? display : nil)
+            },perform:{ args, screen in
+                try requireTarget()
+                _ = try await self.desktop.perform(args,snapshot:screen)
+            },afterApproval:{
+                try self.check(token)
+                let foreground = NSWorkspace.shared.frontmostApplication?.processIdentifier
+                guard foreground == pid || foreground == ProcessInfo.processInfo.processIdentifier else { try requireTarget(); return }
+                self.prepareForDesktopAction?()
+                if !process.isActive { process.activate(options:[]) }
+                try await Task.sleep(for:.milliseconds(160))
+                try requireTarget()
+            },pasteboard:.general)
+        }
+        do {
+            return try await task.deliver(draft, in:messenger) { prompt, batch in
+                try self.check(token)
+                self.shareApprovalImages = batch.images
+                defer { if self.operationID == token { self.shareApprovalImages = [] } }
+                let approved = await self.confirm(prompt)
+                try self.check(token)
+                return approved
+            }
+        } catch is AmbiguousShareContact {
+            draft.recipient = nil
+            pendingImageShare = draft
+            return ui("Several contacts have that name. What is the recipient’s exact username? Your images are ready.",
+                      "Есть несколько контактов с этим именем. Укажите точный @username получателя. Снимки уже готовы.")
+        }
     }
 
     private func handleKomekCommand(_ text: String, alreadyRecorded: Bool = false) -> Bool {
@@ -648,6 +741,39 @@ final class AppModel: ObservableObject {
     }
 
     private func runRequest(_ text: String, snapshot: DesktopSnapshot?, target: NSRunningApplication?, token: UUID, origin: ScreenInputPolicy.Origin) {
+        let latest = text.components(separatedBy: "The user interrupted. Inspect the current state before continuing and follow their latest direction: ").last ?? text
+        let share = SelectedImageShareIntent.matches(latest, hasPointerSelection: snapshot?.gestureRegions.isEmpty == false || pointingMemory.count(pointingThread) >= firstPointInTurn)
+        let existingDraft = pendingImageShare
+        pendingImageShare = nil
+        let resumingShare = !share && existingDraft?.thread == pointingThread && SelectedImageShareIntent.canAnswerDestination(latest)
+        if share || resumingShare {
+            operationTask = Task { [weak self] in
+                guard let self else { return }
+                do {
+                    try self.check(token)
+                    guard self.liveEnabled else { throw LiveError.disabled }
+                    guard self.screenEnabled else { throw LiveError.screenDisabled }
+                    guard self.computerEnabled else { throw ImageShareIssue(self.ui("Enable computer control to send selected images.", "Включите управление компьютером, чтобы отправлять выбранные снимки.")) }
+                    let answer = try await self.shareSelectedImages(latest, snapshot: snapshot, pending: resumingShare ? existingDraft : nil, token: token)
+                    try self.check(token)
+                    self.appendMessage(.init(role:.assistant, text:answer))
+                    self.taskDetail = self.ui("Done","Готово")
+                    if self.soundEnabled { await self.finishAnswerSpeech(answer,token:token,voice:self.profile.normalized.voice) }
+                } catch is UnrelatedShareFollowup {
+                    guard self.operationID == token else { return }
+                    self.runRequest(latest,snapshot:snapshot,target:target,token:token,origin:origin)
+                    return
+                } catch is CancellationError { return }
+                catch {
+                    guard self.operationID == token else { return }
+                    self.lastError = self.runtimeCopy(error.localizedDescription)
+                    self.appendMessage(.init(role:.assistant,text:self.runtimeCopy(error.localizedDescription)))
+                    self.taskDetail = self.ui("Needs attention","Нужна помощь")
+                }
+                self.finishOperation(token)
+            }
+            return
+        }
         let originalGestureEvidence = snapshot.flatMap { !$0.gestureRegions.isEmpty || $0.gestureLoopBounds != nil ? $0 : nil }
         let requestProfile = profile.normalized
         let executionObjective = AgentExecutionGuard.objective(request: text, previousRequests: self.messages.dropLast().filter { $0.role == .user }.map(\.text))
@@ -2029,7 +2155,7 @@ final class AppModel: ObservableObject {
         finishOperation(token)
     }
 
-    func stop() { invalidateOperation(); taskDetail = ui("Stopped", "Остановлено") }
+    func stop() { pendingImageShare = nil; invalidateOperation(); taskDetail = ui("Stopped", "Остановлено") }
     func cancel() { stop() }
     func finishSpeaking() { if mode == .speaking { invalidateOperation() } }
     func runAgentDemo() { send(draft.isEmpty ? "Что находится рядом с моим курсором?" : draft) }
@@ -2770,6 +2896,7 @@ final class AppModel: ObservableObject {
         endWorkActivity()
         operationID = UUID(); operationTask?.cancel(); operationTask = nil
         voice.cancel(); desktop.stop(restoreDesktop:!preserveDesktop); streamedPlayer.stop(); player?.stop(); player = nil
+        shareApprovalImages = []
         rejectPendingAction(); mode = .idle
         writeDiagnostics()
         reconcileWakeListener()
@@ -2826,6 +2953,7 @@ final class AppModel: ObservableObject {
         return ["click", "key", "keypress", "type", "typing", "type_text"].contains(kind)
     }
     static func requestCreatesDrawing(_ text: String) -> Bool {
+        if SelectedImageShareIntent.matches(text) { return false }
         let value = text.lowercased().replacingOccurrences(of:"ё",with:"е")
         guard !["не рисуй", "не надо рис", "don't draw", "do not draw", "как ", "how to ", "объясни", "что изображено", "опиши"].contains(where:value.hasPrefix) else { return false }
         let asksToCreate = ["нарис", "рисова", "создай", "сделай", "draw ", "paint ", "create ", "make "].contains(where:value.contains)

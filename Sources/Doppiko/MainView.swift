@@ -415,6 +415,19 @@ struct LiveTaskStatus: View {
             }
             if let approval = model.pendingApproval {
                 VStack(alignment: .leading, spacing: 12) {
+                    if !model.shareApprovalImages.isEmpty {
+                        ScrollView(.horizontal) {
+                            LazyHStack(spacing: 6) {
+                                ForEach(model.shareApprovalImages.indices, id: \.self) { index in
+                                    if let image = NSImage(data: model.shareApprovalImages[index].bytes) {
+                                        Image(nsImage: image).resizable().scaledToFit().frame(height: 56)
+                                            .clipShape(RoundedRectangle(cornerRadius: 6))
+                                            .accessibilityLabel(model.ui("Image \(index + 1)", "Снимок \(index + 1)"))
+                                    }
+                                }
+                            }
+                        }
+                    }
                     Text(approval).font(DoppikoTheme.font(13)).fixedSize(horizontal: false, vertical: true)
                     HStack(spacing: 10) {
                         Button(model.ui("Allow", "Разрешить")) { model.approvePendingAction() }.buttonStyle(DoppikoButtonStyle(primary: true))

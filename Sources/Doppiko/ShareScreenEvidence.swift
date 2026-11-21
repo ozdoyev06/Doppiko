@@ -1,0 +1,130 @@
+import AppKit
+import Vision
+
+/// Evidence is read from the pixels of the messaging app, independently of the model's captions.
+struct ShareScreenEvidence {
+    let frame: DesktopSnapshot
+    let pid: pid_t
+
+    func region(_ fields: [String: Any]) throws -> CGRect {
+        let box = try frame.imageRect(fields, minimumSize: 3)
+        if let windows = frame.guideWindows {
+            for fraction in [CGPoint(x: 0.1, y: 0.1), CGPoint(x: 0.5, y: 0.5), CGPoint(x: 0.9, y: 0.9)] {
+                let point = try frame.globalPoint(x: box.minX + box.width * fraction.x, y: box.minY + box.height * fraction.y)
+                guard windows.first(where: { $0.layer == 0 && $0.bounds.contains(point) })?.pid == pid else {
+                    throw DesktopError.invalidAction("The target region is outside the visible messenger window.")
+                }
+            }
+        }
+        return box
+    }
+
+    /// Vision can load its recognition model on first use. Keep that work off the UI thread.
+    static func lines(in image: CGImage) async throws -> [String] {
+        try await Task.detached(priority: .userInitiated) {
+            let request = VNRecognizeTextRequest()
+            request.recognitionLevel = .accurate
+            request.usesLanguageCorrection = false
+            let supported = (try? request.supportedRecognitionLanguages()) ?? []
+            var languages: [String] = []
+            for language in Locale.preferredLanguages + ["en-US","ru-RU"] {
+                if let match = supported.first(where: { $0.prefix(2) == language.prefix(2) }), !languages.contains(match) { languages.append(match) }
+            }
+            if !languages.isEmpty { request.recognitionLanguages = languages }
+            try VNImageRequestHandler(cgImage: image).perform([request])
+            return (request.results ?? []).compactMap { $0.topCandidates(1).first?.string }
+        }.value
+    }
+
+    static func normalized(_ text: String) -> String {
+        text.folding(options: [.caseInsensitive,.diacriticInsensitive,.widthInsensitive], locale: .current)
+            .split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
+    }
+
+    func matchesName(_ name: String, in box: CGRect, header: Bool = false) async throws -> Bool {
+        if header, let window = frame.guideWindows?.first(where: { $0.layer == 0 && $0.pid == pid }) {
+            let p = try frame.globalPoint(x: box.midX, y: box.midY)
+            guard p.y <= window.bounds.minY + window.bounds.height * 0.30,
+                  window.bounds.width < 650 || p.x > window.bounds.minX + window.bounds.width * 0.18 else { return false }
+        }
+        let accepted = Self.normalized(name)
+        return try await Self.lines(in: frame.croppedImage(box)).contains { Self.normalized($0) == accepted }
+    }
+
+    func containsDuplicateName(_ name: String, at row: CGRect) async throws -> Bool {
+        let strip = CGRect(x:max(0,row.minX-4),y:0,width:min(row.width+8,CGFloat(frame.width)-max(0,row.minX-4)),height:CGFloat(frame.height))
+        let matches = try await Self.lines(in:frame.croppedImage(strip)).filter { Self.normalized($0) == Self.normalized(name) }
+        return matches.count > 1
+    }
+
+    func emptyComposer(_ fields: [String:Any], below header: CGRect) async throws -> CGRect {
+        let box = try region(fields)
+        let labels = try await Self.lines(in: frame.croppedImage(box)).map(Self.normalized)
+        let placeholders = ["message","imessage","type a message","write a message","send a message","сообщение","введите сообщение","написать сообщение","напишите сообщение","написать","mensaje","nachricht","écrire un message","scrivi un messaggio","повідомлення","хабарлама"]
+        let center = try frame.globalPoint(x:box.midX,y:box.midY)
+        let window = frame.guideWindows?.first { $0.layer == 0 && $0.pid == pid && $0.bounds.contains(center) }?.bounds ?? frame.displayBounds
+        let tolerance = CGFloat(frame.width) / frame.displayBounds.width * 64
+        guard center.y > window.minY + window.height * 0.60, box.midY > header.maxY,
+              header.midX >= box.minX - tolerance, labels.contains(where: { line in
+            let trimmed = line.trimmingCharacters(in:.punctuationCharacters.union(.whitespaces))
+            return placeholders.contains(where:{ Self.normalized($0) == trimmed })
+        }) else { throw DesktopError.invalidAction("No empty conversation composer was verified. Preserve any existing draft.") }
+        return box
+    }
+
+    func isSendControl(_ box: CGRect) async throws -> Bool {
+        let names = ["send","отправить","отослать","senden","enviar","envoyer","invia","надіслати","жіберу"]
+        func isSend(_ label: String) -> Bool {
+            let words = Self.normalized(label).components(separatedBy:CharacterSet.letters.inverted)
+            return words.first(where: { !$0.isEmpty }).map(names.contains) == true
+        }
+        if try await Self.lines(in:frame.croppedImage(box)).contains(where:isSend) { return true }
+        guard frame.guideWindows != nil else { return false }
+        let point = try frame.globalPoint(x:box.midX,y:box.midY)
+        let system = AXUIElementCreateSystemWide()
+        AXUIElementSetMessagingTimeout(system,0.10)
+        var found: AXUIElement?
+        guard AXUIElementCopyElementAtPosition(system,Float(point.x),Float(point.y),&found) == .success, let control = found else { return false }
+        var owner: pid_t = 0
+        guard AXUIElementGetPid(control,&owner) == .success, owner == pid else { return false }
+        return [kAXTitleAttribute,kAXDescriptionAttribute,kAXHelpAttribute].contains { attribute in
+            var value: CFTypeRef?
+            return AXUIElementCopyAttributeValue(control,attribute as CFString,&value) == .success && (value as? String).map(isSend) == true
+        }
+    }
+
+    func changed(_ box: CGRect, from previous: DesktopSnapshot) throws -> Bool {
+        guard frame.width == previous.width, frame.height == previous.height, frame.displayID == previous.displayID else {
+            throw DesktopError.invalidAction("The screen geometry changed. Delivery cannot be verified against the previous frame.")
+        }
+        return try GuidePatch(frame.croppedImage(box)).differs(from: GuidePatch(previous.croppedImage(box)))
+    }
+
+    @MainActor func attachments(_ fields: Any?, batch: SelectedImageBatch) async throws -> [CGRect] {
+        guard let fields = fields as? [[String: Any]], fields.count == batch.images.count else {
+            throw DesktopError.invalidAction("Locate one distinct thumbnail or exact filename for every prepared image, in its original order.")
+        }
+        var boxes = [CGRect]()
+        for (i, item) in fields.enumerated() {
+            let box = try region(item)
+            guard !boxes.contains(where: { $0.intersection(box).width * $0.intersection(box).height > min($0.width * $0.height, box.width * box.height) * 0.5 }) else {
+                throw DesktopError.invalidAction("Two attachments refer to the same visible item.")
+            }
+            let displayed = try frame.croppedImage(box)
+            guard let src = CGImageSourceCreateWithData(batch.images[i].bytes as CFData, nil),
+                  let original = CGImageSourceCreateImageAtIndex(src, 0, nil) else { throw DesktopError.captureFailed }
+            // Clients may scale the whole image or center-crop it to its tile.
+            let scale = min(CGFloat(original.width) / CGFloat(displayed.width), CGFloat(original.height) / CGFloat(displayed.height))
+            let w = min(CGFloat(original.width), CGFloat(displayed.width) * scale)
+            let h = min(CGFloat(original.height), CGFloat(displayed.height) * scale)
+            let centered = original.cropping(to: CGRect(x: (CGFloat(original.width)-w)/2, y: (CGFloat(original.height)-h)/2, width: w, height: h))
+            let target = try GuidePatch(displayed)
+            var matches = try !target.differs(from: GuidePatch(original))
+            if !matches, let centered { matches = try !target.differs(from: GuidePatch(centered)) }
+            if !matches { matches = try await Self.lines(in: displayed).contains { Self.normalized($0) == Self.normalized(batch.filename(i)) } }
+            guard matches else { throw DesktopError.invalidAction("Image " + String(i + 1) + " does not match its original pixels or exact staged filename. Inspect the latest frame.") }
+            boxes.append(box)
+        }
+        return boxes
+    }
+}

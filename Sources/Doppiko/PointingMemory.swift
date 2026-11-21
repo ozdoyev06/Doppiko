@@ -19,13 +19,13 @@ struct PointingObservation: Codable {
         let crop = CGRect(x: point.x - width / 2, y: point.y - height / 2, width: width, height: height).integral.intersection(bounds)
         guard !crop.isEmpty, let stack = try? GuideWindow.list(excluding: GuideWindow.excludedPanels()),
               let source = GuideWindow.image(in: crop, windows: stack) else { return nil }
-        let factor = min(1, 288 / CGFloat(max(source.width, source.height)))
+        let factor = min(1, 1024 / CGFloat(max(source.width, source.height)))
         guard let ctx = CGContext(data: nil, width: max(1, Int(CGFloat(source.width) * factor)),
                                   height: max(1, Int(CGFloat(source.height) * factor)), bitsPerComponent: 8, bytesPerRow: 0,
                                   space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) else { return nil }
         ctx.interpolationQuality = .high
         ctx.draw(source, in: CGRect(x: 0, y: 0, width: ctx.width, height: ctx.height))
-        guard let image = ctx.makeImage(), let jpeg = NSBitmapImageRep(cgImage: image).representation(using: .jpeg, properties: [.compressionFactor: 0.72]) else { return nil }
+        guard let image = ctx.makeImage(), let jpeg = NSBitmapImageRep(cgImage: image).representation(using: .jpeg, properties: [.compressionFactor: 0.86]) else { return nil }
         var label = ""
         if DesktopPermissions.accessibilityGranted {
             let system = AXUIElementCreateSystemWide()
@@ -106,14 +106,19 @@ final class PointingMemory {
         }
     }
 
+    func observation(thread: UUID, number: Int) -> PointingObservation? {
+        if let live = unsaved[thread]?[number] { return live }
+        guard number > 0, let file = url(thread, number), let data = try? Data(contentsOf: file) else { return nil }
+        return try? PropertyListDecoder().decode(PointingObservation.self, from: data)
+    }
+
     func page(thread: UUID, from first: Int) -> Page? {
         let total = count(thread)
         guard first > 0, first <= total else { return nil }
         let last = first + min(Self.pageSize - 1, total - first)
         var rows: [String] = [], tiles: [(Int, NSImage?)] = []
         for number in first...last {
-            let disk = url(thread, number)
-            let observation = unsaved[thread]?[number] ?? disk.flatMap { try? Data(contentsOf: $0) }.flatMap { try? PropertyListDecoder().decode(PointingObservation.self, from: $0) }
+            let observation = observation(thread: thread, number: number)
             let label = observation?.label ?? ""
             rows.append("#" + String(number) + " " + (observation?.kind.rawValue ?? "unavailable") + (label.isEmpty ? "" : " · " + label))
             tiles.append((number, observation?.jpeg.flatMap(NSImage.init(data:))))
