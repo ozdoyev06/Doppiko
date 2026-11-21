@@ -19,7 +19,7 @@ final class SpeechStreamCoordinatorTests: XCTestCase {
                                       text: "Follow the curve.", isItemComplete: true)
         coordinator.narrate(step)
         coordinator.narrate(step)
-        await coordinator.finalize("The curve is symmetric.")
+        await coordinator.finalize("Follow the curve. The curve is symmetric.")
         XCTAssertEqual(synth.calls.map(\.text), ["Follow the curve.", "The curve is symmetric."])
         XCTAssertEqual(synth.calls.map(\.voice), ["cedar", "cedar"])
     }

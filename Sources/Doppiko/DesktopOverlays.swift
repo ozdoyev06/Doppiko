@@ -34,6 +34,7 @@ final class DesktopAIPointer {
     private var active = false
     private var ownership = AICursorCompanionOwnership()
     private var followTarget: CGPoint?
+    var thinking = false { didSet { if thinking != oldValue { startAnimationIfNeeded() } } }
     private var orbitAnchor: (mouse: CGPoint, display: CGRect)?
     private var lastAnimationTime: TimeInterval = 0
     private var mouseMonitors: [Any] = []
@@ -303,7 +304,7 @@ final class DesktopAIPointer {
             MainActor.assumeIsolated {
                 guard let self else { return }
                 let now = ProcessInfo.processInfo.systemUptime
-                let orbiting = self.ownership.followsHardware && self.preferences.style == .bird && self.orbitAnchor != nil
+                let orbiting = self.ownership.followsHardware && (self.thinking || self.preferences.style == .bird) && self.orbitAnchor != nil
                 if orbiting, let anchor = self.orbitAnchor {
                     self.followTarget = AICursorCompanionPolicy.orbit(around: anchor.mouse, display: anchor.display,
                         scale: self.preferences.size.scale, time: now)
@@ -1078,7 +1079,7 @@ final class DesktopWorkEdges {
 
     func show(on screen: NSScreen) {
         guard strips.isEmpty else { return }
-        let f = screen.frame, w: CGFloat = 34
+        let f = screen.frame, w: CGFloat = 54
         let frames = [CGRect(x: f.minX, y: f.minY, width: w, height: f.height),
                       CGRect(x: f.maxX-w, y: f.minY, width: w, height: f.height),
                       CGRect(x: f.minX+w, y: f.minY, width: f.width-2*w, height: w),
@@ -1090,33 +1091,44 @@ final class DesktopWorkEdges {
             view.wantsLayer = true
             let layer = CAGradientLayer()
             layer.frame = view.bounds
-            layer.colors = [NSColor.white.withAlphaComponent(0.21).cgColor,
-                            NSColor(calibratedRed: 0.60, green: 0.62, blue: 0.94, alpha: 0.12).cgColor,
-                            NSColor.clear.cgColor]
+            // Sample one continuous clockwise phase along all four edges.
+            let vertical = index < 2
+            layer.startPoint = .zero
+            layer.endPoint = vertical ? CGPoint(x: 0, y: 1) : CGPoint(x: 1, y: 0)
+            let perimeter = 2 * (f.width + f.height)
+            func colors(_ phase: Double) -> [CGColor] {
+                (0...16).map { sample in
+                    let u = CGFloat(sample) / 16
+                    let distance: CGFloat
+                    switch index {
+                    case 0: distance = u * f.height
+                    case 3: distance = f.height + w + u * frame.width
+                    case 1: distance = f.height + f.width + (1-u) * f.height
+                    default: distance = 2*f.height + f.width + w + (1-u)*frame.width
+                    }
+                    let theta = Double(distance / perimeter) - phase
+                    let wave = (1 + cos(2 * .pi * theta)) / 2
+                    return NSColor(calibratedHue: 0.68 + 0.14 * sin(2 * .pi * theta),
+                        saturation: 0.64, brightness: 1, alpha: 0.14 + 0.76 * pow(wave, 4)).cgColor
+                }
+            }
+            layer.colors = colors(0)
+            let mask = CAGradientLayer()
+            mask.frame = view.bounds
+            mask.colors = [NSColor.white.cgColor, NSColor.white.withAlphaComponent(0.42).cgColor, NSColor.clear.cgColor]
+            mask.locations = [0, 0.32, 1]
             let ends = [CGPoint(x: 1,y: 0.5), CGPoint(x: 0,y: 0.5), CGPoint(x: 0.5,y: 1), CGPoint(x: 0.5,y: 0)]
-            layer.endPoint = ends[index]
-            layer.startPoint = CGPoint(x: 1-layer.endPoint.x, y: 1-layer.endPoint.y)
-            let veil = CAGradientLayer()
-            veil.frame = view.bounds
-            veil.colors = [NSColor.clear.cgColor, NSColor.white.cgColor, NSColor.clear.cgColor]
-            veil.startPoint = index < 2 ? CGPoint(x: 0.5,y: 0) : CGPoint(x: 0,y: 0.5)
-            veil.endPoint = index < 2 ? CGPoint(x: 0.5,y: 1) : CGPoint(x: 1,y: 0.5)
-            layer.mask = veil
+            mask.endPoint = ends[index]
+            mask.startPoint = CGPoint(x: 1-mask.endPoint.x, y: 1-mask.endPoint.y)
+            layer.mask = mask
             if !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
-                let drift = CABasicAnimation(keyPath: "locations")
-                drift.fromValue = [0, 0.31, 0.83]; drift.toValue = [0.14, 0.7, 1]
-                drift.duration = 4.8 + Double(index)/2; drift.autoreverses = true; drift.repeatCount = .infinity
-                drift.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
-                veil.add(drift, forKey: "drift")
+                let rotation = CAKeyframeAnimation(keyPath: "colors")
+                rotation.values = (0...24).map { colors(Double($0)/24) }
+                rotation.duration = 6
+                rotation.repeatCount = .infinity
+                layer.add(rotation, forKey: "clockwise")
             }
             view.layer?.addSublayer(layer)
-            if !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
-                let pulse = CABasicAnimation(keyPath: "opacity")
-                pulse.fromValue = 0.52; pulse.toValue = 1; pulse.duration = 1.8
-                pulse.autoreverses = true; pulse.repeatCount = .infinity
-                pulse.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
-                layer.add(pulse, forKey: "breathing")
-            }
             panel.contentView = view
             strips.append(panel)
             if hiddenDepth == 0 { panel.orderFrontRegardless() }

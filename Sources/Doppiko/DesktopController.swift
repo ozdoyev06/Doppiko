@@ -82,6 +82,7 @@ final class DesktopController: ObservableObject {
     private var pointerTimer: Timer?
     private var heldButton: CGMouseButton?
     private let workEdges = DesktopWorkEdges()
+    func setThinking(_ value: Bool) { aiPointer.thinking = value }
     func indicateDesktopWork() {
         if let screen = NSScreen.screens.first(where: { $0.frame.contains(NSEvent.mouseLocation) }) {
             workEdges.show(on: screen)
@@ -1047,7 +1048,8 @@ final class DesktopController: ObservableObject {
         guard let destination = points.last else { return }
         defer { if type == .mouseMoved { aiPointer.setPhase(.idle) } }
         let distance = DesktopMotion.length(of: points)
-        let duration = DesktopMotion.duration(distance: distance, reducedMotion: reducedMotion)
+        let travel = DesktopMotion.duration(distance: distance, reducedMotion: reducedMotion)
+        let duration = systemInput ? travel : travel * 2.1
         let frames = duration == 0 ? 1 : max(1, Int(ceil(duration * 60)))
         for frame in 1...frames {
             try checkStopped()
@@ -1126,7 +1128,7 @@ final class DesktopController: ObservableObject {
         try await movePointer(to: globalTrace[0], systemInput: false)
         overlay?.alphaValue = 1
         overlay?.orderFrontRegardless()
-        let duration = DesktopMotion.drawingDuration(distance: DesktopMotion.length(of: globalTrace), reducedMotion: reducedMotion)
+        let duration = 1.65 * DesktopMotion.drawingDuration(distance: DesktopMotion.length(of: globalTrace), reducedMotion: reducedMotion)
         let frames = duration == 0 ? 1 : max(1, Int(ceil(duration * 60)))
         for index in 1...frames {
             try checkStopped()

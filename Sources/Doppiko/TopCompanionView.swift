@@ -247,8 +247,9 @@ private struct CompanionActivityMark: View {
                                 let signal = (sin(phase - Double(index) * 0.9) + 1) / 2
                                 let centre = CGPoint(x: 3.5 + CGFloat(index) * 5.5,
                                                      y: size.height / 2 - CGFloat(signal) * 1.6)
-                                let rect = CGRect(x: centre.x - 1.6, y: centre.y - 1.6, width: 3.2, height: 3.2)
-                                context.fill(Path(ellipseIn: rect), with: .color(.white.opacity(0.32 + signal * 0.64)))
+                                let height = 3.2 + signal * (mode == .listening ? 6 : 3)
+                                let rect = CGRect(x: centre.x - 1.6, y: centre.y - height/2, width: 3.2, height: height)
+                                context.fill(Path(roundedRect: rect, cornerRadius: 1.6), with: .color(.white.opacity(0.32 + signal * 0.64)))
                             }
                         }
                     } else if mode == .working {

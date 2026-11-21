@@ -49,7 +49,11 @@ final class SpeechStreamCoordinator {
         guard !isCancelled, !hasFailed else { return }
         if !finalized {
             finalized = true
-            let final = SpokenReplyPolicy.text(finalText)
+            var remaining = finalText.trimmingCharacters(in: .whitespacesAndNewlines)
+            for previous in commentary where remaining.hasPrefix(previous) {
+                remaining = String(remaining.dropFirst(previous.count)).trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+            let final = SpokenReplyPolicy.text(remaining)
             if !final.isEmpty { enqueue(final) }
         }
         await withTaskCancellationHandler(operation: {
@@ -68,12 +72,12 @@ final class SpeechStreamCoordinator {
         worker = nil
     }
 
-    private var lastCommentary = ""
+    private var commentary: [String] = []
     func narrate(_ update: AISpeechTextUpdate) {
         guard update.phase == .commentary, update.isItemComplete, !finalized, queue.isEmpty else { return }
         let phrase = SpokenReplyPolicy.text(update.text)
-        guard !phrase.isEmpty, phrase != lastCommentary else { return }
-        lastCommentary = phrase
+        guard !phrase.isEmpty, !commentary.contains(phrase) else { return }
+        commentary.append(phrase)
         enqueue(phrase)
     }
 
