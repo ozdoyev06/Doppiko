@@ -22,12 +22,17 @@ final class AICursorPointTests: XCTestCase {
         var prepared: [String] = []
         var heard: [String] = []
         _ = try await desktop.perform(["action": "batch", "actions": steps], snapshot: screen, prepareNextPoint: { prepared.append($0) }) { phrase in
-            XCTAssertEqual(prepared, [phrases[1]])
+            XCTAssertEqual(Array(prepared.prefix(2)), phrases)
             XCTAssertTrue(desktop.hasAICursor)
             heard.append(phrase)
             try await Task.sleep(for: .milliseconds(50))
         }
         XCTAssertEqual(heard, phrases)
+        _ = try await desktop.perform(["action": "draw", "shape": "circle", "x": 420, "y": 400,
+                                        "width": 60, "height": 40], snapshot: screen)
+        try await Task.sleep(for: .milliseconds(350))
+        XCTAssertTrue(desktop.hasActiveDrawings)
+        XCTAssertTrue(desktop.hasAICursor)
     }
     @MainActor
     func testRenderedTipReachesLowerHalfOfDisplay() throws {

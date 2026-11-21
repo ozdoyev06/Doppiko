@@ -12,6 +12,7 @@ final class StreamedSpeechRecoveryTests: XCTestCase {
         player.appendPCM(samples(0..<1200), utterance: "Here")
         XCTAssertEqual(graph.playCalls, 0)
         player.finishUtterance()
+        XCTAssertEqual(player.queuedPlaybackSeconds, 0.05, accuracy: 0.001)
         XCTAssertTrue(player.hasQueuedPlayback)
         XCTAssertEqual(graph.playCalls, 1)
         graph.completeAll()

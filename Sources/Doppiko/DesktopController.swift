@@ -469,7 +469,7 @@ final class DesktopController: ObservableObject {
                             }
                         }
                     }
-                    results.append(try await perform(subaction, snapshot: snapshot, gameInput: gameInput, explainPoint: explanation))
+                    results.append(try await perform(subaction, snapshot: snapshot, gameInput: gameInput, prepareNextPoint: prepareNextPoint, explainPoint: explanation))
                 }
                 catch let error as DesktopError {
                     switch error {
@@ -499,11 +499,14 @@ final class DesktopController: ObservableObject {
             try await draw(action, snapshot: snapshot)
             guard hasActiveDrawings else { throw DesktopError.invalidAction("Annotation window is not visible. Inspect the display and retry.") }
             lastAction = "Подсказка на экране"
+            aiPointer.indicate()
+            retainPointResult(duration: 12)
             return "A temporary screen annotation is visible."
         }
         if let point = indicatedPoint {
             if let value = action["text"], !(value is String) { throw DesktopError.invalidAction("point text must be a short string") }
             let supplied = AICursorCaptionPolicy.text(action["text"] as? String ?? "")
+            if let phrase = action["say"] as? String { prepareNextPoint?(phrase) }
             aiPointer.clearCaption()
             try await movePointer(to: point, systemInput: false)
             aiPointer.showCaption(text: supplied.isEmpty ? t("Here", "Вот здесь") : supplied, kind: .result)
@@ -1021,10 +1024,10 @@ final class DesktopController: ObservableObject {
         pointResultTimer = nil
         pointResultLease.cancel()
     }
-    private func retainPointResult() {
+    private func retainPointResult(duration: TimeInterval = AICursorPointPolicy.resultDuration) {
         pointResultTimer?.invalidate()
-        let token = pointResultLease.retain(at: ProcessInfo.processInfo.systemUptime)
-        let timer = Timer(timeInterval: AICursorPointPolicy.resultDuration, repeats: false) { [weak self] _ in
+        let token = pointResultLease.retain(at: ProcessInfo.processInfo.systemUptime, duration: duration)
+        let timer = Timer(timeInterval: duration, repeats: false) { [weak self] _ in
             MainActor.assumeIsolated {
                 guard let self, self.pointResultLease.expire(token, at: ProcessInfo.processInfo.systemUptime) else { return }
                 self.pointResultTimer = nil
@@ -1105,10 +1108,14 @@ final class DesktopController: ObservableObject {
         guard ["rect", "rectangle", "circle", "arrow", "path", "text"].contains(shape) else { throw DesktopError.invalidAction("неизвестный вид подсказки") }
         var points: [CGPoint] = []
         if let raw = action["points"] as? [[String: Any]], (2...64).contains(raw.count) {
-            points = try raw.map { _ = try actionPoint($0, snapshot: snapshot); return CGPoint(x: number($0["x"])!, y: number($0["y"])!) }
+            points = try raw.map {
+                guard let x = number($0["x"]), let y = number($0["y"]) else { throw DesktopError.invalidCoordinates }
+                _ = try snapshot.annotationPoint(x: x, y: y)
+                return CGPoint(x: x, y: y)
+            }
         } else {
-            _ = try actionPoint(action, snapshot: snapshot)
-            let x = number(action["x"])!, y = number(action["y"])!
+            guard let x = number(action["x"]), let y = number(action["y"]) else { throw DesktopError.invalidCoordinates }
+            _ = try snapshot.annotationPoint(x: x, y: y)
             let width = number(action["width"]) ?? (shape == "text" ? 0 : 60)
             let height = number(action["height"]) ?? (shape == "text" ? 0 : 60)
             guard (shape == "text" || (width > 0 && height > 0)), width >= 0, height >= 0, x + width <= Double(snapshot.width), y + height <= Double(snapshot.height) else { throw DesktopError.invalidCoordinates }

@@ -1091,7 +1091,7 @@ final class AppModel: ObservableObject {
                     var providerOutputs: [[String: Any]] = []
                     var computerAcknowledgements: [String: [[String: Any]]] = [:]
                     for originalCall in reply.calls {
-                        if self.playingPointToken == token {
+                        if self.playingPointToken == token, !["read_screen", "inspect_ui", "task_state"].contains(originalCall.name) {
                             while self.streamedPlayer.hasQueuedPlayback {
                                 try self.check(token)
                                 try await Task.sleep(for: .milliseconds(25))
@@ -1394,13 +1394,18 @@ final class AppModel: ObservableObject {
                                         (($0["type"] ?? $0["action"]) as? String)?.lowercased() == "point" &&
                                         !(($0["say"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                                     }.count
+                                    let consecutivePoints = sequence.allSatisfy {
+                                        (($0["type"] ?? $0["action"]) as? String)?.lowercased() == "point" &&
+                                        !(($0["say"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                                    }
                                     let last = sequence.last ?? [:]
                                     let endsWithSpokenPoint = ((last["type"] ?? last["action"]) as? String)?.lowercased() == "point" &&
                                         !((last["say"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                                     result = try await self.desktop.perform(call.arguments, snapshot: screen, gameInput: focusedGame,
                                         prepareNextPoint: { self.prepareNextPoint($0, token: token) }) { phrase in
                                         remainingCues -= 1
-                                        try await self.explainVisiblePoint(phrase, token: token, allowPlanning: endsWithSpokenPoint && remainingCues == 0)
+                                        try await self.explainVisiblePoint(phrase, token: token, allowPlanning: endsWithSpokenPoint && remainingCues == 0,
+                                                                         leadNextGesture: consecutivePoints && remainingCues > 0)
                                     }
                                 }
                                 let leaves = self.lastActionKind == "batch" ? (call.arguments["actions"] as? [[String: Any]] ?? []) : [call.arguments]
@@ -2018,14 +2023,14 @@ final class AppModel: ObservableObject {
         }
     }
 
-    private func explainVisiblePoint(_ phrase: String, token: UUID, allowPlanning: Bool) async throws {
+    private func explainVisiblePoint(_ phrase: String, token: UUID, allowPlanning: Bool, leadNextGesture: Bool) async throws {
         guard soundEnabled, let voice = answerSpeech, voice.operationID == token else { return }
         let window = foregroundWindowID()
         streamedPlayer.beginGestureBuffering()
         voice.narrate(.init(requestID: token, itemID: UUID().uuidString, phase: .commentary,
                             text: phrase, isItemComplete: true), completeCue: true)
         while !voice.isCancelled, !voice.hasFailed,
-              voice.isSynthesizing || (!allowPlanning && streamedPlayer.hasQueuedPlayback) || player?.isPlaying == true {
+              voice.isSynthesizing || (!allowPlanning && streamedPlayer.queuedPlaybackSeconds > (leadNextGesture ? 0.18 : 0)) || player?.isPlaying == true {
             try check(token)
             if let window, foregroundWindowID() != window {
                 cancelVoice()

@@ -19,9 +19,9 @@ struct AICursorPointResultLease {
     private(set) var deadline: TimeInterval?
     private var generation = UUID()
 
-    mutating func retain(at now: TimeInterval) -> UUID {
+    mutating func retain(at now: TimeInterval, duration: TimeInterval = AICursorPointPolicy.resultDuration) -> UUID {
         generation = UUID()
-        deadline = now + AICursorPointPolicy.resultDuration
+        deadline = now + duration
         return generation
     }
     mutating func cancel() { generation = UUID(); deadline = nil }

@@ -9,6 +9,7 @@ protocol StreamedSpeechOutput: AnyObject {
     var onPlaybackStarted: (() -> Void)? { get set }
     var onUtterancePlaybackStarted: ((String) -> Void)? { get set }
     var hasQueuedPlayback: Bool { get }
+    var queuedPlaybackSeconds: TimeInterval { get }
     func beginGestureBuffering()
     func finishUtterance()
     func begin() throws
@@ -19,6 +20,7 @@ protocol StreamedSpeechOutput: AnyObject {
 
 extension StreamedSpeechOutput {
     var hasQueuedPlayback: Bool { false }
+    var queuedPlaybackSeconds: TimeInterval { hasQueuedPlayback ? .infinity : 0 }
     func beginGestureBuffering() {}
     func finishUtterance() {}
     func appendPCM(_ data: Data) { appendPCM(data, utterance: nil) }
@@ -142,6 +144,11 @@ final class StreamedSpeechPlayer: StreamedSpeechOutput {
     private let now: @MainActor () -> TimeInterval
     private var prebufferFrames: Int64 = 1_920
     var hasQueuedPlayback: Bool { !pending.isEmpty }
+    var queuedPlaybackSeconds: TimeInterval {
+        guard !pending.isEmpty else { return 0 }
+        guard graphPlaying, recoveryTask == nil else { return .infinity }
+        return Double(max(0, scheduledFrames - confirmedFrames)) / 24_000
+    }
     func beginGestureBuffering() { prebufferFrames = 3_840 }
     func finishUtterance() { startPlaybackIfNeeded(force: true) }
     var isStarted: Bool { state.isStarted }
