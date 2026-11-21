@@ -49,7 +49,7 @@ struct AICursorSettingsView: View {
                             Label(style.title(in: language), systemImage: symbol(for: style))
                                 .font(DoppikoTheme.font(11, weight: .medium))
                                 .frame(maxWidth: .infinity).padding(.vertical, 9)
-                                .background(Color.white.opacity(preferences.style == style ? 0.12 : 0.035), in: Capsule())
+                                .background(DoppikoTheme.ink.opacity(preferences.style == style ? 0.12 : 0.035), in: Capsule())
                         }
                         .buttonStyle(.plain)
                         .accessibilityIdentifier("settings.ai-pointer.style.\(style.rawValue)")
@@ -67,7 +67,7 @@ struct AICursorSettingsView: View {
                             } label: {
                                 Text(size.title).font(DoppikoTheme.font(11, weight: .medium))
                                     .frame(width: 34, height: 26)
-                                    .background(Color.white.opacity(preferences.size == size ? 0.12 : 0.035), in: Capsule())
+                                    .background(DoppikoTheme.ink.opacity(preferences.size == size ? 0.12 : 0.035), in: Capsule())
                             }
                             .buttonStyle(.plain)
                             .accessibilityLabel(sizeTitle(size))

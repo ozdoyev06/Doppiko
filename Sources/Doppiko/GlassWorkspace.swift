@@ -2,7 +2,7 @@ import SwiftUI
 
 struct WorkspaceBackdrop: View {
     var body: some View {
-        Color(hex: 0x191a1b).accessibilityHidden(true).allowsHitTesting(false)
+        DoppikoTheme.canvas.accessibilityHidden(true).allowsHitTesting(false)
     }
 }
 
@@ -13,7 +13,7 @@ struct WorkspaceGlass: View {
     var polished = false
     var body: some View {
         RoundedRectangle(cornerRadius: min(radius, 14), style: .continuous)
-            .fill(Color(white: polished ? 0.175 : 0.135))
+            .fill(polished ? DoppikoTheme.paper : DoppikoTheme.sidebar)
             .allowsHitTesting(false).accessibilityHidden(true)
     }
 }
@@ -26,7 +26,7 @@ struct VoiceShortcutKeys: View {
             ForEach(chord.displayName.components(separatedBy: " + "), id: \.self) { key in
                 Text(key).font(.system(size: 10, weight: .medium))
                     .padding(.horizontal, 5).padding(.vertical, 2)
-                    .background(Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 4))
+                    .background(DoppikoTheme.ink.opacity(0.06), in: RoundedRectangle(cornerRadius: 4))
             }
         }.foregroundStyle(DoppikoTheme.muted).accessibilityLabel(chord.displayName)
     }

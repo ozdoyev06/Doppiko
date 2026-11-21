@@ -48,7 +48,7 @@ struct ProfileSettingsView: View {
                         Button { profile.motion = motion } label: {
                             Text(motion.title(in: profile.language)).font(DoppikoTheme.font(11, weight: .medium))
                                 .frame(maxWidth: .infinity).padding(.vertical, 9)
-                                .background(Color.white.opacity(profile.motion == motion ? 0.12 : 0.035), in: Capsule())
+                                .background(DoppikoTheme.ink.opacity(profile.motion == motion ? 0.12 : 0.035), in: Capsule())
                         }.buttonStyle(.plain).accessibilityIdentifier("profile.motion.\(motion.rawValue)")
                             .accessibilityAddTraits(profile.motion == motion ? .isSelected : [])
                     }

@@ -9,21 +9,30 @@ final class FirstMouseHostingView<Content: View>: NSHostingView<Content> {
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 }
 
-/// Quiet monochrome native controls. Legacy tokens stay available to older
-/// internal views; the working interface uses matte surfaces and simple text.
+/// Light paper in the workspace, warm ink in the floating desktop panel.
 enum DoppikoTheme {
-    static let canvas = Color(hex: 0x0b0b0b)
-    static let paper = Color(hex: 0x171717)
-    static let ink = Color(hex: 0xf2f2f2)
-    static let white = Color.white
-    static let muted = Color(hex: 0xa5a5a5)
+    static let canvas = adaptive(0xf7f4ec, 0x141419)
+    static let paper = adaptive(0xfffdf7, 0x292930)
+    static let sidebar = adaptive(0xece8de, 0x202027)
+    static let ink = adaptive(0x292620, 0xf6f1e7)
+    static let muted = adaptive(0x615b51, 0xc1b9ab)
     static let secondary = muted
-    static let tertiary = Color(hex: 0x858585)
-    static let smoke = Color(hex: 0xa5a5a5)
-    static let line = Color.white.opacity(0.065)
-    static let frost = Color.white.opacity(0.065)
-    static let violet = Color(hex: 0x6b62f2)
-    // Compatibility aliases for native state views; never introduce a hue.
+    static let tertiary = adaptive(0x70695e, 0xaaa192)
+    static let smoke = muted
+    static let line = ink.opacity(0.12)
+    static let frost = ink.opacity(0.065)
+    static let accent = adaptive(0x93472f, 0xbcc2ee)
+    static let violet = accent
+    static let white = Color.white
+
+    private static func adaptive(_ day: UInt32, _ night: UInt32) -> Color {
+        Color(nsColor: NSColor(name: nil) { appearance in
+            let rgb = appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua ? night : day
+            return NSColor(srgbRed: CGFloat((rgb >> 16) & 255) / 255,
+                           green: CGFloat((rgb >> 8) & 255) / 255,
+                           blue: CGFloat(rgb & 255) / 255, alpha: 1)
+        })
+    }
     static let green = ink
     static let lime = frost
     static let spring = Animation.spring(response: 0.42, dampingFraction: 0.86)
@@ -33,11 +42,11 @@ enum DoppikoTheme {
     }
 
     static func display(_ size: CGFloat) -> Font {
-        .system(size: size, weight: .medium, design: .default)
+        .system(size: size, weight: .medium)
     }
 
     static func brand(_ size: CGFloat) -> Font {
-        .system(size: size, weight: .semibold, design: .rounded)
+        .system(size: size, weight: .semibold)
     }
 }
 
@@ -141,7 +150,7 @@ struct DoppikoButtonStyle: ButtonStyle {
         configuration.label.font(DoppikoTheme.font(13, weight: .medium))
             .padding(.horizontal, 14).padding(.vertical, 9)
             .foregroundStyle(primary ? DoppikoTheme.paper : DoppikoTheme.ink)
-            .background(primary ? Color.white : Color.white.opacity(configuration.isPressed ? 0.095 : 0.055), in: Capsule())
+            .background(primary ? DoppikoTheme.ink : DoppikoTheme.ink.opacity(configuration.isPressed ? 0.095 : 0.055), in: Capsule())
             .scaleEffect(configuration.isPressed && !systemReducedMotion && motionScale > 0 ? 0.97 : 1)
             .opacity(configuration.isPressed ? 0.78 : 1)
             .animation(systemReducedMotion || motionScale == 0 ? nil : .easeOut(duration: 0.15 * motionScale), value: configuration.isPressed)
@@ -161,7 +170,7 @@ struct IconButton: View {
             Image(systemName: symbol).font(.system(size: 13, weight: .regular, design: .rounded))
                 .symbolRenderingMode(.monochrome)
                 .frame(width: size, height: size)
-                .background(Color.white.opacity(hovering ? 0.15 : 0.048), in: Circle())
+                .background(DoppikoTheme.ink.opacity(hovering ? 0.15 : 0.048), in: Circle())
                 .contentShape(Rectangle())
         }.buttonStyle(.plain).foregroundStyle(hovering ? DoppikoTheme.ink : DoppikoTheme.muted)
             .help(label).accessibilityLabel(label).onHover { hovering = $0 }
@@ -174,7 +183,7 @@ struct ShortcutBadge: View {
     var body: some View {
         Text(label).font(.system(size: 11, weight: .regular, design: .monospaced))
             .foregroundStyle(DoppikoTheme.secondary).padding(.horizontal, 10).padding(.vertical, 6)
-            .background(Color.white.opacity(0.045), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+            .background(DoppikoTheme.ink.opacity(0.045), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
     }
 }
 
@@ -208,7 +217,7 @@ extension EnvironmentValues {
 /// Native field-editor accents are updated only on focus/selection events.
 private struct NeutralControls: ViewModifier {
     func body(content: Content) -> some View {
-        content.focusEffectDisabled().tint(Color(white: 0.86)).accentColor(Color(white: 0.86))
+        content.focusEffectDisabled().tint(DoppikoTheme.accent).accentColor(DoppikoTheme.accent)
             .background(NeutralTextFocus().frame(width: 0, height: 0).allowsHitTesting(false).accessibilityHidden(true))
     }
 }
@@ -245,11 +254,11 @@ private struct NeutralTextFocus: NSViewRepresentable {
         func applyAccent() {
             guard let text = window?.firstResponder as? NSTextView else { return }
             if text.focusRingType != .none { text.focusRingType = .none }
-            let caret = NSColor(white: 0.93, alpha: 1)
+            let caret = NSColor.labelColor
             if text.insertionPointColor != caret { text.insertionPointColor = caret }
-            let background = NSColor(white: 0.31, alpha: 1)
+            let background = NSColor.systemBrown.withAlphaComponent(0.30)
             if text.selectedTextAttributes[.backgroundColor] as? NSColor != background {
-                text.selectedTextAttributes = [.backgroundColor: background, .foregroundColor: NSColor(white: 0.96, alpha: 1)]
+                text.selectedTextAttributes = [.backgroundColor: background, .foregroundColor: NSColor.labelColor]
             }
         }
     }

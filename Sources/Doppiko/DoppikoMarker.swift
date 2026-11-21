@@ -1,11 +1,12 @@
 import CoreGraphics
 import Foundation
+import ImageIO
 
 /// The ink point is the mouse coordinate. Everything that moves is drawn behind it.
-struct SwiftletPose: Equatable {
-    var wing: CGFloat = 0
-    var blink: CGFloat = 0
-    var beak: CGFloat = 0
+struct EchoPose: Equatable {
+    var offset: CGFloat = 0
+    var squeeze: CGFloat = 0
+    var voiceLevel: CGFloat = 0
 
     static func voice(at elapsed: TimeInterval) -> CGFloat {
         guard elapsed.isFinite, elapsed >= 0 else { return 0 }
@@ -18,66 +19,60 @@ struct SwiftletPose: Equatable {
         return CGFloat(pulse(0, 0.27) + 0.75 * pulse(0.32, 0.22))
     }
 
-    static func landingBlink(at elapsed: TimeInterval) -> CGFloat {
+    static func landingPulse(at elapsed: TimeInterval) -> CGFloat {
         guard elapsed > 0.05, elapsed < 0.25 else { return 0 }
         return CGFloat(pow(sin(.pi * (elapsed - 0.05) / 0.2), 2))
     }
 }
 
 enum DoppikoMarker {
-    static let amber = CGColor(srgbRed: 0.99, green: 0.765, blue: 0.28, alpha: 1)
-    static let ink = CGColor(srgbRed: 0.115, green: 0.10, blue: 0.085, alpha: 1)
-    static let contact = CGPath(ellipseIn: CGRect(x: -2.4, y: -2.4, width: 4.8, height: 4.8), transform: nil)
+    static let terracotta = CGColor(srgbRed: 0.81, green: 0.43, blue: 0.30, alpha: 1)
+    static let ink = CGColor(srgbRed: 0.15, green: 0.13, blue: 0.115, alpha: 1)
+    static let contact = CGPath(ellipseIn: CGRect(x: -2.3, y: -2.3, width: 4.6, height: 4.6), transform: nil)
 
-    /// Three printing plates shared by the native pointer, Dock icon and exported artwork.
-    static func paths(for pose: SwiftletPose) -> (body: CGPath, feather: CGPath, eye: CGPath) {
-        let lift = max(-1, min(1, pose.wing)) * 4
-        let bill = max(0, min(1, pose.beak)) * 4.5
-        let outline = CGMutablePath()
+    /// A slanted D and the returning curve of its echo. The counter is open to the surface underneath.
+    static func paths(for pose: EchoPose) -> (letter: CGPath, echo: CGPath) {
         func p(_ x: CGFloat, _ y: CGFloat) -> CGPoint { CGPoint(x: x, y: y) }
-        outline.move(to: p(4.9, 3.9))
-        outline.addQuadCurve(to: p(5.7, 3.5), control: p(4.7, 3))
-        outline.addLine(to: p(10.9, 6.6))
-        // The high pinion and the low, forked tail give the bird its swept silhouette.
-        outline.addCurve(to: p(22, 8.4), control1: p(15.6, 2.8), control2: p(19.9, 4.3))
-        outline.addCurve(to: p(34.4, 2.1 - lift), control1: p(25.6, 8), control2: p(31.5, 4.6 - lift))
-        outline.addQuadCurve(to: p(35.1, 3.1 - lift), control: p(35.5, 1.4 - lift))
-        outline.addQuadCurve(to: p(29.1, 15.8), control: p(34.3, 10.6 - lift * 0.7))
-        outline.addLine(to: p(34.2, 13.5))
-        outline.addQuadCurve(to: p(34.9, 14.5), control: p(35.5, 12.9))
-        outline.addCurve(to: p(18, 26.7), control1: p(31.4, 21.7), control2: p(25.6, 26.8))
-        outline.addCurve(to: p(7.5, 15.2 + bill * 0.25), control1: p(10.4, 26.7), control2: p(7.1, 22))
-        outline.addLine(to: p(4.8, 6.2 + bill))
-        outline.addLine(to: p(9.7, 11.3))
-        outline.closeSubpath()
+        let compression = 1.8 * min(1, max(0, pose.squeeze))
+        let letter = CGMutablePath()
+        letter.move(to: p(6, 6 + compression))
+        letter.addLine(to: p(14.2, 4.4 + compression))
+        letter.addCurve(to: p(16.4, 25.7 - compression), control1: p(28, 1 + compression), control2: p(32, 22 - compression))
+        letter.addLine(to: p(6, 28 - compression))
+        letter.closeSubpath()
+        letter.move(to: p(12.4, 10.7 + compression * 0.4))
+        letter.addLine(to: p(12.4, 20.8 - compression * 0.4))
+        letter.addCurve(to: p(12.4, 10.7 + compression * 0.4), control1: p(23.2, 19), control2: p(21.7, 8.4))
+        letter.closeSubpath()
 
-        let feather = CGMutablePath()
-        feather.move(to: p(16.8, 17.2))
-        feather.addCurve(to: p(30.4, 8.0 - lift * 0.6), control1: p(21.2, 18.2), control2: p(27.3, 12.3 - lift * 0.4))
-        feather.addCurve(to: p(21.1, 20.6), control1: p(28.0, 14.6), control2: p(24.7, 20))
-        feather.addQuadCurve(to: p(16.8, 17.2), control: p(17.4, 21.6))
-        feather.closeSubpath()
-
-        let height = 3.9 - 2.7 * max(0, min(1, pose.blink))
-        let eye = CGPath(roundedRect: CGRect(x: 12.8, y: 10.7 - height / 2, width: 3.3, height: height),
-                         cornerWidth: 1.65, cornerHeight: height / 2, transform: nil)
-        return (outline, feather, eye)
+        let spread = 1.6 * min(1, max(-1, pose.offset)) + 2.0 * min(1, max(0, pose.voiceLevel))
+        let echo = CGMutablePath()
+        echo.move(to: p(19.4 + spread, 2.3))
+        echo.addCurve(to: p(28.1 + spread, 24.4), control1: p(37.8 + spread, -1.8), control2: p(41.2 + spread, 21.1))
+        echo.addLine(to: p(23.1 + spread, 25.5))
+        echo.addCurve(to: p(19.4 + spread, 2.3), control1: p(34.5 + spread, 17.7), control2: p(30.7 + spread, 5.0))
+        echo.closeSubpath()
+        return (letter, echo)
     }
 
-    static func draw(in context: CGContext, pose: SwiftletPose = .init()) {
-        let plates = paths(for: pose)
+    static let image: CGImage? = {
+        let sources = [Bundle.main.url(forResource: "GlassFold", withExtension: "png"),
+                       URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("Resources/GlassFold.png")]
+        for case let url? in sources {
+            if let src = CGImageSourceCreateWithURL(url as CFURL, nil),
+               let image = CGImageSourceCreateImageAtIndex(src, 0, nil) { return image }
+        }
+        return nil
+    }()
+
+    static func draw(in context: CGContext, pose: EchoPose = .init(), solid: CGColor? = nil) {
+        guard let image else { return }
         context.saveGState()
         defer { context.restoreGState() }
-        context.setFillColor(amber)
-        context.setStrokeColor(ink)
-        context.setLineWidth(1.15)
-        context.setLineJoin(.round)
-        context.addPath(plates.body)
-        context.addPath(contact)
-        context.drawPath(using: .fillStroke)
-        context.setFillColor(ink)
-        context.addPath(plates.feather)
-        context.addPath(plates.eye)
-        context.fillPath()
+        context.interpolationQuality = .high
+        context.rotate(by: pose.offset * 0.06)
+        context.translateBy(x: 0, y: 29)
+        context.scaleBy(x: 1, y: -1)
+        context.draw(image, in: CGRect(x: 0, y: 0, width: 30 + pose.voiceLevel, height: 30 - pose.squeeze))
     }
 }

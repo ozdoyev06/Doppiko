@@ -1,10 +1,10 @@
 # Doppiko для macOS
 
-![Doppiko на рабочем столе macOS с янтарным стрижом рядом с системным курсором](brand/doppiko-macos-banner.png)
+![Doppiko на macOS](brand/doppiko-macos-banner.png)
 
-В версии 0.17.0 точка перед клювом стрижа обозначает место клика. При движении он поднимает крыло, при нажатии складывает его, а во время озвучки размыкает клюв.
+В версии 0.19.0 стеклянный знак сопровождает курсор. На стартовом экране можно выбрать заготовку запроса, отредактировать и отправить её. У ответа есть кнопка копирования. Нативная компоновка чата основана на [примере Gemini из assistant-ui](https://github.com/assistant-ui/assistant-ui/blob/main/apps/docs/components/pages/examples/gemini.tsx).
 
-[Логотип SVG](brand/doppiko-logo.svg) · [Прозрачный PNG](brand/doppiko-logo.png) · [Знак](brand/doppiko-mark.svg) · [Анимация](brand/doppiko-motion.gif)
+[Иконка](brand/doppiko-app-icon.png) · [Логотип](brand/doppiko-logo.png) · [Анимация](brand/doppiko-motion.gif)
 
 ## 0.14.0 — Cua Driver и курсор-птичка
 

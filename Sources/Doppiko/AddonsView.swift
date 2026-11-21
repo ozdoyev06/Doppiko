@@ -9,7 +9,7 @@ struct AddonsView: View {
             VStack(alignment:.leading,spacing:23) {
                 HStack(spacing:15) {
                     Image(systemName:"person.crop.rectangle").font(.system(size:29,weight:.regular))
-                        .frame(width:62,height:62).background(Color.white.opacity(0.055),in:RoundedRectangle(cornerRadius:17))
+                        .frame(width:62,height:62).background(DoppikoTheme.ink.opacity(0.055),in:RoundedRectangle(cornerRadius:17))
                     VStack(alignment:.leading,spacing:5) {
                         Text("Komek.AI").font(DoppikoTheme.font(21,weight:.medium)).tracking(-0.4)
                         Text(manager.installedURL == nil ? model.ui("Head control", "Управление головой") : manager.isRunning ? model.ui("Running", "Открыт") : model.ui("Installed", "Установлен") + " · " + manager.version)

@@ -395,7 +395,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         mainWindow.isReleasedWhenClosed = false
         mainWindow.ignoresMouseEvents = isSnapshot
         mainWindow.minSize = NSSize(width: 700, height: 560)
-        mainWindow.backgroundColor = NSColor(white: 10.0 / 255, alpha: 1)
+        mainWindow.backgroundColor = NSColor(white: 0.08, alpha: 1)
         mainWindow.appearance = NSAppearance(named: .darkAqua)
         mainWindow.delegate = self
         mainWindow.center()
@@ -1575,7 +1575,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         window.isReleasedWhenClosed = false
         window.ignoresMouseEvents = true
         window.backgroundColor = NSColor(white: 10.0 / 255, alpha: 1)
-        window.appearance = NSAppearance(named: .darkAqua)
+        window.appearance = NSAppearance(named: .aqua)
         window.center()
         defer { window.orderOut(nil) }
         for step in OnboardingStep.allCases {

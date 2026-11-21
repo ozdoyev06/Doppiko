@@ -50,13 +50,13 @@ struct IconGenerator {
         let context = graphics.cgContext
         context.clear(CGRect(x: 0, y: 0, width: pixels, height: pixels))
         context.scaleBy(x: CGFloat(pixels) / 1024, y: CGFloat(pixels) / 1024)
-        context.setFillColor(CGColor(gray: 0.115, alpha: 1))
+        context.setFillColor(CGColor(gray: 0.025, alpha: 1))
         context.addPath(CGPath(roundedRect: CGRect(x: 74, y: 74, width: 876, height: 876),
                                cornerWidth: 196, cornerHeight: 196, transform: nil))
         context.fillPath()
-        context.translateBy(x: 262, y: 711)
-        context.scaleBy(x: 17, y: -17)
-        DoppikoMarker.draw(in: context)
+        context.translateBy(x: 210, y: 799)
+        context.scaleBy(x: 20, y: -20)
+        DoppikoMarker.draw(in: context, solid: CGColor(srgbRed: 1, green: 0.964, blue: 0.886, alpha: 1))
         guard let data = bitmap.representation(using: .png, properties: [:]) else {
             throw NSError(domain: "DoppikoIcon", code: 3)
         }

@@ -8,57 +8,23 @@ import UniformTypeIdentifiers
 /// .build/export-character brand
 @main
 struct CharacterExporter {
-    static let paper = CGColor(srgbRed: 0.953, green: 0.941, blue: 0.902, alpha: 1)
-    static let logoSize = CGSize(width: 456, height: 122)
+    static let paper = CGColor(srgbRed: 0.065, green: 0.065, blue: 0.085, alpha: 1)
 
     static func main() throws {
         guard CommandLine.arguments.count == 2 else { throw CocoaError(.fileWriteInvalidFileName) }
         let folder = URL(fileURLWithPath: CommandLine.arguments[1], isDirectory: true)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        let fontURL = URL(fileURLWithPath: "film/public/fonts/Geist-SemiBold.ttf")
-        guard let provider = CGDataProvider(url: fontURL as CFURL), let cgFont = CGFont(provider) else {
-            throw CocoaError(.fileReadCorruptFile)
-        }
-        let word = try wordmark(font: CTFontCreateWithGraphicsFont(cgFont, 86, nil, nil))
-        let plates = DoppikoMarker.paths(for: .init())
-        let body = svg(plates.body) + " " + svg(DoppikoMarker.contact)
-        let cuts = svg(plates.eye) + " " + svg(plates.feather)
-        let figure = """
-        <path d="\(body)" fill="#fcc348" stroke="#1d1a16" stroke-width="1.15" stroke-linejoin="round"/>
-        <path d="\(cuts)" fill="#1d1a16"/>
-        """
-        func writeSVG(_ name: String, bounds: String, content: String) throws {
-            let xml = """
-            <svg xmlns="http://www.w3.org/2000/svg" viewBox="\(bounds)" role="img" aria-label="Doppiko">
-            \(content)
-            </svg>
-            """
-            try xml.write(to: folder.appendingPathComponent(name), atomically: true, encoding: .utf8)
-        }
-        try writeSVG("doppiko-mark.svg", bounds: "-5 -5 43 35", content: figure)
-        try writeSVG("doppiko-logo.svg", bounds: "0 0 456 122", content: """
-        <g transform="translate(12 32) scale(2.4)">\(figure)</g>
-        <path d="\(svg(word))" fill="#1d1a16"/>
-        """)
-        let logo = try render(width: 912, height: 244) { ctx in
-            ctx.scaleBy(x: 2, y: 2)
-            ctx.saveGState()
-            ctx.translateBy(x: 12, y: 32)
-            ctx.scaleBy(x: 2.4, y: 2.4)
-            DoppikoMarker.draw(in: ctx)
-            ctx.restoreGState()
-            ctx.addPath(word)
-            ctx.setFillColor(DoppikoMarker.ink)
-            ctx.fillPath()
-        }
-        try writePNG(logo, to: folder.appendingPathComponent("doppiko-logo.png"))
+        let asset = URL(fileURLWithPath: "Sources/Doppiko/Resources/GlassFold.png")
+        let data = try Data(contentsOf: asset)
+        let mark = "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 518 532'><image width='518' height='532' href='data:image/png;base64," + data.base64EncodedString() + "'/></svg>"
+        try mark.write(to: folder.appendingPathComponent("doppiko-mark.svg"), atomically: true, encoding: .utf8)
         try preview(in: folder)
     }
 
     static func wordmark(font: CTFont) throws -> CGPath {
         let text = NSAttributedString(string: "Doppiko", attributes: [
             NSAttributedString.Key(kCTFontAttributeName as String): font,
-            NSAttributedString.Key(kCTKernAttributeName as String): -3.1
+            NSAttributedString.Key(kCTKernAttributeName as String): -2.4
         ])
         let runs = CTLineGetGlyphRuns(CTLineCreateWithAttributedString(text)) as! [CTRun]
         let word = CGMutablePath()
@@ -129,9 +95,9 @@ struct CharacterExporter {
                     return (0...1).contains(progress) ? CGFloat(pow(sin(.pi * progress), 2)) : 0
                 }
                 let swoop = beat(0.2, 1.15), press = beat(1.4, 0.40)
-                let face = SwiftletPose(wing: swoop - press,
-                    blink: max(press, SwiftletPose.landingBlink(at: time - 1.76)),
-                    beak: time >= 2 && time < 3.52 ? SwiftletPose.voice(at: time - 2) : 0)
+                let face = EchoPose(offset: swoop - press,
+                    squeeze: max(press, EchoPose.landingPulse(at: time - 1.76)),
+                    voiceLevel: time >= 2 && time < 3.52 ? EchoPose.voice(at: time - 2) : 0)
                 let image = try render(width: 440, height: 260) { ctx in
                     ctx.setFillColor(paper)
                     ctx.fill(CGRect(x: 0, y: 0, width: 440, height: 260))

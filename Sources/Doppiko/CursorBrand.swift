@@ -53,7 +53,7 @@ struct AICursorRenderPose: Equatable {
     var lean: CGFloat = 0
     var visibility: CGFloat = 1
     var captionOpacity: CGFloat = 0
-    var character = SwiftletPose()
+    var character = EchoPose()
 
     @discardableResult
     mutating func advance(toward target: Self, elapsed: TimeInterval) -> Bool {
@@ -70,9 +70,9 @@ struct AICursorRenderPose: Equatable {
         lean = step(lean, target.lean, response: 24)
         visibility = step(visibility, target.visibility, response: 29)
         captionOpacity = step(captionOpacity, target.captionOpacity, response: 27)
-        character.wing = step(character.wing, target.character.wing, response: 24)
-        character.blink = step(character.blink, target.character.blink, response: 42)
-        character.beak = step(character.beak, target.character.beak, response: 36)
+        character.offset = step(character.offset, target.character.offset, response: 24)
+        character.squeeze = step(character.squeeze, target.character.squeeze, response: 42)
+        character.voiceLevel = step(character.voiceLevel, target.character.voiceLevel, response: 36)
         return settling
     }
 }
@@ -97,7 +97,7 @@ struct DoppikoCursorMark: View {
 
     var body: some View {
         TimelineView(.animation(minimumInterval: 1.0 / 24, paused: !speaking || motionDisabled)) { timeline in
-            character(voice: speaking && !motionDisabled ? SwiftletPose.voice(at: timeline.date.timeIntervalSinceReferenceDate) : 0)
+            character(voice: speaking && !motionDisabled ? EchoPose.voice(at: timeline.date.timeIntervalSinceReferenceDate) : 0)
         }
         .frame(width: max(1, size), height: max(1, size))
         .rotationEffect(.degrees(motionDisabled ? 0 : active ? -4 - Double(signal) * 1.5 : hovered ? -2 : 0))
@@ -118,8 +118,8 @@ struct DoppikoCursorMark: View {
                 context.translateBy(x: (bounds.width - 41 * scale) / 2 + 4 * scale,
                                     y: (bounds.height - 32 * scale) / 2 + 4 * scale)
                 context.scaleBy(x: scale, y: scale)
-                let wing: CGFloat = motionDisabled ? 0 : hovered ? 0.8 : active ? 0.35 + 0.65 * signal : 0
-                DoppikoMarker.draw(in: context, pose: SwiftletPose(wing: wing, beak: voice))
+                let offset: CGFloat = motionDisabled ? 0 : hovered ? 0.8 : active ? 0.35 + 0.65 * signal : 0
+                DoppikoMarker.draw(in: context, pose: EchoPose(offset: offset, voiceLevel: voice))
             }
         }
     }

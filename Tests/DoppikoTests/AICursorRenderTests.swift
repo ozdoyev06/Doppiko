@@ -3,50 +3,29 @@ import XCTest
 @testable import Doppiko
 
 final class AICursorRenderTests: XCTestCase {
-    func testSmallMarkerPaintsTheContactPointAndLeavesSpaceBeforeTheTab() throws {
-        // Use Retina pixels so a one-point contact on the small preset is testable.
-        let bitmap = try XCTUnwrap(CGContext(data: nil, width: 80, height: 80, bitsPerComponent: 8,
-            bytesPerRow: 320, space: CGColorSpaceCreateDeviceRGB(),
-            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
-        bitmap.translateBy(x: 12, y: 14)
-        let scale = 2 * AICursorSize.small.scale
-        bitmap.scaleBy(x: scale, y: scale)
-        DoppikoMarker.draw(in: bitmap)
-        let image = try XCTUnwrap(bitmap.makeImage())
-        let bytes = try XCTUnwrap(image.dataProvider?.data)
-        let pixels = try XCTUnwrap(CFDataGetBytePtr(bytes))
-        func pixel(_ x: Int, _ y: Int) -> (red: UInt8, blue: UInt8, alpha: UInt8) {
-            let i = (image.height - y - 1) * image.bytesPerRow + x * 4
-            return (pixels[i], pixels[i + 2], pixels[i + 3])
+    func testSuppliedGlassMarkHasTransparentMarginsAndRespondsToMotion() throws {
+        let original = try XCTUnwrap(DoppikoMarker.image)
+        XCTAssertGreaterThan(original.width, 250)
+        func frame(_ pose: EchoPose) throws -> Data {
+            let bitmap = try XCTUnwrap(CGContext(data: nil, width: 90, height: 90, bitsPerComponent: 8,
+                bytesPerRow: 360, space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+            bitmap.translateBy(x: 8, y: 8)
+            bitmap.scaleBy(x: 2, y: 2)
+            DoppikoMarker.draw(in: bitmap, pose: pose)
+            return try XCTUnwrap(bitmap.makeImage()?.dataProvider?.data) as Data
         }
-        let contact = pixel(12, 14), tab = pixel(35, 25)
-        XCTAssertGreaterThan(contact.alpha, 240)
-        XCTAssertGreaterThan(Int(contact.red) - Int(contact.blue), 80)
-        XCTAssertGreaterThan(Int(tab.red) - Int(tab.blue), 80)
-        XCTAssertLessThan(pixel(16, 16).alpha, 20)
+        let idle = try frame(.init())
+        XCTAssertTrue(idle.contains { $0 > 128 })
+        XCTAssertNotEqual(idle, try frame(.init(offset: 1, squeeze: 1, voiceLevel: 1)))
     }
 
-    func testSwiftletFoldsItsWingAndOpensItsBillAroundAFixedContact() {
-        let rest = DoppikoMarker.paths(for: .init())
-        let flying = DoppikoMarker.paths(for: .init(wing: 1))
-        let pressed = DoppikoMarker.paths(for: .init(wing: -1, blink: 1))
-        let speaking = DoppikoMarker.paths(for: .init(beak: 1))
-        XCTAssertLessThan(flying.body.boundingBoxOfPath.minY, rest.body.boundingBoxOfPath.minY)
-        XCTAssertLessThan(pressed.eye.boundingBoxOfPath.height, rest.eye.boundingBoxOfPath.height)
-        XCTAssertNotEqual(speaking.body, rest.body)
-        XCTAssertEqual(speaking.feather, rest.feather)
-        for body in [rest.body, flying.body, pressed.body, speaking.body] {
-            XCTAssertGreaterThan(body.boundingBoxOfPath.minX, DoppikoMarker.contact.boundingBoxOfPath.maxX)
-        }
-    }
-
-    func testSwiftletPhrasingAndBlinkReturnToRest() {
-        XCTAssertEqual(SwiftletPose.voice(at: 0), 0)
-        XCTAssertEqual(SwiftletPose.voice(at: 0.135), 1, accuracy: 0.001)
-        XCTAssertEqual(SwiftletPose.voice(at: 0.7), 0)
-        XCTAssertEqual(SwiftletPose.voice(at: .nan), 0)
-        XCTAssertEqual(SwiftletPose.landingBlink(at: 0.15), 1, accuracy: 0.001)
-        XCTAssertEqual(SwiftletPose.landingBlink(at: 0.4), 0)
+    func testVoiceAndLandingReturnToRest() {
+        XCTAssertEqual(EchoPose.voice(at: 0), 0)
+        XCTAssertEqual(EchoPose.voice(at: 0.135), 1, accuracy: 0.001)
+        XCTAssertEqual(EchoPose.voice(at: 0.7), 0)
+        XCTAssertEqual(EchoPose.voice(at: .nan), 0)
+        XCTAssertEqual(EchoPose.landingPulse(at: 0.15), 1, accuracy: 0.001)
+        XCTAssertEqual(EchoPose.landingPulse(at: 0.4), 0)
     }
 
     @MainActor

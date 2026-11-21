@@ -79,7 +79,7 @@ struct OnboardingView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .foregroundStyle(DoppikoTheme.ink)
         .background(WorkspaceBackdrop())
-        .preferredColorScheme(.dark).tint(.white)
+        .preferredColorScheme(.dark).tint(DoppikoTheme.accent)
         .doppikoNeutralControls()
         .environment(\.doppikoDepthEnabled, profile.motion.showDepth && !lowPowerMode)
         .animation(motion, value: step)
@@ -153,7 +153,7 @@ struct OnboardingView: View {
                     .font(DoppikoTheme.font(12)).foregroundStyle(DoppikoTheme.muted)
                 TextField(t("Your name · optional", "Ваше имя · необязательно"), text: $profile.displayName)
                     .textFieldStyle(.plain).font(DoppikoTheme.font(18))
-                    .padding(16).background(Color.white.opacity(0.045), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                    .padding(16).background(DoppikoTheme.ink.opacity(0.045), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
                     .focused($nameFocused).accessibilityIdentifier("setup.name")
                     .onSubmit { next() }
             }
@@ -176,7 +176,7 @@ struct OnboardingView: View {
                             Text(quality.subtitle(in: language)).font(DoppikoTheme.font(10)).foregroundStyle(DoppikoTheme.muted)
                         }
                         .frame(maxWidth: .infinity, alignment: .leading).padding(16)
-                        .background(Color.white.opacity(profile.motion == quality ? 0.12 : 0.035), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+                        .background(DoppikoTheme.ink.opacity(profile.motion == quality ? 0.12 : 0.035), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
                     }.buttonStyle(.plain).accessibilityIdentifier("setup.motion.\(quality.rawValue)")
                     .accessibilityAddTraits(profile.motion == quality ? .isSelected : [])
                 }
@@ -193,7 +193,7 @@ struct OnboardingView: View {
                     Image(systemName: "play.fill").font(.system(size: 10)).frame(width: 30, height: 30)
                 }.buttonStyle(.plain).accessibilityLabel(t("Preview motion", "Показать движение"))
             }
-            .padding(21).background(Color(white: 0.14), in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+            .padding(21).background(DoppikoTheme.sidebar, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
             .offset(x: !reduced && previewShift ? 8 : 0)
             .scaleEffect(!reduced && hoveredPreview ? 1.015 : 1)
             .rotation3DEffect(.degrees(!reduced && profile.motion.showDepth && (hoveredPreview || previewShift) ? -5 : 0), axis: (x: 0.6, y: 1, z: 0), perspective: 0.45)
@@ -220,7 +220,7 @@ struct OnboardingView: View {
                 if !isKeyConfigured {
                     SecureField(t("API key", "Ключ API"), text: $apiKey)
                         .textFieldStyle(.plain).font(DoppikoTheme.font(13))
-                        .padding(14).background(Color.white.opacity(0.04), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        .padding(14).background(DoppikoTheme.ink.opacity(0.04), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
                         .privacySensitive().accessibilityIdentifier("setup.api-key")
                         .onSubmit { if !apiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { onSaveKey() } }
                     Button(t("Save key", "Сохранить ключ"), action: onSaveKey)
@@ -229,7 +229,7 @@ struct OnboardingView: View {
                 }
                 Text(t("Saved in Keychain. Requests use your OpenAI balance.", "Ключ — в Keychain. Запросы расходуют ваш баланс OpenAI."))
                     .font(DoppikoTheme.font(11)).foregroundStyle(DoppikoTheme.muted)
-            }.padding(20).background(Color.white.opacity(0.035), in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+            }.padding(20).background(DoppikoTheme.ink.opacity(0.035), in: RoundedRectangle(cornerRadius: 20, style: .continuous))
             VStack(spacing: 15) {
                 permission(t("Microphone", "Микрофон"), symbol: "mic", kind: "microphone", granted: permissions.microphone)
                 permission(t("Screen", "Экран"), symbol: "rectangle.on.rectangle", kind: "screen", granted: permissions.screen)
@@ -299,7 +299,7 @@ struct OnboardingView: View {
             }
             HStack(spacing: 5) {
                 ForEach(OnboardingStep.allCases) { item in
-                    Capsule().fill(Color.white.opacity(item == step ? 0.85 : 0.15))
+                    Capsule().fill(DoppikoTheme.ink.opacity(item == step ? 0.85 : 0.15))
                         .frame(width: item == step ? 17 : 5, height: 5)
                 }
             }.accessibilityHidden(true)
@@ -347,7 +347,7 @@ struct OnboardingView: View {
 
     private func title(_ title: String, _ subtitle: String) -> some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text(title).font(DoppikoTheme.font(36, weight: .medium)).tracking(-1.15).lineLimit(2)
+            Text(title).font(DoppikoTheme.display(36)).tracking(-1.15).lineLimit(2)
             Text(subtitle).font(DoppikoTheme.font(14)).foregroundStyle(DoppikoTheme.muted)
                 .fixedSize(horizontal: false, vertical: true)
         }
@@ -361,7 +361,7 @@ struct OnboardingView: View {
                 Image(systemName: selected ? "checkmark" : "circle").font(.system(size: 11, weight: .medium))
                     .foregroundStyle(selected ? DoppikoTheme.ink : DoppikoTheme.tertiary)
             }.padding(.horizontal, 15).padding(.vertical, 14)
-                .background(Color.white.opacity(selected ? 0.115 : 0.035), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                .background(DoppikoTheme.ink.opacity(selected ? 0.115 : 0.035), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
         }.buttonStyle(.plain).accessibilityAddTraits(selected ? .isSelected : [])
     }
     private func permission(_ title: String, symbol: String, kind: String, granted: Bool) -> some View {

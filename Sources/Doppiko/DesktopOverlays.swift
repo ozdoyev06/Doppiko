@@ -573,16 +573,16 @@ final class AIPointerView: NSView {
         let onLanding = preferences.style == .cursor && landingAge < 0.26
         if !onLanding { landedAt = nil }
         let speaking = preferences.style == .cursor && speechStartedAt != nil
-        var face = SwiftletPose()
+        var face = EchoPose()
         if preferences.style == .cursor {
             switch phase {
-            case .idle: face.wing = indicating ? 0.7 : 0
-            case .moving: face.wing = 0.85
-            case .pressed: face.wing = -1
-            case .dragging: face.wing = -0.65
+            case .idle: face.offset = indicating ? 0.7 : 0
+            case .moving: face.offset = 0.85
+            case .pressed: face.offset = -1
+            case .dragging: face.offset = -0.65
             }
-            face.blink = phase == .pressed ? 0.85 : SwiftletPose.landingBlink(at: landingAge)
-            if let start = speechStartedAt { face.beak = SwiftletPose.voice(at: now - start) }
+            face.squeeze = phase == .pressed ? 0.85 : EchoPose.landingPulse(at: landingAge)
+            if let start = speechStartedAt { face.voiceLevel = EchoPose.voice(at: now - start) }
         }
         let target = AICursorRenderPose(scale: targetScale, stretch: stretch, lean: desiredLean,
                                         captionOpacity: captionTargetOpacity, character: face)

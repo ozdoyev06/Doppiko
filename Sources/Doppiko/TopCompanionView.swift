@@ -150,7 +150,7 @@ struct TopCompanionView: View {
         VStack(spacing: 0) {
             HStack(spacing: 8) {
                 DoppikoCursorMark(size: 18, reducedMotion: reducedMotion || lowPowerMode, speaking: model.speechIsPlaying)
-                Text("Doppiko").font(DoppikoTheme.font(13, weight: .medium)).tracking(-0.25)
+                Text("Doppiko").font(DoppikoTheme.brand(16)).tracking(-0.25)
                 if showsActivity {
                     if model.speechIsPlaying {
                         Image(systemName: "speaker.wave.2").font(.system(size: 10, weight: .medium))
@@ -278,7 +278,7 @@ private struct CompanionLiquidLayer: View {
                                           hover: hovering ? 1 : 0, anchorHeight: anchorHeight)
         ZStack {
             if !opaque { shape.fill(.thinMaterial) }
-            shape.fill(Color(hex: 0x101215).opacity(opaque ? 1 : 0.78))
+            shape.fill(Color(hex: 0x25221e).opacity(opaque ? 1 : 0.78))
 
         }
 

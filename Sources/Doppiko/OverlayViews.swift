@@ -100,7 +100,7 @@ private struct ChatTranscriptContent: View {
                                 .font(DoppikoTheme.font(11, weight: .medium))
                                 .padding(.horizontal, 13).padding(.vertical, 8)
                                 .foregroundStyle(DoppikoTheme.ink)
-                                .background(Color(white: 0.16), in: Capsule())
+                                .background(DoppikoTheme.sidebar, in: Capsule())
                         }
                         .buttonStyle(.plain).padding(.bottom, 8)
                     }
@@ -167,8 +167,8 @@ struct ChatComposer: View {
                 } label: {
                     Image(systemName: stopAction ? "stop.fill" : "arrow.up")
                         .font(.system(size: 14, weight: .semibold)).frame(width: 31, height: 29)
-                        .foregroundStyle(model.isBusy || model.canSend ? Color.black : DoppikoTheme.muted)
-                        .background(model.isBusy || model.canSend ? Color(white: 0.93) : Color.white.opacity(0.06),
+                        .foregroundStyle(model.isBusy || model.canSend ? DoppikoTheme.paper : DoppikoTheme.muted)
+                        .background(model.isBusy || model.canSend ? DoppikoTheme.ink : DoppikoTheme.ink.opacity(0.06),
                                     in: RoundedRectangle(cornerRadius: 7))
                 }
                 .buttonStyle(.plain).disabled(!model.isBusy && !model.canSend)
@@ -177,7 +177,7 @@ struct ChatComposer: View {
         }
         .padding(compact ? 10 : 13)
         .background(WorkspaceGlass(radius: 12, polished: true))
-        .overlay { RoundedRectangle(cornerRadius: 12).strokeBorder(Color.white.opacity(inputFocused ? 0.16 : 0.075), lineWidth: 1).allowsHitTesting(false) }
+        .overlay { RoundedRectangle(cornerRadius: 12).strokeBorder(DoppikoTheme.ink.opacity(inputFocused ? 0.16 : 0.075), lineWidth: 1).allowsHitTesting(false) }
         .padding(.horizontal, compact ? 16 : 0).padding(.bottom, compact ? 15 : 0)
         .frame(maxWidth: 690).frame(maxWidth: .infinity)
         .onAppear { if autofocus { inputFocused = true } }
@@ -214,7 +214,7 @@ struct MessageBubble: View {
                     Text(message.text).font(DoppikoTheme.font(14)).lineSpacing(4)
                         .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
                         .padding(.horizontal, 16).padding(.vertical, 12)
-                        .background(Color.white.opacity(0.075), in: RoundedRectangle(cornerRadius: 19, style: .continuous))
+                        .background(DoppikoTheme.ink.opacity(0.075), in: RoundedRectangle(cornerRadius: 19, style: .continuous))
                 }
             } else {
                 VStack(alignment: .leading, spacing: 11) {
@@ -225,6 +225,11 @@ struct MessageBubble: View {
                     Text(AICitation.attributedText(message.text, citations: message.citations))
                         .font(DoppikoTheme.font(14)).lineSpacing(5)
                         .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+                    Button {
+                        NSPasteboard.general.clearContents()
+                        NSPasteboard.general.setString(message.text, forType: .string)
+                    } label: { Image(systemName: "doc.on.doc") }
+                    .buttonStyle(.plain).accessibilityLabel(Text("Copy response")).help("Copy response")
                 }.frame(maxWidth: .infinity, alignment: .leading)
             }
         }

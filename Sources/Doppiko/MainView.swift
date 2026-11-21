@@ -48,10 +48,16 @@ struct MainView: View {
                     if emptyChat {
                         Spacer(minLength: 8)
                         VStack(alignment: .leading, spacing: 18) {
-                            Text(model.ui("New request", "Новый запрос"))
-                                .font(DoppikoTheme.font(28, weight: .medium)).tracking(-0.8)
+                            DoppikoCursorMark(size: 66, active: model.isBusy, reducedMotion: model.reducedMotion)
+                            Text(model.ui("How can I help?", "Чем помочь?"))
+                                .font(DoppikoTheme.display(38)).tracking(-1.0)
                                 .accessibilityAddTraits(.isHeader)
                             ChatComposer(model: model, expandedInput: true)
+                                .background { Ellipse().fill(Color.indigo.opacity(0.19)).blur(radius: 32).allowsHitTesting(false) }
+                            ViewThatFits(in: .horizontal) {
+                                HStack { suggestions }
+                                VStack(alignment: .leading) { suggestions }
+                            }
                             if !model.isKeyConfigured || !model.permissionsReady {
                                 Button { model.page = .settings } label: {
                                     Label(!model.isKeyConfigured ? model.ui("Connect OpenAI", "Подключить OpenAI") :
@@ -83,13 +89,22 @@ struct MainView: View {
         }
     }
 
+    @ViewBuilder private var suggestions: some View {
+        ForEach([model.ui("Explain my screen", "Объясни экран"), model.ui("Compare two items", "Сравни два объекта"), model.ui("Help me draw", "Помоги с рисунком")], id: \.self) { suggestion in
+            Button(suggestion) { model.draft = suggestion }
+                .buttonStyle(.plain).font(.system(size: 12))
+                .padding(.horizontal, 11).padding(.vertical, 8)
+                .background(DoppikoTheme.ink.opacity(0.07), in: Capsule())
+        }
+    }
+
     private var emptyChat: Bool { !model.messages.contains { $0.role == .user } }
 
     private var sidebar: some View {
         VStack(alignment: .leading, spacing: 3) {
             HStack(spacing: 8) {
                 DoppikoCursorMark(size: 26, reducedMotion: true)
-                Text("Doppiko").font(DoppikoTheme.font(17, weight: .semibold)).tracking(-0.6)
+                Text("Doppiko").font(DoppikoTheme.brand(22)).tracking(-0.6)
                 Spacer()
             }.padding(.horizontal, 9).padding(.bottom, 20)
             sideRow("square.and.pencil", model.ui("New chat", "Новый чат"), selected: model.page == .home && emptyChat) {
@@ -115,7 +130,7 @@ struct MainView: View {
         }
         .padding(.horizontal, 10).padding(.top, 23).padding(.bottom, 16)
         .frame(width: 166).frame(maxHeight: .infinity)
-        .background { if opaqueSidebar { Color(white: 0.11) } else { Rectangle().fill(.thinMaterial) } }
+        .background { if opaqueSidebar { DoppikoTheme.sidebar } else { Rectangle().fill(.thinMaterial).overlay(DoppikoTheme.sidebar.opacity(0.85)) } }
         .overlay(alignment: .trailing) { Rectangle().fill(.black.opacity(0.25)).frame(width: 1) }
     }
 
@@ -127,7 +142,7 @@ struct MainView: View {
                 Spacer(minLength: 0)
             }.padding(.horizontal, 9).frame(height: 33)
              .foregroundStyle(selected ? DoppikoTheme.ink : DoppikoTheme.secondary)
-             .background(Color.white.opacity(selected ? 0.085 : 0), in: RoundedRectangle(cornerRadius: 7))
+             .background(DoppikoTheme.ink.opacity(selected ? 0.085 : 0), in: RoundedRectangle(cornerRadius: 7))
              .contentShape(Rectangle())
         }.buttonStyle(.plain).help(label).accessibilityLabel(label)
          .accessibilityAddTraits(selected ? .isSelected : [])
@@ -295,7 +310,7 @@ struct MainView: View {
             }
             SecureField(model.isKeyConfigured ? model.ui("Replace API key", "Заменить ключ API") : model.ui("API key", "Ключ API"), text: $model.apiKeyDraft)
                 .textFieldStyle(.plain).font(DoppikoTheme.font(13)).padding(13)
-                .background(Color.white.opacity(0.045), in: RoundedRectangle(cornerRadius: 13, style: .continuous))
+                .background(DoppikoTheme.ink.opacity(0.045), in: RoundedRectangle(cornerRadius: 13, style: .continuous))
                 .onSubmit { model.saveAPIKey() }
             HStack(spacing: 14) {
                 Button(model.ui("Save", "Сохранить")) { model.saveAPIKey() }.buttonStyle(DoppikoButtonStyle(primary: true)).disabled(model.apiKeyDraft.isEmpty)
