@@ -19,7 +19,7 @@ enum DesktopMotion {
 
     static func ease(_ progress: Double) -> Double {
         let t = min(1, max(0, progress.isFinite ? progress : 0))
-        return t * t * (3 - 2 * t)
+        return t * t * t * (t * (t * 6 - 15) + 10)
     }
 
     static func duration(distance: CGFloat, reducedMotion: Bool) -> Double {

@@ -736,7 +736,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         capturedMainIntent = mainVisibilityIntent
         capturedCompanionIntent = companionVisibilityIntent
         hoverOpenTask?.cancel()
-        let windows: [NSWindow?] = [mainWindow, conversationPanel]
+        let windows: [NSWindow?] = isSnapshot ? [mainWindow, conversationPanel] : [mainWindow]
         screenCaptureHiddenWindows = windows.compactMap { $0 }.filter { $0.isVisible && !$0.isMiniaturized }
         screenCaptureHiddenWindows.forEach { $0.orderOut(nil) }
         CATransaction.flush()

@@ -1078,7 +1078,7 @@ final class DesktopWorkEdges {
 
     func show(on screen: NSScreen) {
         guard strips.isEmpty else { return }
-        let f = screen.frame, w: CGFloat = 5
+        let f = screen.frame, w: CGFloat = 34
         let frames = [CGRect(x: f.minX, y: f.minY, width: w, height: f.height),
                       CGRect(x: f.maxX-w, y: f.minY, width: w, height: f.height),
                       CGRect(x: f.minX+w, y: f.minY, width: f.width-2*w, height: w),
@@ -1090,12 +1090,25 @@ final class DesktopWorkEdges {
             view.wantsLayer = true
             let layer = CAGradientLayer()
             layer.frame = view.bounds
-            layer.colors = [NSColor.white.withAlphaComponent(0.62).cgColor,
-                            NSColor(calibratedRed: 0.60, green: 0.62, blue: 0.94, alpha: 0.38).cgColor,
+            layer.colors = [NSColor.white.withAlphaComponent(0.21).cgColor,
+                            NSColor(calibratedRed: 0.60, green: 0.62, blue: 0.94, alpha: 0.12).cgColor,
                             NSColor.clear.cgColor]
             let ends = [CGPoint(x: 1,y: 0.5), CGPoint(x: 0,y: 0.5), CGPoint(x: 0.5,y: 1), CGPoint(x: 0.5,y: 0)]
             layer.endPoint = ends[index]
             layer.startPoint = CGPoint(x: 1-layer.endPoint.x, y: 1-layer.endPoint.y)
+            let veil = CAGradientLayer()
+            veil.frame = view.bounds
+            veil.colors = [NSColor.clear.cgColor, NSColor.white.cgColor, NSColor.clear.cgColor]
+            veil.startPoint = index < 2 ? CGPoint(x: 0.5,y: 0) : CGPoint(x: 0,y: 0.5)
+            veil.endPoint = index < 2 ? CGPoint(x: 0.5,y: 1) : CGPoint(x: 1,y: 0.5)
+            layer.mask = veil
+            if !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+                let drift = CABasicAnimation(keyPath: "locations")
+                drift.fromValue = [0, 0.31, 0.83]; drift.toValue = [0.14, 0.7, 1]
+                drift.duration = 4.8 + Double(index)/2; drift.autoreverses = true; drift.repeatCount = .infinity
+                drift.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+                veil.add(drift, forKey: "drift")
+            }
             view.layer?.addSublayer(layer)
             if !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
                 let pulse = CABasicAnimation(keyPath: "opacity")

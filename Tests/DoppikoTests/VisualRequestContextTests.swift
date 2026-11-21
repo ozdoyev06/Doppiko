@@ -2,6 +2,13 @@ import XCTest
 @testable import Doppiko
 
 final class VisualRequestContextTests: XCTestCase {
+    func testRequestToShowAnObjectOnScreenRequiresAVisibleGesture() {
+        for request in ["Покажи дорогу на экране", "На экране показать дорогу", "Show the road on my screen"] {
+            XCTAssertTrue(VisualRequestContext(request: request).requestsAnnotation)
+        }
+        XCTAssertFalse(VisualRequestContext(request: "Что на экране?").requestsAnnotation)
+    }
+
     func testWallpaperScopeInRussianAndEnglishNeedsCurrentScreen() {
         for request in ["Что изображено на обоях?", "Explain my wallpaper", "What is on the desktop background?"] {
             let context = VisualRequestContext(request: request)

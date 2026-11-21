@@ -713,6 +713,8 @@ final class AppModel: ObservableObject {
                 }
                 var input: [[String:Any]] = [["role":"user", "content":parts]]
                 var providerContinuation: [[String: Any]] = []
+                var visibleMarkDelivered = false
+                var markRecoveryAttempts = 0
                 var actionLog: [String] = []
                 func logAction(_ entry: String) {
                     actionLog.append(entry)
@@ -935,6 +937,13 @@ final class AppModel: ObservableObject {
                             throw NSError(domain: "Doppiko.Agent", code: 1, userInfo: [NSLocalizedDescriptionKey:
                                 self.ui("The game task is unfinished. The agent stopped making progress; controls were released. Refine the goal or continue from the current screen.",
                                         "Игровая задача не завершена: агент перестал продвигаться. Клавиши отпущены. Уточните цель или продолжите с текущего экрана.")])
+                        }
+                        if continuation == nil, visual.requestsVisualMark, !createsDrawing, !visibleMarkDelivered {
+                            guard markRecoveryAttempts < 2 else {
+                                throw NSError(domain: "Doppiko.Desktop", code: 4, userInfo: [NSLocalizedDescriptionKey: self.ui("I could not verify a visible indication of the requested object.", "Не удалось подтвердить видимый показ объекта на экране.")])
+                            }
+                            markRecoveryAttempts += 1
+                            continuation = "There is no delivered visual gesture for this request. Inspect the current screen, identify the requested object and call desktop_action point or draw. If the target is obscured or ambiguous, report the specific blocker without claiming success."
                         }
                         if continuation == nil, createsDrawing, self.computerEnabled,
                            !canvasContentProduced || canvasEvidence == nil || self.drawingWorkspace.shapeCount == 0 {
@@ -1305,6 +1314,10 @@ final class AppModel: ObservableObject {
                             do {
                                 if let execute = self.desktopAction { result = try await execute(call.arguments, screen) }
                                 else { result = try await self.desktop.perform(call.arguments, snapshot: screen, gameInput: focusedGame) }
+                                let leaves = self.lastActionKind == "batch" ? (call.arguments["actions"] as? [[String: Any]] ?? []) : [call.arguments]
+                                if leaves.contains(where: { ["point", "draw"].contains((($0["type"] ?? $0["action"]) as? String ?? "").lowercased()) }) {
+                                    visibleMarkDelivered = true
+                                }
                                 if focusedGame && GameSceneProgress.changesGameUI(call.arguments) { sentGameUIInput = true }
                                 self.completedActionCount += self.lastActionKind == "batch" ? (call.arguments["actions"] as? [Any])?.count ?? 0 : 1
                                 recovery.succeeded()

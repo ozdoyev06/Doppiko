@@ -326,7 +326,18 @@ final class DesktopController: ObservableObject {
         let cursorGlobal = includePointing ? (frozenPointer ?? currentPointer()) : currentPointer()
         let (displayID, displayBounds) = display(at: cursorGlobal)
         guard CGDisplayIsAsleep(displayID) == 0 else { throw DesktopError.displayAsleep }
-        guard let original = CGDisplayCreateImage(displayID) else { throw DesktopError.captureFailed }
+        let original: CGImage?
+        if let companion = NSApp.windows.first(where: { $0.identifier?.rawValue == "DoppikoCompanion" && $0.isVisible }) {
+            guard let listed = CGWindowListCopyWindowInfo(.optionOnScreenOnly, kCGNullWindowID) as? [[String: Any]],
+                  let filtered = CFArrayCreateMutable(nil, 0, nil) else { throw DesktopError.captureFailed }
+            for window in listed {
+                guard let id = window[kCGWindowNumber as String] as? NSNumber,
+                      id.intValue != companion.windowNumber else { continue }
+                CFArrayAppendValue(filtered, UnsafeRawPointer(bitPattern: id.intValue))
+            }
+            original = CGImage(windowListFromArrayScreenBounds: displayBounds, windowArray: filtered, imageOption: [.bestResolution])
+        } else { original = CGDisplayCreateImage(displayID) }
+        guard let original else { throw DesktopError.captureFailed }
         let factor = min(1, 1280 / Double(max(original.width, original.height)))
         let width = max(1, Int((Double(original.width) * factor).rounded()))
         let height = max(1, Int((Double(original.height) * factor).rounded()))
@@ -474,6 +485,7 @@ final class DesktopController: ObservableObject {
         if kind == "clear" { clearDrawings(); return "Screen drawings cleared." }
         if kind == "draw" {
             try await draw(action, snapshot: snapshot)
+            guard hasActiveDrawings else { throw DesktopError.invalidAction("Annotation window is not visible. Inspect the display and retry.") }
             lastAction = "Подсказка на экране"
             return "A temporary screen annotation is visible."
         }
@@ -486,6 +498,9 @@ final class DesktopController: ObservableObject {
             aiPointer.showCaption(text: supplied.isEmpty ? t("Here", "Вот здесь") : supplied, kind: .result)
             aiPointer.indicate()
             try await pause(AICursorPointPolicy.dwellDuration)
+            guard aiPointer.isVisible, let tip = aiPointer.position, hypot(tip.x-point.x, tip.y-point.y) <= 2 else {
+                throw DesktopError.invalidAction("Cursor did not visibly reach the requested location. Inspect the current display.")
+            }
             retainPointResult()
             lastAction = t("Indicated", "Показываю")
             return "Indicated the target with the visual cursor and briefly paused; no physical mouse movement or click was sent."
