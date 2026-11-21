@@ -407,7 +407,7 @@ final class DesktopController: ObservableObject {
         return snapshot
     }
 
-    func perform(_ action: [String: Any], snapshot: DesktopSnapshot, gameInput: Bool = false, explainPoint: (@MainActor (String) async throws -> Void)? = nil) async throws -> String {
+    func perform(_ action: [String: Any], snapshot: DesktopSnapshot, gameInput: Bool = false, prepareNextPoint: (@MainActor (String) -> Void)? = nil, explainPoint: (@MainActor (String) async throws -> Void)? = nil) async throws -> String {
         try checkStopped()
         // A cancellation between mouse-down and mouse-up must never leave a
         // synthetic button held in another application.
@@ -456,7 +456,21 @@ final class DesktopController: ObservableObject {
             var results: [String] = []
             for (index, subaction) in actions.enumerated() {
                 try checkStopped()
-                do { results.append(try await perform(subaction, snapshot: snapshot, gameInput: gameInput, explainPoint: explainPoint)) }
+                do {
+                    var explanation = explainPoint
+                    if let explainPoint, let prepareNextPoint, index + 1 < actions.count {
+                        let next = actions[index + 1]
+                        if (next["type"] ?? next["action"]) as? String == "point", let phrase = next["say"] as? String,
+                           let x = number(next["x"]), let y = number(next["y"]),
+                           (try? snapshot.annotationPoint(x: x, y: y)) != nil {
+                            explanation = { current in
+                                if current != phrase { prepareNextPoint(phrase) }
+                                try await explainPoint(current)
+                            }
+                        }
+                    }
+                    results.append(try await perform(subaction, snapshot: snapshot, gameInput: gameInput, explainPoint: explanation))
+                }
                 catch let error as DesktopError {
                     switch error {
                     case .invalidCoordinates, .invalidAction, .appNotFound:
@@ -494,14 +508,13 @@ final class DesktopController: ObservableObject {
             try await movePointer(to: point, systemInput: false)
             aiPointer.showCaption(text: supplied.isEmpty ? t("Here", "Вот здесь") : supplied, kind: .result)
             aiPointer.indicate()
-            try await pause(AICursorPointPolicy.dwellDuration)
             guard aiPointer.isVisible, let tip = aiPointer.presentedTip, hypot(tip.x-point.x, tip.y-point.y) <= 2 else {
                 throw DesktopError.invalidAction("Cursor did not visibly reach the requested location. Inspect the current display.")
             }
             if let phrase = action["say"] as? String, !phrase.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 try await explainPoint?(phrase)
                 try checkStopped()
-            }
+            } else { try await pause(AICursorPointPolicy.dwellDuration) }
             retainPointResult()
             lastAction = t("Indicated", "Показываю")
             return "Indicated the target with the visual cursor and briefly paused; no physical mouse movement or click was sent."

@@ -19,8 +19,10 @@ final class AICursorPointTests: XCTestCase {
             ["action": "point", "x": 420, "y": 350, "say": phrases[0]],
             ["action": "point", "x": 420, "y": 400, "say": phrases[1]]
         ]
+        var prepared: [String] = []
         var heard: [String] = []
-        _ = try await desktop.perform(["action": "batch", "actions": steps], snapshot: screen) { phrase in
+        _ = try await desktop.perform(["action": "batch", "actions": steps], snapshot: screen, prepareNextPoint: { prepared.append($0) }) { phrase in
+            XCTAssertEqual(prepared, [phrases[1]])
             XCTAssertTrue(desktop.hasAICursor)
             heard.append(phrase)
             try await Task.sleep(for: .milliseconds(50))

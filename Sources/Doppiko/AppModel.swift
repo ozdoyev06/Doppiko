@@ -270,6 +270,7 @@ final class AppModel: ObservableObject {
     private let uiInspection: @MainActor (DesktopSnapshot?) async throws -> String
     private let gameInputInjected: Bool
     private let uiInspectionInjected: Bool
+    private var preparedCues: [String: PreparedPointSpeech] = [:]
     private var answerSpeech: SpeechStreamCoordinator?
     private var answerSpeechOutput: AnswerSpeechOutput?
     private final class AnswerSpeechOutput {
@@ -885,11 +886,11 @@ final class AppModel: ObservableObject {
                     if computerAvailable {
                         activeInstructions += "\n" + Self.computerInstructions
                         if self.soundEnabled {
-                            activeInstructions += "\nFor a narrated demonstration, speak one connected explanation across a short sequence of gestures. Emit its public commentary and the tool call in the same response. Batch related points and strokes on the current frame. Keep executing while speech plays. Do not announce individual actions or read their labels. Describe only what current evidence supports."
+                            activeInstructions += "\nFor a narrated demonstration in any language, follow the language the user requested or is currently speaking. For successive visible objects, batch point actions with a say phrase for each. Link the phrases through the observations themselves and omit separate spoken commentary for those points. For other gestures, stream the commentary with the tool call. Batch related points and strokes on the current frame. Keep executing while speech plays. Do not announce individual actions or read their labels. Describe only what current evidence supports."
                         }
                     }
                     if visual.requestsVisualMark {
-                        activeInstructions += "\nGive a grounded demonstration. For each named object, locate its actual visible row or icon on the latest screen and use desktop_action point with a short text label and a say sentence in the user’s language. The cursor holds on that object through that sentence. For comparisons use distinct targets in sequence, preferably a batch if the layout is stable. Put the explanation in say, skip separate spoken commentary and close briefly. For file sizes use actual bytes from file_action list for the relevant directory or confirmed Finder Size values; match each filename to its visible row. Exclude folders and links from regular-file size rankings. For small files in a supported folder, use file_action list with smallestFirst=true so byte sizes are ranked before pagination. When Finder has to scroll or change folders, inspect a fresh frame before pointing. If the file is missing or obscured, do not guess its coordinates."
+                        activeInstructions += "\nGive a grounded demonstration. For each named object, locate its actual visible row or icon on the latest screen and use desktop_action point with a short text label and a say sentence in the user’s language. Write say in the language of the user's current request, honoring an explicitly requested output language. Link adjacent observations naturally in that language using their actual relationship. Avoid greetings, filler or repeating filenames solely to bridge a pause. The cursor holds on that object through its speech. For comparisons use distinct targets in sequence, preferably a batch if the layout is stable. Put the explanation in say, skip separate spoken commentary and close briefly. For file sizes use actual bytes from file_action list for the relevant directory or confirmed Finder Size values; match each filename to its visible row. Exclude folders and links from regular-file size rankings. For small files in a supported folder, use file_action list with smallestFirst=true so byte sizes are ranked before pagination. When Finder has to scroll or change folders, inspect a fresh frame before pointing. If the file is missing or obscured, do not guess its coordinates."
                     }
                     var previewCanvas: (@MainActor ([CanvasShape]) -> Void)?
                     if needsCanvasCreation {
@@ -1376,8 +1377,12 @@ final class AppModel: ObservableObject {
                                     }
                                 }
                                 if let execute = self.desktopAction { result = try await execute(call.arguments, screen) }
-                                else {
-                                    result = try await self.desktop.perform(call.arguments, snapshot: screen, gameInput: focusedGame) { phrase in
+                                else if !self.soundEnabled || self.answerSpeech == nil {
+                                    result = try await self.desktop.perform(call.arguments, snapshot: screen, gameInput: focusedGame)
+                                } else {
+                                    defer { self.discardPreparedCues() }
+                                    result = try await self.desktop.perform(call.arguments, snapshot: screen, gameInput: focusedGame,
+                                        prepareNextPoint: { self.prepareNextPoint($0, token: token) }) { phrase in
                                         try await self.explainVisiblePoint(phrase, token: token)
                                     }
                                 }
@@ -1887,6 +1892,7 @@ final class AppModel: ObservableObject {
     }
 
     private func cancelVoice() {
+        discardPreparedCues()
         readingID = nil
         let pendingAnswer = answerSpeech
         answerSpeech = nil
@@ -1932,7 +1938,9 @@ final class AppModel: ObservableObject {
                 guard self.speechGeneration == generation, self.soundEnabled else { throw CancellationError() }
                 self.answerLatency.beginSynthesis(at: ProcessInfo.processInfo.systemUptime)
                 let data: Data
-                if let synthesize = self.speechSynthesizer {
+                if let prepared = self.preparedCues.removeValue(forKey: text) {
+                    data = try await prepared.play(into: onPCM)
+                } else if let synthesize = self.speechSynthesizer {
                     data = try await synthesize(text, voice, onPCM)
                 } else {
                     data = try await self.client.speech(text: text, voice: voice, onPCM: onPCM)
@@ -1976,12 +1984,29 @@ final class AppModel: ObservableObject {
         return coordinator
     }
 
+    private func discardPreparedCues() {
+        for task in preparedCues.values { task.cancel() }
+        preparedCues.removeAll()
+    }
+
+    private func prepareNextPoint(_ raw: String, token: UUID) {
+        guard operationID == token, soundEnabled, let speech = answerSpeech,
+              !speech.hasFailed, !speech.isCancelled, speechSynthesizer == nil else { return }
+        let text = SpokenReplyPolicy.pointCue(raw)
+        guard !text.isEmpty, preparedCues[text] == nil else { return }
+        let voice = speech.voice
+        preparedCues[text] = PreparedPointSpeech { pcm in
+            try self.check(token)
+            return try await self.client.speech(text: text, voice: voice, onPCM: pcm)
+        }
+    }
+
     private func explainVisiblePoint(_ phrase: String, token: UUID) async throws {
         guard soundEnabled, let voice = answerSpeech, voice.operationID == token else { return }
         let window = foregroundWindowID()
         streamedPlayer.beginGestureBuffering()
         voice.narrate(.init(requestID: token, itemID: UUID().uuidString, phase: .commentary,
-                            text: phrase, isItemComplete: true))
+                            text: phrase, isItemComplete: true), completeCue: true)
         while !voice.isCancelled, !voice.hasFailed,
               voice.isSynthesizing || streamedPlayer.hasQueuedPlayback || player?.isPlaying == true {
             try check(token)

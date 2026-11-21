@@ -9,6 +9,32 @@ final class SpeechStreamCoordinatorTests: XCTestCase {
     }
 
     @MainActor
+    func testUpcomingPointBuffersSilentlyThenStreamsRemainingAudioOnce() async throws {
+        let (events, gate) = AsyncStream<Void>.makeStream()
+        var firstChunkReady = false
+        var heard = Data()
+        var renders = 0
+        let cue = PreparedPointSpeech { emit in
+            renders += 1
+            emit(Data([1, 2]))
+            firstChunkReady = true
+            for await _ in events { break }
+            emit(Data([3, 4]))
+            return Data([1, 2, 3, 4])
+        }
+        while !firstChunkReady { await Task.yield() }
+        XCTAssertTrue(heard.isEmpty)
+        let playback = Task { @MainActor in try await cue.play { heard.append($0) } }
+        while heard.isEmpty { await Task.yield() }
+        XCTAssertEqual(heard, Data([1, 2]))
+        gate.yield(()); gate.finish()
+        let complete = try await playback.value
+        XCTAssertEqual(complete, heard)
+        XCTAssertEqual(heard, Data([1, 2, 3, 4]))
+        XCTAssertEqual(renders, 1)
+    }
+
+    @MainActor
     func testCompletedDesktopExplanationAndFinalShareTheSelectedVoice() async {
         let synth = SpeechSynthesisFixture()
         let coordinator = SpeechStreamCoordinator(operationID: UUID(), voice: "cedar",

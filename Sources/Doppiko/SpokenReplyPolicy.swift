@@ -6,6 +6,11 @@ enum SpokenReplyPolicy {
     static let preferredCharacters = 220
     static let maximumCharacters = 320
 
+    /// Point tool cues are already length-bounded. Preserve all their sentences in any script.
+    static func pointCue(_ raw: String) -> String {
+        String(cleanedText(raw).prefix(maximumCharacters))
+    }
+
     static func text(_ raw: String) -> String {
         let clean = cleanedText(raw)
         guard !clean.isEmpty else { return "" }

@@ -2,6 +2,15 @@ import XCTest
 @testable import Doppiko
 
 final class SpokenReplyPolicyTests: XCTestCase {
+    func testPointCuesKeepAllSentencesAndOriginalScript() {
+        for phrase in ["Aquí hay dos archivos. Este es menor. Ocupa 128 bytes.",
+                       "この二つを比べます。こちらが小さいです。128バイトです。",
+                       "هذا هو الملف الأول. حجمه أصغر. ويبلغ ١٢٨ بايت.",
+                       "Voici le premier. Il est plus petit. Il pèse 128 octets."] {
+            XCTAssertEqual(SpokenReplyPolicy.pointCue(phrase), phrase)
+        }
+    }
+
     func testShortLiteralAnswersRemainUnchanged() {
         for literal in ["Готово", "Готово.", "Нет — файл не сохранён.", "Да?!", "Расстояние — 3.14 м. Скорость — 2.5 км/ч."] {
             XCTAssertEqual(SpokenReplyPolicy.text(literal), literal)
