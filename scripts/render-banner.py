@@ -102,8 +102,9 @@ def desktop(shots, pair):
 def render(shots, output):
     poster = Image.new("RGBA", points((1920, 1080)), PAPER)
     draw = ImageDraw.Draw(poster)
-    logo = Image.open(ROOT/"brand/doppiko-logo.png").convert("RGBA")
-    paste(poster, logo.crop(logo.getbbox()), (80, 68), 255)
+    mark = Image.open(ROOT/"Sources/Doppiko/Resources/GlassFold.png").convert("RGBA")
+    paste(poster, mark, (80, 78), 42)
+    label(poster, (135, 114), "Doppiko", MEDIUM, 46)
     label(poster, (1840, 112), "Doppiko for macOS", MEDIUM, 24, anchor="rs")
     draw.line(points((80, 162, 1840, 162)), fill="#3d3d49", width=2)
     label(poster, (76, 425), "Your cursor", REGULAR, 105)

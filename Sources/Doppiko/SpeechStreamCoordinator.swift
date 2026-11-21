@@ -68,8 +68,17 @@ final class SpeechStreamCoordinator {
         worker = nil
     }
 
+    private var lastCommentary = ""
+    func narrate(_ update: AISpeechTextUpdate) {
+        guard update.phase == .commentary, update.isItemComplete, !finalized, queue.isEmpty else { return }
+        let phrase = SpokenReplyPolicy.text(update.text)
+        guard !phrase.isEmpty, phrase != lastCommentary else { return }
+        lastCommentary = phrase
+        enqueue(phrase)
+    }
+
     private func enqueue(_ text: String) {
-        guard !isCancelled, !hasFailed, utteranceCount < 1,
+        guard !isCancelled, !hasFailed,
               !text.isEmpty, text.count <= SpokenReplyPolicy.maximumCharacters else { return }
         utteranceCount += 1
         queue.append(text)

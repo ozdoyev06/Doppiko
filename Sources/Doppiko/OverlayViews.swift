@@ -70,7 +70,7 @@ private struct ChatTranscriptContent: View {
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 28) {
                         ForEach(visibleMessages) { message in
-                            MessageBubble(message: message)
+                            MessageBubble(model: model, message: message)
                                 .transition(message.role == .assistant ? .identity : .opacity.combined(with: .offset(y: 7)))
                         }
                         if !model.streamingReply.isEmpty {
@@ -205,6 +205,10 @@ private struct StreamingAssistantRow: View {
 }
 
 struct MessageBubble: View {
+    @ObservedObject var model: AppModel
+    @State private var copied = false
+    @State private var revision = 0
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let message: ChatMessage
     var body: some View {
         Group {
@@ -225,11 +229,33 @@ struct MessageBubble: View {
                     Text(AICitation.attributedText(message.text, citations: message.citations))
                         .font(DoppikoTheme.font(14)).lineSpacing(5)
                         .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+                    HStack(spacing: 12) {
                     Button {
                         NSPasteboard.general.clearContents()
                         NSPasteboard.general.setString(message.text, forType: .string)
-                    } label: { Image(systemName: "doc.on.doc") }
-                    .buttonStyle(.plain).accessibilityLabel(Text("Copy response")).help("Copy response")
+                        copied = true
+                        revision += 1
+                    } label: {
+                        HStack(spacing: 5) {
+                            ZStack {
+                                DeskGlyph(role: .copy).opacity(copied ? 0 : 1)
+                                DeskGlyph(role: .check).opacity(copied ? 1 : 0)
+                            }.frame(width: 15, height: 15)
+                            if copied { Text(model.ui("Copied", "Скопировано")).font(.caption) }
+                        }
+                    }.buttonStyle(.plain).help(model.ui("Copy", "Копировать"))
+                    .accessibilityLabel(copied ? model.ui("Copied", "Скопировано") : model.ui("Copy", "Копировать"))
+                    .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: copied)
+                    .task(id: revision) {
+                        guard copied else { return }
+                        do { try await Task.sleep(for: .milliseconds(1500)); copied = false } catch { }
+                    }
+                    Button { model.readResponse(message) } label: {
+                        DeskGlyph(role: model.readingID == message.id ? .stop : .voice).frame(width: 17, height: 17)
+                    }.buttonStyle(.plain).disabled(model.isBusy && model.readingID != message.id)
+                    .help(model.ui("Read aloud / stop", "Озвучить / остановить"))
+                    .accessibilityLabel(model.ui("Read aloud / stop", "Озвучить / остановить"))
+                    }.foregroundStyle(DoppikoTheme.secondary)
                 }.frame(maxWidth: .infinity, alignment: .leading)
             }
         }

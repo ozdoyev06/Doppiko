@@ -660,7 +660,7 @@ final class AppModel: ObservableObject {
                 if self.screenEnabled, self.computerEnabled, visual.scope == .wallpaper {
                     self.keepScreenClearForVisualResult = true
                     self.isConversationVisible = false
-                    self.prepareForDesktopAction?()
+                    self.prepareForDesktopAction?(); self.desktop.indicateDesktopWork()
                     let reveal = try await self.desktop.revealDesktop()
                     self.revealedApplicationCount = reveal.hiddenApplicationCount
                     self.wallpaperStillOccluded = reveal.desktopMayBeOccluded
@@ -875,7 +875,12 @@ final class AppModel: ObservableObject {
                     if visualLaunch && execution.needsLaunch {
                         activeInstructions += "\nNative discovery has not confirmed the requested application. Use the current desktop and computer tool to locate or open the named target. Inspect the next frame. Treat a search result as a candidate, never as proof of launch."
                     }
-                    if computerAvailable { activeInstructions += "\n" + Self.computerInstructions }
+                    if computerAvailable {
+                        activeInstructions += "\n" + Self.computerInstructions
+                        if self.soundEnabled {
+                            activeInstructions += "\nFor teaching, pointing and drawing, stream one short public commentary sentence about what to look at immediately before the related action. Coordinate it with the visible pointer or drawing and continue taking actions. Describe only what current evidence supports."
+                        }
+                    }
                     var previewCanvas: (@MainActor ([CanvasShape]) -> Void)?
                     if needsCanvasCreation {
                         previewCanvas = { [weak self] (shapes: [CanvasShape]) in
@@ -895,7 +900,9 @@ final class AppModel: ObservableObject {
                     }, onPublicSpeech: { [weak self] update in
                         guard let self, self.operationID == token, self.soundEnabled else { return }
                         guard !holdFinalSpeech || update.phase == .commentary else { return }
-                        self.answerSpeech?.receive(update)
+                        if computerAvailable && update.phase == .commentary {
+                            self.answerSpeech?.narrate(update)
+                        } else { self.answerSpeech?.receive(update) }
                     })
                     try self.check(token)
                     let computerCalls = try reply.calls.filter { $0.name == "computer" }.map { try ComputerUseCall(item: $0.arguments) }
@@ -1065,7 +1072,7 @@ final class AppModel: ObservableObject {
                             self.webResearchOpened = webTask.hasOpened; self.webResearchEvidence = webTask.hasEvidence
                         } else if call.name == "app_action", self.computerEnabled {
                             do {
-                                if call.arguments["action"] as? String == "launch" { self.prepareForDesktopAction?() }
+                                if call.arguments["action"] as? String == "launch" { self.prepareForDesktopAction?(); self.desktop.indicateDesktopWork() }
                                 result = try await self.applications.execute(call.arguments)
                                 if call.arguments["action"] as? String == "launch" {
                                     self.completedActionCount += 1
@@ -1171,7 +1178,7 @@ final class AppModel: ObservableObject {
                                 // Ordering out our window can change the front
                                 // app. Remember who owned focus before hiding.
                                 let ownedFocus = NSWorkspace.shared.frontmostApplication?.processIdentifier == ProcessInfo.processInfo.processIdentifier
-                                if !ownedFocus || gameHandoffAvailable { self.prepareForDesktopAction?() }
+                                if !ownedFocus || gameHandoffAvailable { self.prepareForDesktopAction?(); self.desktop.indicateDesktopWork() }
                                 if ownedFocus, gameHandoffAvailable,
                                    let target = actionTarget, target.bundleIdentifier == request.targetBundleID, !target.isTerminated {
                                     gameHandoffAvailable = false
@@ -1244,7 +1251,7 @@ final class AppModel: ObservableObject {
                             toolSucceeded = approved
                             result = approved ? "User approved this described action." : "User declined. Do not perform this action."
                         } else if call.name == "canvas_action", canUseCanvas {
-                            self.prepareForDesktopAction?()
+                            self.prepareForDesktopAction?(); self.desktop.indicateDesktopWork()
                             do {
                                 let beforeRevision = self.drawingWorkspace.revision
                                 if !["inspect", "reveal"].contains(call.arguments["action"] as? String ?? "") { taskState.invalidatePresentedObservation() }
@@ -1268,7 +1275,7 @@ final class AppModel: ObservableObject {
                             }
                         } else if call.name == "desktop_action", let screen = currentScreen, canOperate {
                             self.game.stop()
-                            self.prepareForDesktopAction?()
+                            self.prepareForDesktopAction?(); self.desktop.indicateDesktopWork()
                             if Self.actionNeedsApplicationFocus(call.arguments),
                                NSWorkspace.shared.frontmostApplication?.processIdentifier == ProcessInfo.processInfo.processIdentifier,
                                let target = actionTarget, target.processIdentifier != ProcessInfo.processInfo.processIdentifier {
@@ -1385,7 +1392,7 @@ final class AppModel: ObservableObject {
                            NSWorkspace.shared.frontmostApplication?.processIdentifier == ProcessInfo.processInfo.processIdentifier,
                            let target = actionTarget, !target.isTerminated,
                            target.processIdentifier != ProcessInfo.processInfo.processIdentifier {
-                            self.prepareForDesktopAction?()
+                            self.prepareForDesktopAction?(); self.desktop.indicateDesktopWork()
                             target.activate(options: [])
                             try await Task.sleep(for: .milliseconds(100))
                         }
@@ -1446,7 +1453,9 @@ final class AppModel: ObservableObject {
 
     func startListening(autoFinish: Bool = false, showConversation: Bool = true) {
         guard allowAIRequest(showConversation: showConversation, voice: true) else { return }
+        let previousGoal = isBusy ? messages.last(where: { $0.role == .user })?.text : nil
         invalidateOperation(preserveDesktop:desktop.hasRevealedDesktop)
+        interruptedGoal = previousGoal
         lastError = nil
         backgroundVoiceOperation = !showConversation
         listeningShowsConversation = showConversation
@@ -1529,7 +1538,9 @@ final class AppModel: ObservableObject {
                 guard !phrase.isEmpty else { throw LiveError.noSpeech }
                 self.appendMessage(.init(role: .user, text: phrase))
                 if self.handleKomekCommand(phrase, alreadyRecorded: true) { return }
-                self.runRequest(phrase, snapshot: snapshot, target: target, token: token, origin: .voice)
+                let request = self.interruptedGoal.map { "Previous objective: " + $0 + "\nThe user interrupted. Inspect the current state before continuing and follow their latest direction: " + phrase } ?? phrase
+                self.interruptedGoal = nil
+                self.runRequest(request, snapshot: snapshot, target: target, token: token, origin: .voice)
             } catch is CancellationError { }
             catch { if self.operationID == token { self.failVoice(error, token: token) } }
         }
@@ -1578,14 +1589,28 @@ final class AppModel: ObservableObject {
             self.wakeWordStatus = self.runtimeCopy(self.wakeListener.status)
             self.writeDiagnostics()
         }
+        wakeListener.acceptLocalSpeechInterruption = { [weak self] in
+            guard let self else { return false }
+            return self.acceptsVoiceInterruption && !self.speechIsPlaying && self.mode != .speaking
+        }
+        wakeListener.acceptInterruption = { [weak self] words in
+            guard let self, self.acceptsVoiceInterruption else { return false }
+            let spoken = (self.answerSpeech?.spokenText ?? "") + " " + (self.messages.last(where: { $0.role == .assistant })?.text ?? "")
+            return !spoken.localizedCaseInsensitiveContains(words)
+        }
         wakeListener.onWake = { [weak self] in
             guard let self else { return }
-            guard self.wakeWordEnabled, self.mode == .idle, !self.showingOnboarding,
+            guard self.wakeWordEnabled, (self.mode == .idle || self.acceptsVoiceInterruption), !self.showingOnboarding,
                   !DesktopPermissions.screenLocked, self.isKeyConfigured,
                   self.allowAIRequest(showConversation: false, voice: true) else {
                 self.wakeListener.stop()
                 self.reconcileWakeListener()
                 return
+            }
+            if self.acceptsVoiceInterruption {
+                let previous = self.messages.last(where: { $0.role == .user })?.text
+                self.invalidateOperation(preserveDesktop: true, preserveWakeCapture: true)
+                self.interruptedGoal = previous
             }
             self.wakeCommandActive = true
             self.wakeRecovery.reset()
@@ -1695,6 +1720,10 @@ final class AppModel: ObservableObject {
         writeDiagnostics()
     }
 
+    private var interruptedGoal: String?
+    private var acceptsVoiceInterruption: Bool {
+        wakeWordEnabled && !isPreviewingVoice && pendingApproval == nil && (mode == .working || mode == .speaking || (mode == .thinking && lastVoiceStage != "transcribing"))
+    }
     private func reconcileWakeListener() {
         guard wakeLifecycleReady else { return }
         if wakeCommandActive, !wakeWordEnabled || isShuttingDown || DesktopPermissions.screenLocked {
@@ -1705,9 +1734,9 @@ final class AppModel: ObservableObject {
             endWorkActivity()
             mode = .idle
         }
-        if wakeCommandActive, mode == .listening { return }
+        if wakeCommandActive, mode == .listening || wakeListener.isRecordingCommand { return }
         guard wakeWordEnabled, isKeyConfigured, persistenceEnabled, liveEnabled, !isShuttingDown,
-              !showingOnboarding, mode == .idle, !DesktopPermissions.screenLocked else {
+              !showingOnboarding, (mode == .idle || acceptsVoiceInterruption), !DesktopPermissions.screenLocked else {
             wakeStartID = UUID()
             wakeTask?.cancel(); wakeTask = nil
             wakeListener.stop()
@@ -1778,6 +1807,7 @@ final class AppModel: ObservableObject {
     }
 
     private func cancelVoice() {
+        readingID = nil
         let pendingAnswer = answerSpeech
         answerSpeech = nil
         answerSpeechOutput = nil
@@ -1962,6 +1992,20 @@ final class AppModel: ObservableObject {
         } catch is CancellationError { }
         catch { if operationID == token, speechGeneration == speechToken { lastError = ui("Text is ready. Voice: ", "Текст готов. Озвучка: ") + runtimeCopy(error.localizedDescription) } }
         refreshUsage()
+    }
+    @Published private(set) var readingID: UUID?
+    func readResponse(_ message: ChatMessage) {
+        if readingID == message.id { stop(); return }
+        guard !isBusy, liveEnabled, isKeyConfigured else { return }
+        invalidateOperation()
+        let token = beginOperation(.speaking)
+        readingID = message.id
+        operationTask = Task { [weak self] in
+            guard let self else { return }
+            BudgetLedger.shared.beginTask()
+            await self.playSpeech(message.text, token: token, explicitPreview: true)
+            self.finishOperation(token)
+        }
     }
     func previewVoice() {
         guard !isBusy else { return }
@@ -2347,16 +2391,19 @@ final class AppModel: ObservableObject {
         if let workActivity { ProcessInfo.processInfo.endActivity(workActivity); self.workActivity = nil }
     }
     private func check(_ token: UUID) throws { try Task.checkCancellation(); guard token == operationID else { throw CancellationError() } }
-    private func invalidateOperation(preserveDesktop: Bool = false, saveConversation: Bool = true) {
+    private func invalidateOperation(preserveDesktop: Bool = false, saveConversation: Bool = true, preserveWakeCapture: Bool = false) {
         gamePausedForFocus = false
         game.stop()
         fileAccess.cancel()
         if saveConversation { saveCurrentConversation() }
         transcriptPreview = ""
         streamingReply = ""
-        wakeCommandActive = false
-        wakeTask?.cancel(); wakeTask = nil
-        wakeListener.stop()
+        interruptedGoal = nil
+        wakeCommandActive = preserveWakeCapture
+        if !preserveWakeCapture {
+            wakeTask?.cancel(); wakeTask = nil
+            wakeListener.stop()
+        }
         microphoneReady = false
         isPreviewingVoice = false
         cancelVoice()

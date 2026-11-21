@@ -1069,3 +1069,50 @@ final class DrawingView: NSView {
             trace: [CGPoint(x: x, y: y + 12.5), CGPoint(x: x + width, y: y + 12.5)], textMask: mask, textWidth: width)
     }
 }
+
+/// Four narrow, click-through glass strips keep the screen centre entirely clear.
+@MainActor
+final class DesktopWorkEdges {
+    private var strips: [NSPanel] = []
+    private var hiddenDepth = 0
+
+    func show(on screen: NSScreen) {
+        guard strips.isEmpty else { return }
+        let f = screen.frame, w: CGFloat = 5
+        let frames = [CGRect(x: f.minX, y: f.minY, width: w, height: f.height),
+                      CGRect(x: f.maxX-w, y: f.minY, width: w, height: f.height),
+                      CGRect(x: f.minX+w, y: f.minY, width: f.width-2*w, height: w),
+                      CGRect(x: f.minX+w, y: f.maxY-w, width: f.width-2*w, height: w)]
+        for (index, frame) in frames.enumerated() {
+            let panel = DesktopFeedbackPanel(frame: frame)
+            panel.sharingType = .none
+            let view = NSView(frame: CGRect(origin: .zero, size: frame.size))
+            view.wantsLayer = true
+            let layer = CAGradientLayer()
+            layer.frame = view.bounds
+            layer.colors = [NSColor.white.withAlphaComponent(0.62).cgColor,
+                            NSColor(calibratedRed: 0.60, green: 0.62, blue: 0.94, alpha: 0.38).cgColor,
+                            NSColor.clear.cgColor]
+            let ends = [CGPoint(x: 1,y: 0.5), CGPoint(x: 0,y: 0.5), CGPoint(x: 0.5,y: 1), CGPoint(x: 0.5,y: 0)]
+            layer.endPoint = ends[index]
+            layer.startPoint = CGPoint(x: 1-layer.endPoint.x, y: 1-layer.endPoint.y)
+            view.layer?.addSublayer(layer)
+            if !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+                let pulse = CABasicAnimation(keyPath: "opacity")
+                pulse.fromValue = 0.52; pulse.toValue = 1; pulse.duration = 1.8
+                pulse.autoreverses = true; pulse.repeatCount = .infinity
+                pulse.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+                layer.add(pulse, forKey: "breathing")
+            }
+            panel.contentView = view
+            strips.append(panel)
+            if hiddenDepth == 0 { panel.orderFrontRegardless() }
+        }
+    }
+    func suspend() { hiddenDepth += 1; strips.forEach { $0.orderOut(nil) } }
+    func resume() {
+        hiddenDepth = max(0, hiddenDepth-1)
+        if hiddenDepth == 0 { strips.forEach { $0.orderFrontRegardless() } }
+    }
+    func stop() { strips.forEach { $0.orderOut(nil) }; strips.removeAll() }
+}

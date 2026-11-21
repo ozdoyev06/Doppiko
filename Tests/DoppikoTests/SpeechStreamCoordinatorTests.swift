@@ -9,6 +9,22 @@ final class SpeechStreamCoordinatorTests: XCTestCase {
     }
 
     @MainActor
+    func testCompletedDesktopExplanationAndFinalShareTheSelectedVoice() async {
+        let synth = SpeechSynthesisFixture()
+        let coordinator = SpeechStreamCoordinator(operationID: UUID(), voice: "cedar",
+            synthesize: synth.generate, onPCM: { _, _ in })
+        let request = UUID()
+        coordinator.narrate(update("Follow", phase: .commentary, request: request))
+        let step = AISpeechTextUpdate(requestID: request, itemID: "step", phase: .commentary,
+                                      text: "Follow the curve.", isItemComplete: true)
+        coordinator.narrate(step)
+        coordinator.narrate(step)
+        await coordinator.finalize("The curve is symmetric.")
+        XCTAssertEqual(synth.calls.map(\.text), ["Follow the curve.", "The curve is symmetric."])
+        XCTAssertEqual(synth.calls.map(\.voice), ["cedar", "cedar"])
+    }
+
+    @MainActor
     func testCompletePreviewWaitsAndTheWholeFinalUsesOneSelectedVoice() async {
         let synth = SpeechSynthesisFixture()
         var captions: [String] = []

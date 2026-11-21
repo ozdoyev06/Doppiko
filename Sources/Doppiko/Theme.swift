@@ -167,7 +167,7 @@ struct IconButton: View {
     @Environment(\.doppikoMotionScale) private var motionScale
     var body: some View {
         Button(action: action) {
-            Image(systemName: symbol).font(.system(size: 13, weight: .regular, design: .rounded))
+            Group { if let role = DoppikoIcon.control(named: symbol) { DeskGlyph(role: role).frame(width: 15, height: 15) } else { Image(systemName: symbol) } }.font(.system(size: 13, weight: .regular, design: .rounded))
                 .symbolRenderingMode(.monochrome)
                 .frame(width: size, height: size)
                 .background(DoppikoTheme.ink.opacity(hovering ? 0.15 : 0.048), in: Circle())

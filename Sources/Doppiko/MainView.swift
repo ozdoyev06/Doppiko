@@ -104,7 +104,7 @@ struct MainView: View {
         VStack(alignment: .leading, spacing: 3) {
             HStack(spacing: 8) {
                 DoppikoCursorMark(size: 26, reducedMotion: true)
-                Text("Doppiko").font(DoppikoTheme.brand(22)).tracking(-0.6)
+                Text("Doppiko").font(DoppikoTheme.brand(22)).tracking(-0.6).lineLimit(1).fixedSize(horizontal: true, vertical: false)
                 Spacer()
             }.padding(.horizontal, 9).padding(.bottom, 20)
             sideRow("square.and.pencil", model.ui("New chat", "Новый чат"), selected: model.page == .home && emptyChat) {
@@ -137,7 +137,7 @@ struct MainView: View {
     private func sideRow(_ symbol: String, _ label: String, selected: Bool, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             HStack(spacing: 9) {
-                Image(systemName: symbol).font(.system(size: 13, weight: .regular)).frame(width: 18)
+                Group { if let icon = DoppikoIcon.control(named: symbol) { DeskGlyph(role: icon).frame(width: 15, height: 15) } else { Image(systemName: symbol) } }.font(.system(size: 13, weight: .regular)).frame(width: 18)
                 Text(label).font(DoppikoTheme.font(12, weight: selected ? .medium : .regular)).lineLimit(1)
                 Spacer(minLength: 0)
             }.padding(.horizontal, 9).frame(height: 33)
@@ -264,7 +264,7 @@ struct MainView: View {
                             }
                         }
                         if model.wakeWordEnabled {
-                            Text(model.ui("While waiting for “Doppiko”, the microphone stays on and detection runs on this Mac. Command audio goes to OpenAI. Switch off to stop background listening.", "В ожидании «Доппико» микрофон включён, распознавание идёт на этом Mac. Записи команд отправляются в OpenAI. Выключите функцию, чтобы остановить фоновое прослушивание."))
+                            Text(model.ui("Detection runs on this Mac. During a task you can interrupt by voice. Command audio goes to OpenAI.", "Распознавание идёт на Mac. Во время задачи можно перебить помощника голосом. Запись уточнения отправляется в OpenAI."))
                                 .font(DoppikoTheme.font(10)).foregroundStyle(DoppikoTheme.tertiary)
                                 .fixedSize(horizontal: false, vertical: true)
                         }

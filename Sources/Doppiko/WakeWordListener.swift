@@ -38,6 +38,8 @@ final class WakeWordListener: NSObject, ObservableObject, NSSpeechRecognizerDele
     private(set) var backend: WakeWordRecognitionBackend?
     var isArmed: Bool { state == .armed }
     var isRecordingCommand: Bool { state == .listening }
+    var acceptLocalSpeechInterruption: (() -> Bool)?
+    var acceptInterruption: ((String) -> Bool)?
     var onWake: (() -> Void)?
     var onRecording: ((Bool) -> Void)?
     var onCommand: ((VoiceRecording) -> Void)?
@@ -221,6 +223,7 @@ final class WakeWordListener: NSObject, ObservableObject, NSSpeechRecognizerDele
         // that await; never install a tap with an earlier device's format.
         let audio = AVAudioEngine()
         let node = audio.inputNode
+        try? node.setVoiceProcessingEnabled(true)
         let format = node.outputFormat(forBus: 0)
         diagnostics["inputSampleRate"] = format.sampleRate
         diagnostics["inputChannels"] = format.channelCount
@@ -347,6 +350,17 @@ final class WakeWordListener: NSObject, ObservableObject, NSSpeechRecognizerDele
             lastSFWordEnd = wake.timestamp + wake.duration
             beginCommand(wakeEnd: lastSFWordEnd, captureStart: max(0, wake.timestamp - 0.1), legacy: false)
         }
+        if isArmed, segments.count >= 2 {
+            let recent = segments.suffix(2)
+            if let first = recent.first, let last = recent.last,
+               ring.endTime - (last.timestamp + last.duration) < 1.1,
+               ring.containsAudio(since: max(0, first.timestamp - 0.15)),
+               acceptInterruption?(recent.map(\.substring).joined(separator: " ")) == true {
+                lastSFWordEnd = first.timestamp
+                beginCommand(wakeEnd: first.timestamp, captureStart: max(0, first.timestamp - 0.15), legacy: false)
+                policy.markCommandWords()
+            }
+        }
         guard isRecordingCommand else { return }
         if segments.contains(where: { $0.timestamp >= lastSFWordEnd - 0.02 && !WakeWordPolicy.isWakeName($0.substring)
             && $0.substring.unicodeScalars.contains(where: CharacterSet.letters.contains) }) {
@@ -367,6 +381,13 @@ final class WakeWordListener: NSObject, ObservableObject, NSSpeechRecognizerDele
             }
             lastLocalNameEnd = min(end, ring.endTime)
             beginCommand(wakeEnd: lastLocalNameEnd, captureStart: captureStart, legacy: false)
+        }
+        if isArmed, observation.hasWords, let start = observation.lastWordStartTime,
+           ring.containsAudio(since: max(0, start - 0.35)), ring.endTime - start < 1.5,
+           acceptLocalSpeechInterruption?() == true {
+            lastLocalNameEnd = start
+            beginCommand(wakeEnd: start, captureStart: max(0, start - 0.35), legacy: false)
+            policy.markCommandWords()
         }
         guard isRecordingCommand else { return }
         if observation.hasWords,

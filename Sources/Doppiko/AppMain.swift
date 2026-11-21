@@ -400,7 +400,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         mainWindow.delegate = self
         mainWindow.center()
         if !isSnapshot { mainWindow.setFrameAutosaveName("DoppikoMainWindowMinimal") }
-        mainWindow.contentView = FirstMouseHostingView(rootView: MainView(model: model, openConversation: { [weak self] in self?.showConversation() }, showGuide: { [weak self] in self?.showGuide() }, previewVoice: { [weak self] in self?.previewVoice() }))
+        mainWindow.contentView = FirstMouseHostingView(rootView: MainView(model: model, openConversation: { [weak self] in self?.mainWindow.orderOut(nil); self?.showConversation() }, showGuide: { [weak self] in self?.showGuide() }, previewVoice: { [weak self] in self?.previewVoice() }))
     }
 
     private func interactionScreen(at suppliedPoint: CGPoint? = nil) -> NSScreen? {
@@ -466,7 +466,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         if !companionHovered { scheduleCompanionCollapse() }
     }
 
+    private var workspaceInFront: Bool { !isSnapshot && mainWindow?.isKeyWindow == true && mainWindow?.isVisible == true }
+
     private func renderCompanion(expanded requested: Bool? = nil, mode: CompanionMode? = nil, animated: Bool = true) {
+        if workspaceInFront { conversationPanel.orderOut(nil); return }
         // Logical bounds can change beneath a stationary pointer. Force one
         // fresh hit test after mode, visibility, display or motion changes.
         lastCompanionHoverPoint = nil
@@ -572,6 +575,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     private func updateCompanionHover() {
+        if workspaceInFront { return }
         guard !model.showingOnboarding, !suppressVoicePreviewCompanion,
               screenCaptureDepth == 0 else {
             companionHovered = false
@@ -893,6 +897,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     func showConversation() {
+        if workspaceInFront { return }
         guard screenCaptureDepth == 0 else { return }
         guard !model.showingOnboarding, !suppressVoicePreviewCompanion else { showMain(); return }
         model.noteUserInterfaceOpened()
@@ -909,6 +914,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     private func presentConversation() {
+        if workspaceInFront { conversationPanel.orderOut(nil); return }
         guard screenCaptureDepth == 0 else { return }
         guard !model.showingOnboarding else { showMain(); return }
         guard !suppressVoicePreviewCompanion else { return }
@@ -946,7 +952,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         renderCompanion(expanded: false)
     }
 
+    func windowDidBecomeKey(_ notification: Notification) {
+        if workspaceInFront, notification.object as? NSWindow === mainWindow {
+            hoverOpenTask?.cancel()
+            hideConversation()
+            conversationPanel.orderOut(nil)
+        }
+    }
     func windowDidResignKey(_ notification: Notification) {
+        if !isSnapshot, notification.object as? NSWindow === mainWindow {
+            DispatchQueue.main.async { [weak self] in self?.renderCompanion(expanded: false) }
+        }
         guard !isSnapshot, screenCaptureDepth == 0, notification.object as? NSWindow === conversationPanel else { return }
         companionPinned = false
         scheduleCompanionCollapse(allowUnentered: true)

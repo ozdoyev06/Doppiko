@@ -60,7 +60,7 @@ struct DoppikoSymbol: View {
     }
 
     var body: some View {
-        Image(systemName: icon.systemName)
+        DeskGlyph(role: icon).frame(width: size, height: size)
             .font(.system(size: size, weight: weight, design: .rounded))
             .symbolRenderingMode(.monochrome)
             .accessibilityHidden(true)
