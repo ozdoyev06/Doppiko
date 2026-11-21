@@ -13,6 +13,70 @@ final class ScreenRequestIntegrationTests: XCTestCase {
     }
 
     @MainActor
+    func testUserIndicatingFirstObjectDuringAnInflightRequestDiscardsTheStaleClick() async throws {
+        let old = try makeSnapshot(), fresh = try makeSnapshot(red: 0.7)
+        var captures = 0, clicks: [Int] = []
+        let wrong = toolCall("desktop_action", ["action": "click", "x": 9, "y": 12])
+        let corrected = toolCall("desktop_action", ["action": "click", "x": 42, "y": 12])
+        try await withModel(replies: [wrong, corrected, answer("Selected the indicated item.")], capture: { _ in
+            captures += 1
+            return captures == 1 ? old : fresh
+        }, desktopAction: { action, _ in
+            clicks.append(action["x"] as? Int ?? -1)
+            return "Selected the indicated item."
+        }) { model in
+            model.computerEnabled = true
+            let held = expectation(description: "Planning against initial screen")
+            ScreenFixtureProtocol.holdNextResponse { held.fulfill() }
+            model.send("Click the item I am indicating on screen.", showConversation: false, inputOrigin: .voice)
+            await fulfillment(of: [held], timeout: 2)
+            model.rememberPointedObject(.init(kind: .hover, time: Date(), displayID: 1, area: .zero, label: "Moved target", jpeg: fresh.jpegData))
+            ScreenFixtureProtocol.releaseHeldResponse()
+            await finish(model)
+            XCTAssertNil(model.lastError)
+            XCTAssertEqual(clicks, [42])
+            let requests = ScreenFixtureProtocol.requests
+            XCTAssertGreaterThanOrEqual(requests.count, 2)
+            if requests.count > 1 {
+                XCTAssertTrue(imageURLs(requests[1]).contains(fresh.dataURL))
+                XCTAssertFalse(imageURLs(requests[1]).contains(old.dataURL))
+            }
+        }
+    }
+
+    @MainActor
+    func testEarlierPointedObjectsCanBePagedInLaterTurnWithoutReplacingLivePixelsOrLeakingIntoNewChat() async throws {
+        let earlier = try makeSnapshot(red: 0.8), live = try makeSnapshot(red: 0.1)
+        let replies = [answer("Запомнил."), toolCall("read_pointing", ["first": 10]), answer("Вижу десятый объект."), answer("Новый разговор.")]
+        try await withModel(replies: replies, capture: { _ in live }) { model in
+            model.computerEnabled = true
+            model.send("Запомни эти объекты на экране", showConversation: false, inputOrigin: .voice)
+            for i in 1...14 {
+                model.rememberPointedObject(.init(kind: .hover, time: Date(), displayID: 1, area: .zero,
+                    label: "Fixture object " + String(i), jpeg: earlier.jpegData))
+            }
+            await finish(model)
+            model.send("Что я показывал десятым на экране?", showConversation: false)
+            await finish(model)
+            XCTAssertNil(model.lastError)
+            let bodies = ScreenFixtureProtocol.requests
+            guard bodies.count == 3 else { return XCTFail("Expected initial answer, memory lookup and grounded answer") }
+            let final = try XCTUnwrap(bodies.last)
+            let messages = try XCTUnwrap(final["input"] as? [[String: Any]])
+            let parts = messages.compactMap { $0["content"] as? [[String: Any]] }.flatMap { $0 }
+            XCTAssertTrue(parts.contains { ($0["text"] as? String)?.contains("#10 hover · Fixture object 10") == true })
+            XCTAssertTrue(parts.contains { $0["image_url"] as? String == live.dataURL })
+            XCTAssertTrue(parts.contains { $0["type"] as? String == "input_image" && $0["image_url"] as? String != live.dataURL })
+            XCTAssertFalse((final["tools"] as? [[String: Any]] ?? []).contains { $0["type"] as? String == "computer" })
+            model.newConversation(showCompanion: false)
+            model.send("Что видно на экране?", showConversation: false)
+            await finish(model)
+            let empty = try XCTUnwrap(ScreenFixtureProtocol.requests.last)
+            XCTAssertFalse((empty["tools"] as? [[String: Any]] ?? []).contains { $0["name"] as? String == "read_pointing" })
+        }
+    }
+
+    @MainActor
     func testChangedGuideReplansFromFreshPixelsAndRemembersTheCompletedSubject() async throws {
         let before = try makeSnapshot(), after = try makeSnapshot(red: 0.78)
         var captures = 0, attempted: [DesktopSnapshot] = []

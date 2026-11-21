@@ -109,6 +109,10 @@ struct DoppikoMain {
             Task { @MainActor in EditMemorySmoke.runFixture(marker: arguments[index + 1]) }
             app.run(); return
         }
+        if arguments.contains("--pointing-memory-smoke") {
+            Task { @MainActor in let code = await GestureTrailCaptureSmoke.verifyArchivedVision(); exit(code) }
+            app.run(); return
+        }
         if arguments.contains("--trail-capture-smoke") {
             Task { @MainActor in let code = await GestureTrailCaptureSmoke.run(); exit(code) }
             app.run(); return

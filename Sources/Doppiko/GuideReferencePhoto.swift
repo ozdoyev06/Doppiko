@@ -1,5 +1,6 @@
 import Foundation
 import ImageIO
+import NaturalLanguage
 
 struct GuideReferencePhoto: Sendable {
     let data: Data
@@ -10,14 +11,23 @@ struct GuideReferencePhoto: Sendable {
     var attribution: String { [artist, license, source.absoluteString, licenseURL?.absoluteString].compactMap { $0 }.joined(separator: " · ") }
 }
 
-/// Optional enrichment for an identified public place. Only a page title is queried.
-/// No screenshot, description, local path, user identifier, or model-supplied URL is uploaded.
+struct GuideArticle: Sendable {
+    let title: String
+    let extract: String
+    let source: URL
+    let files: [String]
+    static let license = URL(string: "https://creativecommons.org/licenses/by-sa/4.0/")!
+}
+
+/// Only a model-identified public article title leaves the Mac. Thumbnails and credits are verified against Commons.
 actor GuidePhotoLibrary {
     static let shared = GuidePhotoLibrary()
-    private static let hosts: Set<String> = ["en.wikipedia.org", "commons.wikimedia.org", "upload.wikimedia.org", "thumb.wikimedia.org"]
+    private static let hosts: Set<String> = ["commons.wikimedia.org", "upload.wikimedia.org", "thumb.wikimedia.org"]
     private let session: URLSession
     private var cache: [String: GuideReferencePhoto] = [:]
     private var order: [String] = []
+    private var articles: [String: GuideArticle] = [:]
+    private var articleOrder: [String] = []
 
     private final class Redirects: NSObject, URLSessionTaskDelegate {
         func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
@@ -44,17 +54,81 @@ actor GuidePhotoLibrary {
               title.unicodeScalars.contains(where: CharacterSet.letters.contains) else { return nil }
         return title
     }
+    private static func languageCode(_ code: String) -> Bool {
+        code.range(of: #"^[a-z]{2,3}(?:-[a-z0-9]{2,8})?$"#, options: .regularExpression) != nil
+    }
+    static func language(for phrase: String, fallback: AppLanguage) -> String {
+        guard phrase.count >= 18, let code = NLLanguageRecognizer.dominantLanguage(for: phrase)?.rawValue.lowercased(),
+              languageCode(code) else { return fallback.rawValue }
+        return code
+    }
     private static func allowed(_ url: URL) -> Bool {
-        url.scheme == "https" && hosts.contains(url.host?.lowercased() ?? "") && url.user == nil && url.password == nil && url.port == nil
+        guard url.scheme == "https", let host = url.host?.lowercased(), url.user == nil, url.password == nil, url.port == nil else { return false }
+        return hosts.contains(host) || (host.hasSuffix(".wikipedia.org") && languageCode(String(host.dropLast(".wikipedia.org".count))))
+    }
+
+    func article(for publicTitle: String, language: String) async -> GuideArticle? {
+        guard let title = Self.title(publicTitle), Self.languageCode(language) else { return nil }
+        let key = language + "/" + title
+        if let result = articles[key] { return result }
+        func lookup(_ title: String, _ lang: String) async throws -> [String: Any] {
+            try await query(host: lang + ".wikipedia.org", fields: ["titles": title, "redirects": "1",
+                "prop": "extracts|info|pageimages|images|pageprops|langlinks", "exintro": "1", "explaintext": "1", "exchars": "640",
+                "inprop": "url", "piprop": "name", "pilicense": "free", "imlimit": "25", "ppprop": "disambiguation", "lllang": language])
+        }
+        func parse(_ page: [String: Any]) -> GuideArticle? {
+            guard page["missing"] == nil, (page["ns"] as? Int) == 0,
+                  (page["pageprops"] as? [String: Any])?["disambiguation"] == nil,
+                  let extract = page["extract"] as? String, !extract.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                  let canonical = page["title"] as? String, let link = page["fullurl"] as? String,
+                  let source = URL(string: link), Self.allowed(source), source.host?.hasSuffix(".wikipedia.org") == true else { return nil }
+            let lead = page["pageimage"] as? String
+            let embedded = (page["images"] as? [[String: Any]] ?? []).compactMap { item -> String? in
+                guard let name = item["title"] as? String, let colon = name.firstIndex(of: ":") else { return nil }
+                return String(name[name.index(after: colon)...])
+            }
+            let terms = canonical.lowercased().components(separatedBy: CharacterSet.alphanumerics.inverted).filter { $0.count >= 3 }
+            let candidates = embedded.filter { file in
+                let name = file.lowercased()
+                return [".jpg", ".jpeg", ".png", ".webp"].contains(where: name.hasSuffix) &&
+                    !["flag of", "icon", "logo", "pictogram", "locator", "symbol", "commons-", "wikidata", "edit-"].contains(where: name.contains)
+            }
+            let related = candidates.filter { name in terms.contains { name.lowercased().contains($0) } }
+            var seen = Set<String>()
+            let files = ([lead].compactMap { $0 } + related + candidates).filter { $0.count <= 255 && seen.insert($0).inserted }
+            return .init(title: canonical, extract: extract, source: source, files: Array(files.prefix(5)))
+        }
+        do {
+            let local = try await lookup(title, language)
+            var result = parse(local)
+            if result == nil, language != "en", local["missing"] != nil {
+                let english = try await lookup(title, "en")
+                if let linked = (english["langlinks"] as? [[String: Any]])?.first?["title"] as? String {
+                    result = parse(try await lookup(linked, language))
+                }
+                if result == nil { result = parse(english) }
+            }
+            guard let result else { return nil }
+            try Task.checkCancellation()
+            articles[key] = result
+            articleOrder.removeAll { $0 == key }; articleOrder.append(key)
+            if articleOrder.count > 32 { articles.removeValue(forKey: articleOrder.removeFirst()) }
+            return result
+        } catch { return nil }
     }
 
     func photo(for publicTitle: String) async -> GuideReferencePhoto? {
-        guard let title = Self.title(publicTitle) else { return nil }
-        if let cached = cache[title] { return cached }
+        guard let article = await article(for: publicTitle, language: "en") else { return nil }
+        for file in article.files {
+            if let image = await photo(file: file) { return image }
+        }
+        return nil
+    }
+
+    func photo(file filename: String) async -> GuideReferencePhoto? {
+        guard !Task.isCancelled, !filename.isEmpty, filename.count <= 255 else { return nil }
+        if let cached = cache[filename] { return cached }
         do {
-            let page = try await query(host: "en.wikipedia.org", fields: ["titles": title, "prop": "pageimages",
-                "redirects": "1", "piprop": "name", "pilicense": "free"])
-            guard let filename = page["pageimage"] as? String, filename.count <= 255 else { return nil }
             let file = try await query(host: "commons.wikimedia.org", fields: ["titles": "File:" + filename,
                 "prop": "imageinfo", "iiprop": "url|extmetadata|mime", "iiurlwidth": "400",
                 "iiextmetadatafilter": "Artist|LicenseShortName|LicenseUrl"])
@@ -77,8 +151,8 @@ actor GuidePhotoLibrary {
                   (1...4096).contains(w), (1...4096).contains(h) else { return nil }
             let result = GuideReferencePhoto(data: data, artist: artist, license: license, source: source, licenseURL: licenseURL)
             try Task.checkCancellation()
-            order.removeAll { $0 == title }
-            cache[title] = result; order.append(title)
+            order.removeAll { $0 == filename }
+            cache[filename] = result; order.append(filename)
             if order.count > 12 { cache.removeValue(forKey: order.removeFirst()) }
             return result
         } catch { return nil } // The local subject and context photos are already available.

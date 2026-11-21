@@ -13,6 +13,7 @@ final class SpeechStreamCoordinator {
     private let onPCM: @MainActor (Data, String) -> Void
     private let onUtteranceReady: (@MainActor (String) -> Void)?
     private let onFailure: (@MainActor (Error) -> Void)?
+    private var scheduled: SpokenHistory
     private var queue: [String] = []
     private var worker: Task<Void, Never>?
     private var workerID = UUID()
@@ -24,10 +25,11 @@ final class SpeechStreamCoordinator {
     private(set) var spokenCharacterCount = 0
     private(set) var utteranceCount = 0
 
-    init(operationID: UUID, voice: String, synthesize: @escaping Synthesizer,
+    init(operationID: UUID, voice: String, history: SpokenHistory = .init(), synthesize: @escaping Synthesizer,
          onPCM: @escaping @MainActor (Data, String) -> Void,
          onUtteranceReady: (@MainActor (String) -> Void)? = nil,
          onFailure: (@MainActor (Error) -> Void)? = nil) {
+        self.scheduled = history
         self.operationID = operationID
         self.voice = DoppikoVoiceOption.normalizedID(voice)
         self.synthesize = synthesize
@@ -49,11 +51,7 @@ final class SpeechStreamCoordinator {
         guard !isCancelled, !hasFailed else { return }
         if !finalized {
             finalized = true
-            var remaining = finalText.trimmingCharacters(in: .whitespacesAndNewlines)
-            for previous in commentary where remaining.hasPrefix(previous) {
-                remaining = String(remaining.dropFirst(previous.count)).trimmingCharacters(in: .whitespacesAndNewlines)
-            }
-            let final = SpokenReplyPolicy.text(remaining)
+            let final = SpokenReplyPolicy.text(scheduled.remaining(finalText))
             if !final.isEmpty { enqueue(final) }
         }
         await withTaskCancellationHandler(operation: {
@@ -73,13 +71,11 @@ final class SpeechStreamCoordinator {
     }
 
     var isSynthesizing: Bool { worker != nil }
-    private var commentary: [String] = []
-    func recordPresented(_ phrases: [String]) { commentary.append(contentsOf: phrases) }
     func narrate(_ update: AISpeechTextUpdate, completeCue: Bool = false) {
         guard update.phase == .commentary, update.isItemComplete, !finalized, queue.count < 4 else { return }
-        let phrase = completeCue ? SpokenReplyPolicy.pointCue(update.text) : SpokenReplyPolicy.text(update.text)
-        guard !phrase.isEmpty, !commentary.contains(phrase) else { return }
-        commentary.append(phrase)
+        let proposed = completeCue ? SpokenReplyPolicy.pointCue(update.text) : SpokenReplyPolicy.text(update.text)
+        let phrase = scheduled.takeNew(proposed)
+        guard !phrase.isEmpty else { return }
         enqueue(phrase)
     }
 

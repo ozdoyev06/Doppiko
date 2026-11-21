@@ -42,7 +42,7 @@ struct DesktopSnapshot {
         let selection = PointerGestureSelection(samples: gestureDetailSamples ?? trail)
         let regions = gestureRegions.isEmpty ? selection.regions : gestureRegions
         let recent = selection.selectedSamples
-        let loopBounds = gestureLoopBounds ?? regions.last?.bounds ?? selection.loopBounds
+        let loopBounds = gestureLoopBounds ?? regions.last(where: { $0.kind == .loop })?.bounds ?? selection.loopBounds
         let samples: [PointerSample]
         if recent.count > 24 {
             samples = (0..<24).map { recent[Int((Double($0) * Double(recent.count - 1) / 23).rounded())] }
@@ -55,9 +55,12 @@ struct DesktopSnapshot {
         if let bounds = PointerGestureGeometry.boundingBox(recent.map { CGPoint(x: $0.x, y: $0.y) }) { description += "Selected gesture bounds: \(rectText(bounds)). " }
         if regions.count > 1 {
             description += "The user ALREADY indicated \(regions.count) distinct objects in this utterance, in chronological order. For a comparison use ALL these regions, rather than asking which second object they mean. Approach/travel strokes are not object boundaries. "
-            for (index, region) in regions.enumerated() {
-                description += "Object \(index + 1): CLOSED LOOP [\(rectText(region.bounds))], indicated at \(String(format: "%.2f", region.startedAt))–\(String(format: "%.2f", region.endedAt))s. "
+            for (index, region) in regions.prefix(32).enumerated() {
+                description += "Object \(index + 1): \(region.kind == .loop ? "CLOSED LOOP" : region.kind.rawValue.uppercased()) [\(rectText(region.bounds))], indicated at \(String(format: "%.2f", region.startedAt))–\(String(format: "%.2f", region.endedAt))s. "
             }
+            if regions.count > 32 { description += "Use read_pointing to inspect all remaining indicated objects in order. " }
+        } else if let region = regions.first, region.kind != .loop {
+            description += "Object 1: \(region.kind.rawValue.uppercased()) [\(rectText(region.bounds))]. The user deliberately indicated this object. "
         } else if let loop = loopBounds {
             description += "The most recent completed CLOSED LOOP covers: \(rectText(loop)). This loop remains the indicated region even if I paused speaking or moved the cursor after circling. The approach/travel stroke before that loop is not its boundary. "
         } else { description += "No closed loop detected. The release cursor is context for deictic requests such as 'here'. For a named object, locate the object itself in the full screenshot; the current mouse position is not its location. " }
@@ -144,7 +147,7 @@ struct PointerGestureSelection {
     }
     var regions: [PointerGestureRegion] {
         var result: [PointerGestureRegion] = [], end = samples.count
-        while end >= 6, result.count < PointerGestureSession.maximumRegions,
+        while end >= 6,
               let range = PointerGestureGeometry(points: samples.prefix(end).map { CGPoint(x: $0.x, y: $0.y) }).closedLoopRange {
             let contour = Array(samples[range])
             if let bounds = PointerGestureGeometry.boundingBox(contour.map { CGPoint(x: $0.x, y: $0.y) }) {

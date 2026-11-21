@@ -13,7 +13,8 @@ final class GuideSession {
     private var loading: Task<GuideNarration, Error>?
     private var observer: Task<Void, Never>?
     private var photographs: Task<Void, Never>?
-    private var references: [String: GuideReferencePhoto] = [:]
+    private var articles: [String: GuideArticle] = [:]
+    private var references: [String: [GuideReferencePhoto]] = [:]
     private var cancelled = false
     private var muted = false
     private var stoppedForScene = false
@@ -32,7 +33,8 @@ final class GuideSession {
     }
     func mute() { muted = true; loading?.cancel(); audio?.mute() }
 
-    func run(plan: GuidePlan, language: AppLanguage, reducedMotion: Bool, render: Render?,
+    func run(plan: GuidePlan, language: AppLanguage, reducedMotion: Bool, render: Render?, speechHistory: SpokenHistory = .init(),
+             didSpeak: @escaping @MainActor (String) -> Void = { _ in },
              inspect: @escaping Inspect, validate: @escaping @MainActor () throws -> Void,
              waitForPreviousSpeech: @MainActor () async throws -> Void,
              approach: @MainActor (CGPoint) async throws -> Void, drive: @MainActor (CGPoint) -> Void,
@@ -40,6 +42,8 @@ final class GuideSession {
              audioFailure: @MainActor (Error) -> Void, mayUncover: @escaping @MainActor (GuideWindow) -> Bool) async throws {
         defer { cancel(); speaking(false) }
         let stops = plan.stops
+        var planned = speechHistory
+        let narration = stops.map { planned.takeNew($0.say) }
         func check() throws {
             try Task.checkCancellation()
             guard !cancelled else { throw CancellationError() }
@@ -90,19 +94,38 @@ final class GuideSession {
         }
         for i in stops.indices { _ = try await checkVisibility(i) }
         if stops.contains(where: { $0.publicArticle != nil }) {
+            let edition = GuidePhotoLibrary.language(for: stops.map(\.say).joined(separator: " "), fallback: language)
             photographs = Task { @MainActor [weak self] in
+                guard let self else { return }
                 var seen = Set<String>()
-                for article in stops.compactMap(\.publicArticle) where seen.insert(article).inserted {
-                    guard !Task.isCancelled else { return }
-                    if let photo = await GuidePhotoLibrary.shared.photo(for: article), let self, !self.cancelled {
-                        self.references[article] = photo
-                        if stops[self.index].publicArticle == article { self.card.pager?.append(photo) }
+                var pending = stops.compactMap(\.publicArticle).filter { seen.insert($0).inserted }.makeIterator()
+                await withTaskGroup(of: Void.self) { group in
+                    func submit(_ title: String) {
+                        group.addTask { @MainActor in
+                            guard !Task.isCancelled,
+                                  let article = await GuidePhotoLibrary.shared.article(for: title, language: edition),
+                                  !Task.isCancelled, !self.cancelled else { return }
+                            self.articles[title] = article
+                            if stops[self.index].publicArticle == title { self.card.pager?.showArticle(article) }
+                            for file in article.files {
+                                guard !Task.isCancelled, !self.cancelled else { return }
+                                guard let photo = await GuidePhotoLibrary.shared.photo(file: file), !Task.isCancelled, !self.cancelled else { continue }
+                                self.references[title, default: []].append(photo)
+                                if stops[self.index].publicArticle == title { self.card.pager?.append(photo) }
+                                if self.references[title, default: []].count >= 3 { break }
+                            }
+                        }
+                    }
+                    for _ in 0..<2 { if let title = pending.next() { submit(title) } }
+                    while await group.next() != nil {
+                        if Task.isCancelled { group.cancelAll(); return }
+                        if let title = pending.next() { submit(title) }
                     }
                 }
             }
         }
         if let render {
-            loading = Task { try await GuideNarration.prepare(stops.map(\.say), render: render) }
+            loading = Task { try await GuideNarration.prepare(narration, render: render) }
         }
         try await approach(stops[0].point)
         var track: GuideNarration?
@@ -134,7 +157,10 @@ final class GuideSession {
         func present(_ i: Int) throws {
             try land(stops[i].point)
             try card.show(stops[i], source: plan.image, language: language, reducedMotion: reducedMotion)
-            if let article = stops[i].publicArticle, let photo = references[article] { card.pager?.append(photo) }
+            if let title = stops[i].publicArticle {
+                if let article = articles[title] { card.pager?.showArticle(article) }
+                for photo in references[title] ?? [] { card.pager?.append(photo) }
+            }
         }
         try present(0)
         try clock.resume()
@@ -178,6 +204,7 @@ final class GuideSession {
                     if let observationError { throw observationError }
                     guard index == stops.count - 1 else { throw changed() }
                     _ = try await checkVisibility(index)
+                    if hasVoice && !muted { didSpeak(narration[index]) }
                     completed = stops.count
                     break
                 }
@@ -185,6 +212,7 @@ final class GuideSession {
                 if next < stops.count {
                     let boundary = clock.starts[next]
                     if t >= boundary {
+                        if hasVoice && !muted { didSpeak(narration[index]) }
                         completed = next
                         index = next
                         leaving = nil

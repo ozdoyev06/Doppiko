@@ -3,6 +3,23 @@ import XCTest
 @testable import Doppiko
 
 final class SpeechStreamCoordinatorTests: XCTestCase {
+    @MainActor
+    func testTransportRestartAndFinalDoNotRepeatEarlierSentencesInAnotherOrder() async {
+        var heard = SpokenHistory()
+        _ = heard.takeNew("Вот первая башня. Справа мост.")
+        _ = heard.takeNew("橋が見えます。")
+        let synth = SpeechSynthesisFixture()
+        let coordinator = SpeechStreamCoordinator(operationID: UUID(), voice: "cedar", history: heard,
+            synthesize: synth.generate, onPCM: { _, _ in })
+        coordinator.narrate(.init(requestID: UUID(), itemID: "again", phase: .commentary,
+            text: "**СПРАВА МОСТ!**", isItemComplete: true), completeCue: true)
+        await coordinator.finalize("Справа мост! Высота — 90 м. Вот первая башня. 橋が見えます。")
+        XCTAssertEqual(synth.calls.map(\.text), ["Высота — 90 м."])
+        XCTAssertEqual(heard.remaining("橋が見えます。ここに川があります。"), "ここに川があります。")
+        _ = heard.takeNew("Цена выросла на 3.5 процента.")
+        XCTAssertEqual(heard.remaining("Цена не выросла на 3.5 процента."), "Цена не выросла на 3.5 процента.")
+    }
+
     private func update(_ text: String, phase: AISpeechTextUpdate.Phase = .unphased,
                         request: UUID, item: String = "message") -> AISpeechTextUpdate {
         .init(requestID: request, itemID: item, phase: phase, text: text, isItemComplete: false)

@@ -71,7 +71,7 @@ enum DoppikoCommandLine {
     static let diagnosticModes: Set<String> = [
         "--calculator-preview", "--audio-smoke", "--microphone-check", "--response-check", "--file-check", "--motor-coast-check", "--game-input-check", "--independent-input-check", "--independent-input-fixture", "--multi-gesture-check", "--gesture-capture-smoke",
         "--guide-check", "--driver-smoke", "--gesture-smoke", "--desktop-smoke", "--model-smoke", "--app-agent-smoke", "--web-reader-smoke", "--web-research-smoke", "--speech-output-check", "--greeting-smoke", "--computer-use-smoke", "--cua-driver-check", "--assistant-pointer-check",
-        "--api-smoke", "--snapshot", "--screen-preview", "--wallpaper-preview", "--wallpaper-smoke", "--canvas-smoke", "--speech-transport-smoke", "--vision-smoke", "--trail-smoke", "--trail-capture-smoke", "--edit-memory-smoke", "--edit-memory-fixture"
+        "--api-smoke", "--snapshot", "--screen-preview", "--wallpaper-preview", "--wallpaper-smoke", "--canvas-smoke", "--speech-transport-smoke", "--vision-smoke", "--trail-smoke", "--trail-capture-smoke", "--pointing-memory-smoke", "--edit-memory-smoke", "--edit-memory-fixture"
     ]
 
     static let help = """
@@ -95,6 +95,7 @@ enum DoppikoCommandLine {
     --vision-smoke (read temporary synthetic screen fixtures; no desktop actions).
     --trail-smoke (synthetic cursor-trail previews and lifecycle checks; no API or microphone).
     --trail-capture-smoke (pixel checks on covered synthetic screens; no API or microphone).
+    --pointing-memory-smoke (one paid vision request to read a numbered synthetic memory tile).
     --edit-memory-smoke (edit and restore only a synthetic child fixture; no API, microphone or screen capture).
     --edit-memory-fixture MARKER (private fixture for the preceding check).
     Use exactly one diagnostic mode. API smoke checks may incur OpenAI charges.

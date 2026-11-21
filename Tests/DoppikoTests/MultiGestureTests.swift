@@ -50,6 +50,29 @@ final class MultiGestureTests: XCTestCase {
         XCTAssertGreaterThan(held.regions[1].bounds.width, 900)
     }
 
+    func testTwelveIndicationsDoNotEvictTheFirstAndStationaryJitterOnlyCountsOnce() throws {
+        var held = PointerGestureSession()
+        for index in 0..<12 {
+            let x = Double(index * 70 + 40), t = Double(index)
+            XCTAssertNil(held.observeRest(.init(x: x, y: 90, elapsed: t)))
+            XCTAssertNil(held.observeRest(.init(x: x + 1, y: 90, elapsed: t + 0.2)))
+            XCTAssertEqual(held.observeRest(.init(x: x, y: 90, elapsed: t + 0.55))?.kind, .hover)
+            XCTAssertNil(held.observeRest(.init(x: x, y: 90, elapsed: t + 0.7), click: true))
+        }
+        XCTAssertEqual(held.regions.count, 12)
+        XCTAssertEqual(held.regions.first?.bounds.midX, 40)
+        held.beginScene()
+        XCTAssertTrue(held.visibleRegions.isEmpty)
+        XCTAssertEqual(held.observeRest(.init(x: 40, y: 90, elapsed: 14), click: true)?.kind, .click)
+        XCTAssertEqual(held.regions.count, 13)
+        var loops = PointerGestureSession()
+        for index in 0..<12 {
+            for sample in circle(x: Double(index * 95 + 35), y: 120, start: Double(index * 4)) { loops.append(sample) }
+        }
+        XCTAssertEqual(loops.regions.count, 12)
+        XCTAssertEqual(try XCTUnwrap(loops.regions.first).bounds.midX, 35, accuracy: 4)
+    }
+
     private func twoObjects() -> [PointerSample] {
         circle(x: 110, y: 140, start: 0)
             + [PointerSample(x: 210, y: 190, elapsed: 3)]

@@ -41,8 +41,9 @@ enum SpokenReplyPolicy {
         return result.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
-    private static func sentenceEnds(_ characters: [Character]) -> [Int] {
-        let terminals: Set<Character> = [".", "!", "?", "…"]
+    private static func sentenceEnds(_ characters: [Character], limit: Int = 2) -> [Int] {
+        let compact: Set<Character> = ["。", "！", "？", "؟", "।"]
+        let terminals: Set<Character> = compact.union([".", "!", "?", "…"])
         let closers: Set<Character> = ["\"", "'", "»", "”", "’", "“", ")", "]"]
         var ends: [Int] = []
         var index = 0
@@ -54,15 +55,25 @@ enum SpokenReplyPolicy {
             }
             var end = index + 1
             while end < characters.count && (terminals.contains(characters[end]) || closers.contains(characters[end])) { end += 1 }
-            guard end == characters.count || characters[end].isWhitespace else { index = end; continue }
+            guard end == characters.count || characters[end].isWhitespace || compact.contains(characters[index]) else { index = end; continue }
             if characters[index] == ".", end == index + 1, isAbbreviation(characters, before: index, after: end) {
                 index = end; continue
             }
             ends.append(end)
-            if ends.count == 2 { break }
+            if ends.count == limit { break }
             index = end
         }
         return ends
+    }
+
+    static func sentences(_ raw: String) -> [String] {
+        let chars = Array(cleanedText(raw))
+        var start = 0
+        return (sentenceEnds(chars, limit: .max) + [chars.count]).compactMap { end in
+            defer { start = end }
+            let phrase = String(chars[start..<end]).trimmingCharacters(in: .whitespacesAndNewlines)
+            return phrase.isEmpty ? nil : phrase
+        }
     }
 
     private static func isAbbreviation(_ characters: [Character], before dot: Int, after end: Int) -> Bool {
@@ -100,5 +111,35 @@ enum SpokenReplyPolicy {
         }
         excerpt = excerpt.trimmingCharacters(in: CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: ",;:–-")))
         return excerpt + "…"
+    }
+}
+
+
+/// Shared across audio transports for one request. A deliberately repeated new user request starts afresh.
+struct SpokenHistory {
+    private var keys: Set<String> = []
+    private(set) var recent: [String] = []
+
+    private static func key(_ phrase: String) -> String {
+        // Keep negation, changed values and operators. Only typography, case and spacing are interchangeable.
+        let normalized = phrase.replacingOccurrences(of: #"[-−](?=\d)"#, with: "−", options: .regularExpression).folding(options: [.caseInsensitive, .widthInsensitive], locale: Locale(identifier: "en_US_POSIX"))
+        let keep = CharacterSet.alphanumerics.union(.nonBaseCharacters).union(CharacterSet(charactersIn: "+−=<>%"))
+        return normalized.unicodeScalars.map { keep.contains($0) ? String($0) : " " }
+            .joined().split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
+    }
+    mutating func takeNew(_ raw: String) -> String {
+        var result: [String] = []
+        for phrase in SpokenReplyPolicy.sentences(raw) {
+            let key = Self.key(phrase)
+            guard !key.isEmpty, keys.insert(key).inserted else { continue }
+            result.append(phrase)
+            recent.append(phrase)
+            if recent.count > 8 { recent.removeFirst() }
+        }
+        return result.joined(separator: " ")
+    }
+    func remaining(_ text: String) -> String {
+        var copy = self
+        return copy.takeNew(text)
     }
 }

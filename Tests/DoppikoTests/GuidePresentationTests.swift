@@ -128,6 +128,31 @@ final class GuidePresentationTests: XCTestCase {
         XCTAssertFalse(GuidePlan.isNarratedPointSequence(["action": "batch", "actions": [first, ["action": "click"]]]))
     }
 
+    @MainActor
+    func testWikipediaPhotosLeadTheGalleryAndNewDownloadsKeepTheReadersChosenImage() throws {
+        let screenshot = try screenshot()
+        let local = try XCTUnwrap(NSImage(data: screenshot.jpegData))
+        let pager = GuideCardPager(images: [local, local])
+        let article = GuideArticle(title: "Башня", extract: "Проверенный текст статьи.", source: URL(string: "https://ru.wikipedia.org/wiki/Test")!, files: [])
+        pager.showArticle(article)
+        func photo(_ id: Int) -> GuideReferencePhoto {
+            .init(data: screenshot.jpegData, artist: "Author", license: "CC BY-SA", source: URL(string: "https://commons.wikimedia.org/wiki/File:Test" + String(id))!, licenseURL: nil)
+        }
+        let a = photo(1), b = photo(2)
+        pager.append(a)
+        XCTAssertEqual(pager.currentPhoto?.source, a.source)
+        XCTAssertEqual(pager.article?.extract, article.extract)
+        pager.move(1)
+        XCTAssertNil(pager.currentPhoto)
+        pager.append(b)
+        pager.append(b)
+        XCTAssertEqual(pager.index, 2)
+        XCTAssertEqual(pager.images.count, 4)
+        XCTAssertNil(pager.currentPhoto)
+        pager.move(-1)
+        XCTAssertEqual(pager.currentPhoto?.source, b.source)
+    }
+
     func testPhotoEnrichmentIsOptionalAndNeverTreatsPathsOrURLsAsArticles() throws {
         var action = first
         action["card"] = ["detail": "Описание.", "public_article": "Burj Khalifa"]
@@ -169,6 +194,11 @@ final class GuidePresentationTests: XCTestCase {
         guard ProcessInfo.processInfo.environment["DOPPIKO_TEST_PUBLIC_PHOTO"] == "1" else {
             throw XCTSkip("Opt-in Wikimedia network test")
         }
+        let loadedArticle = await GuidePhotoLibrary.shared.article(for: "Бурдж-Халифа", language: "ru")
+        let article = try XCTUnwrap(loadedArticle)
+        XCTAssertEqual(article.source.host, "ru.wikipedia.org")
+        XCTAssertGreaterThan(article.extract.count, 30)
+        XCTAssertFalse(article.files.isEmpty)
         let loaded = await GuidePhotoLibrary.shared.photo(for: "Burj Khalifa")
         let photo = try XCTUnwrap(loaded)
         XCTAssertNotNil(NSImage(data: photo.data))
