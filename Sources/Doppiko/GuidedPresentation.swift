@@ -51,26 +51,15 @@ struct GuidePlan {
         self.image = image
         concludes = action["concludes_explanation"] as? Bool == true
         let frame = CGRect(x: 0, y: 0, width: snapshot.width, height: snapshot.height)
-        func number(_ object: Any?) -> CGFloat? {
-            guard let n = object as? NSNumber, CFGetTypeID(n) != CFBooleanGetTypeID(), n.doubleValue.isFinite else { return nil }
-            return CGFloat(n.doubleValue)
-        }
-        func crop(_ row: [String: Any]) throws -> CGRect {
-            guard let x = number(row["x"]), let y = number(row["y"]), let w = number(row["width"]), let h = number(row["height"]),
-                  w >= 4, h >= 4, frame.contains(CGRect(x: x, y: y, width: w, height: h)) else {
-                throw DesktopError.invalidAction("Use visible image rectangles in full screenshot pixels.")
-            }
-            return CGRect(x: x, y: y, width: w, height: h).integral.intersection(frame)
-        }
         stops = try Self.leaves(action).map { row in
-            guard let x = number(row["x"]), let y = number(row["y"]) else { throw DesktopError.invalidCoordinates }
+            guard let x = DesktopSnapshot.pixelValue(row["x"]), let y = DesktopSnapshot.pixelValue(row["y"]) else { throw DesktopError.invalidCoordinates }
             let point = try snapshot.annotationPoint(x: x, y: y)
             let phrase = SpokenReplyPolicy.pointCue(row["say"] as? String ?? "")
             guard !phrase.isEmpty else { throw DesktopError.invalidAction("Each point needs a readable explanation.") }
             let card = row["card"] as? [String: Any] ?? [:]
             let regions = card["images"] as? [[String: Any]] ?? []
             guard regions.count <= 4 else { throw DesktopError.invalidAction("Use at most four crops for one subject.") }
-            var rects = try regions.map(crop)
+            var rects = try regions.map { try snapshot.imageRect($0, minimumSize: 4) }
             let pixel = CGPoint(x: x, y: y)
             if let first = rects.first, !first.contains(pixel) {
                 throw DesktopError.invalidAction("The first image must contain the point identifying the subject.")

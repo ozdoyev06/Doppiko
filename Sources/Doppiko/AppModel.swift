@@ -904,6 +904,7 @@ final class AppModel: ObservableObject {
                             self.drawingWorkspace.preview(shapes, for: token)
                         }
                     }
+                    var publishedSpeechThisRound = false
                     let observedWindow = visual.requestsVisualMark && currentScreen != nil && self.persistenceEnabled
                         ? self.foregroundWindowID() : nil
                     let reply = try await self.client.respond(input: requestInput, tools: availableTools, instructions: activeInstructions,
@@ -911,7 +912,16 @@ final class AppModel: ObservableObject {
                                                              requiredTool: webMode && !webTask.finalOnly && webTask.rounds == 0 && !webTask.hasOpened ? "web_action"
                                                                 : (needsCanvasCreation ? "canvas_action" : (execution.needsLaunch && !visualLaunch ? "app_action" : nil)),
                                                              responseTimeout: webMode ? 60 : (focusedGame ? 45 : 300),
-                                                             previewCanvas: previewCanvas,
+                                                             computerFrame: currentScreen.map { (width: $0.width, height: $0.height) },
+                                                             onDiscardedCommand: { [weak self] in
+                        guard let self, self.operationID == token else { return }
+                        self.drawingWorkspace.discardPreview(for: token)
+                        if publishedSpeechThisRound {
+                            self.cancelVoice()
+                            _ = self.startAnswerSpeech(token: token, voice: requestProfile.voice)
+                            publishedSpeechThisRound = false
+                        }
+                    }, previewCanvas: previewCanvas,
                                                              onTextDelta: { [weak self] text in
                         guard let self, self.operationID == token, self.streamingReply != text else { return }
                         self.streamingReply = text
@@ -920,9 +930,13 @@ final class AppModel: ObservableObject {
                         guard !holdFinalSpeech || update.phase == .commentary else { return }
                         if computerAvailable && update.phase == .commentary {
                             guard !visual.requestsVisualMark else { return }
+                            publishedSpeechThisRound = true
                             self.streamedPlayer.beginGestureBuffering()
                             self.answerSpeech?.narrate(update)
-                        } else { self.answerSpeech?.receive(update) }
+                        } else {
+                            publishedSpeechThisRound = true
+                            self.answerSpeech?.receive(update)
+                        }
                     })
                     try self.check(token)
                     @MainActor func refreshScene(_ reason: String = "The foreground window changed. Earlier coordinates are stale. Continue from the newly visible scene; skip the introduction.", display: CGDirectDisplayID? = nil) throws {
@@ -951,11 +965,7 @@ final class AppModel: ObservableObject {
                         try refreshScene()
                         continue
                     }
-                    let computerCalls = try reply.calls.filter { $0.name == "computer" }.map { try ComputerUseCall(item: $0.arguments) }
-                    guard computerCalls.isEmpty || computerAvailable && computerCalls.count == 1 && reply.calls.count == 1 else { throw OpenAIError.invalidToolArguments }
-                    if let screen = currentScreen {
-                        for computer in computerCalls { try computer.validateBounds(width: screen.width, height: screen.height) }
-                    }
+                    let computerCalls = reply.calls.compactMap(\.computer)
                     if webMode {
                         webSearchCalls += reply.searchCallCount
                         webTask.recordReply(searchCalls: reply.searchCallCount, citations: reply.citations)
@@ -1109,7 +1119,7 @@ final class AppModel: ObservableObject {
                             self.playingPointToken = nil
                         }
                         try self.check(token)
-                        let computer = originalCall.name == "computer" ? try ComputerUseCall(item: originalCall.arguments) : nil
+                        let computer = originalCall.computer
                         var call = originalCall
                         if let computer {
                             requestedScreen = true
@@ -2766,10 +2776,10 @@ final class AppModel: ObservableObject {
             "required": ["detail"], "additionalProperties": false]
         let leaf: [String:Any] = ["type":"object", "properties":properties, "required":["action"], "additionalProperties":false]
         properties["concludes_explanation"] = ["type": "boolean", "description": "True only when the spoken points completely satisfy the original request on this scene."]
-        properties["action"] = ["type":"string", "enum":kinds + ["batch"]]
+        properties["action"] = ["type":"string", "enum":kinds + ["batch", "copy_screenshot"]]
         properties["actions"] = ["type":"array", "items":leaf, "minItems":1, "maxItems":8]
         return [
-            ["type":"function", "name":"desktop_action", "description":"Native Mac action in FULL screenshot coordinates. For speed use action=batch with 1-8 leaf actions that do not depend on an unexpected layout. point(x,y,text?) smoothly indicates a visible object with the separate AI cursor, briefly dwells and shows an optional short caption; it never clicks or moves the physical pointer, even in System pointer mode. Use a small point batch to explain indicated objects in order. key keys are a CHORD, not a sequence. type enters text or a Calculator numeric expression such as 5+5=. open_app accepts bundle ID. draw annotations follow the custom cursor, remain through the final spoken answer and for 12 seconds afterwards; circle/outline requests require circle/path, not a substitute arrow. For a standalone written label use draw shape=text with x,y,text (up to140 characters); it writes a visual annotation, not text into the underlying app. A fresh screenshot follows the entire group.", "parameters":["type":"object", "properties":properties, "required":["action"], "additionalProperties":false]],
+            ["type":"function", "name":"desktop_action", "description":"Native Mac action in FULL screenshot coordinates. For a requested screenshot attachment call copy_screenshot(x,y,width,height) alone on the source frame before switching apps. This copies the requested pixels to the local clipboard. Paste in the verified destination, check the attachment preview and recipient, and follow the existing sending confirmation rules. A computer screenshot by itself only observes. For speed use action=batch with 1-8 leaf actions that do not depend on an unexpected layout. point(x,y,text?) smoothly indicates a visible object with the separate AI cursor, briefly dwells and shows an optional short caption; it never clicks or moves the physical pointer, even in System pointer mode. Use a small point batch to explain indicated objects in order. key keys are a CHORD, not a sequence. type enters text or a Calculator numeric expression such as 5+5=. open_app accepts bundle ID. draw annotations follow the custom cursor, remain through the final spoken answer and for 12 seconds afterwards; circle/outline requests require circle/path, not a substitute arrow. For a standalone written label use draw shape=text with x,y,text (up to140 characters); it writes a visual annotation, not text into the underlying app. A fresh screenshot follows the entire group.", "parameters":["type":"object", "properties":properties, "required":["action"], "additionalProperties":false]],
             ["type":"function", "name":"request_confirmation", "description":"Ask for approval before an external, destructive, financial or security-sensitive action.", "parameters":["type":"object", "properties":["reason":["type":"string"]], "required":["reason"], "additionalProperties":false]]
         ]
     }()

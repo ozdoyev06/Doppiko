@@ -21,7 +21,7 @@ final class ResponseTransportRetryTests: XCTestCase {
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         let ledger = BudgetLedger(defaults: defaults)
         ledger.beginTask()
-        let keys = ["doppiko.lastTransportError", "doppiko.lastResponseMetadata", "doppiko.lastAPIError", "doppiko.lastSTTStream"]
+        let keys = ["doppiko.lastCommandRejection", "doppiko.lastTransportError", "doppiko.lastResponseMetadata", "doppiko.lastAPIError", "doppiko.lastSTTStream"]
         var saved: [String: Any] = [:]
         for key in keys { saved[key] = UserDefaults.standard.object(forKey: key) }
         RetryFixtureProtocol.configure(steps)
@@ -129,7 +129,7 @@ final class ResponseTransportRetryTests: XCTestCase {
                 XCTFail("A rejected parameter must stop without retrying the request")
             } catch OpenAIError.service(let status, let detail) {
                 XCTAssertEqual(status, 400)
-                XCTAssertEqual(detail, "OpenAI отклонил параметры запроса. Причина сохранена в диагностике Doppiko.")
+                XCTAssertEqual(detail, "OpenAI отклонил параметр: tools. Код: unsupported_value.")
             } catch { XCTFail("Expected the provider's HTTP 400 parameter rejection") }
             XCTAssertEqual(RetryFixtureProtocol.requestCount, 1, "A compatibility error must not trigger a second paid attempt")
             XCTAssertEqual(ledger.estimatedSpent, 0, accuracy: 0.0000001, "A definite HTTP rejection refunds the full request and search reserve")
@@ -149,7 +149,7 @@ final class ResponseTransportRetryTests: XCTestCase {
     }
 
     @MainActor
-    func testReturnedMalformedToolCallIsNeverRetried() async throws {
+    func testMalformedUnsolicitedToolCallWithoutOfferedToolsIsNeverRetried() async throws {
         var bad = Self.completed
         bad["output"] = [["type": "function_call", "name": "desktop_action", "call_id": "call_fixture", "arguments": "{\"action\":"]]
         try await withClient(steps: [.json(bad), .json(Self.completed)]) { client, ledger in

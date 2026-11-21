@@ -29,7 +29,7 @@ final class ResponseOutputRecoveryTests: XCTestCase {
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         let ledger = BudgetLedger(defaults: defaults)
         ledger.beginTask()
-        let keys = ["doppiko.lastResponseMetadata", "doppiko.lastTransportError", "doppiko.lastAPIError"]
+        let keys = ["doppiko.lastCommandRejection", "doppiko.lastResponseMetadata", "doppiko.lastTransportError", "doppiko.lastAPIError"]
         let saved = Dictionary(uniqueKeysWithValues: keys.map { ($0, UserDefaults.standard.object(forKey: $0)) })
         OutputRecoveryFixture.configure(steps)
         let configuration = URLSessionConfiguration.ephemeral
@@ -162,6 +162,108 @@ final class ResponseOutputRecoveryTests: XCTestCase {
             catch OpenAIError.responseOutputLimit { }
             catch { XCTFail("Expected output limit.") }
             XCTAssertEqual(OutputRecoveryFixture.requests.count, 1)
+        }
+    }
+
+    private func brokenCommand(extra: [[String: Any]] = []) -> [String: Any] {
+        ["id": "discarded", "status": "completed", "usage": ["input_tokens": 90, "output_tokens": 14],
+         "output": [Self.call("valid_sibling", arguments: "{\"action\":\"clear\"}"),
+                    Self.call("bad", arguments: "{private_invalid_payload")] + extra]
+    }
+
+    @MainActor
+    func testCompletedMalformedCommandsRegenerateOnceWithLocalToolsAndCorrectBilling() async throws {
+        let bad = brokenCommand()
+        let original = Self.tools + [["type": "computer"], ["type": "web_search"]]
+        for stream in [false, true] {
+            let steps: [OutputRecoveryFixture.Step] = stream ? [.sse(bad), .sse(Self.completed)] : [.json(bad), .json(Self.completed)]
+            try await withClient(steps) { client, ledger in
+                var resets = 0
+                let preview: (@MainActor (String) -> Void)?
+                if stream { preview = { (_: String) in } } else { preview = nil }
+                let reply = try await client.respond(input: Self.input, tools: original, instructions: "Original objective.",
+                    maxOutputTokens: 2048, requiredTool: "canvas_action", onDiscardedCommand: { resets += 1 }, onTextDelta: preview)
+                XCTAssertEqual(reply.calls.map(\.callID), ["only_executable_call"])
+                XCTAssertEqual(resets, 1)
+                let requests = OutputRecoveryFixture.requests
+                XCTAssertEqual(requests.count, 2)
+                guard requests.count == 2 else { return }
+                let repair = requests[1]
+                XCTAssertEqual(requests[0]["input"] as? NSArray, repair["input"] as? NSArray)
+                XCTAssertEqual(repair["max_output_tokens"] as? Int, 2048)
+                XCTAssertEqual((repair["tool_choice"] as? [String: String])?["name"], "canvas_action")
+                XCTAssertEqual((repair["tools"] as? [[String: Any]])?.compactMap { $0["type"] as? String }, ["function", "computer"])
+                let hints = try XCTUnwrap(repair["instructions"] as? String)
+                XCTAssertTrue(hints.contains("Original objective."))
+                XCTAssertTrue(hints.contains("one complete JSON object"))
+                XCTAssertFalse(hints.contains("private_invalid_payload"))
+                let a = AIUsage(json: bad["usage"] as? [String: Any] ?? [:])
+                let b = AIUsage(json: Self.completed["usage"] as? [String: Any] ?? [:])
+                XCTAssertEqual(ledger.estimatedSpent, a.estimatedCost + b.estimatedCost, accuracy: 0.0000001)
+                let diagnostic = try XCTUnwrap(UserDefaults.standard.dictionary(forKey: "doppiko.lastCommandRejection"))
+                XCTAssertEqual(diagnostic["state"] as? String, "recovered")
+                XCTAssertEqual(Set(diagnostic.keys), ["issue", "state", "time"])
+            }
+        }
+    }
+
+    @MainActor
+    func testOutOfBoundsComputerActionIsReplannedBeforeAnyNativeInput() async throws {
+        func envelope(_ id: String, x: Int) -> [String: Any] {
+            ["status": "completed", "output": [["type": "computer_call", "call_id": id, "status": "completed",
+              "actions": [["type": "click", "x": x, "y": 5]]]]]
+        }
+        try await withClient([.json(envelope("outside", x: 100)), .json(envelope("inside", x: 49))]) { client, _ in
+            let reply = try await client.respond(input: Self.input, tools: [["type": "computer"]], computerFrame: (50, 30))
+            XCTAssertEqual(reply.calls.map(\.callID), ["inside"])
+            XCTAssertEqual(reply.calls.first?.computer?.nativeArguments?["x"] as? Int, 49)
+            XCTAssertTrue((OutputRecoveryFixture.requests[1]["instructions"] as? String)?.contains("latest full screenshot") == true)
+        }
+    }
+
+    @MainActor
+    func testTwoMalformedRepliesStopAndCancellationDoesNotSendACorrection() async throws {
+        let bad = brokenCommand()
+        try await withClient([.json(bad), .json(bad), .json(Self.completed)]) { client, _ in
+            do { _ = try await client.respond(input: Self.input, tools: Self.tools); XCTFail("Expected a bounded failure") }
+            catch OpenAIError.commandRepairExhausted(let issue) { XCTAssertEqual(issue, .functionArguments) }
+            XCTAssertEqual(OutputRecoveryFixture.requests.count, 2)
+        }
+        try await withClient([.json(bad), .json(Self.completed)]) { client, _ in
+            var running: Task<AIReply, Error>?
+            client.onStatus = { _ in running?.cancel() }
+            let task = Task { try await client.respond(input: Self.input, tools: Self.tools) }
+            running = task
+            do { _ = try await task.value; XCTFail("Expected cancellation") } catch is CancellationError { }
+            XCTAssertEqual(OutputRecoveryFixture.requests.count, 1)
+        }
+    }
+
+    @MainActor
+    func testNoReplayOfProviderOperationsOrPendingApprovals() async throws {
+        let checks: [[String: Any]] = [
+            ["type": "web_search_call", "status": "completed"],
+            ["type": "computer_call", "status": "completed", "pending_safety_checks": [["id": "review"]]],
+            ["type": "function_call", "name": "request_confirmation"],
+            ["type": "message", "content": [["type": "refusal", "refusal": "declined"]]]]
+        for item in checks {
+            try await withClient([.json(brokenCommand(extra: [item])), .json(Self.completed)]) { client, _ in
+                do { _ = try await client.respond(input: Self.input, tools: Self.tools); XCTFail("Must stop") }
+                catch OpenAIError.invalidToolArguments { }
+                XCTAssertEqual(OutputRecoveryFixture.requests.count, 1)
+            }
+        }
+    }
+
+    @MainActor
+    func testCorrectionCannotReuseAnAlreadyAcknowledgedCallID() async throws {
+        let history: [[String: Any]] = Self.input + [["type": "function_call_output", "call_id": "completed_call", "output": "done"]]
+        var repeated = Self.completed
+        repeated["output"] = [Self.call("completed_call", arguments: "{\"action\":\"clear\"}")]
+        try await withClient([.json(brokenCommand()), .json(repeated)]) { client, _ in
+            do { _ = try await client.respond(input: history, tools: Self.tools); XCTFail("A completed step must never be returned again") }
+            catch OpenAIError.commandRepairExhausted(let issue) { XCTAssertEqual(issue, .identity) }
+            XCTAssertEqual(OutputRecoveryFixture.requests.count, 2)
         }
     }
 

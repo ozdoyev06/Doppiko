@@ -459,6 +459,10 @@ final class DesktopController: ObservableObject {
             }
         }
         let kind = ((action["type"] ?? action["action"]) as? String ?? "").lowercased()
+        if kind == "copy_screenshot" {
+            guard DesktopPermissions.screenGranted else { throw DesktopError.screenPermission }
+            return try snapshot.copyImageRegion(action, to: .general)
+        }
         let indicatedPoint: CGPoint?
         if kind == "point" {
             guard let x = number(action["x"]), let y = number(action["y"]) else { throw DesktopError.invalidCoordinates }

@@ -18,8 +18,7 @@ enum ComputerUseError: LocalizedError {
 
 /// Validates the complete provider action group before the native driver sees
 /// any leaf. It translates data, never executes code or grants confirmation.
-/// Current Responses `computer` uses an ordered `actions` array; the legacy
-/// `computer_use_preview` single-action envelope is intentionally unsupported.
+/// Responses can describe one action or an ordered batch. Both use the same validation and approval path.
 struct ComputerUseCall {
     let callID: String
     let rawItem: [String: Any]
@@ -36,11 +35,25 @@ struct ComputerUseCall {
     }
 
     init(item: [String: Any]) throws {
-        let allowed: Set<String> = ["type", "id", "call_id", "status", "actions", "pending_safety_checks"]
+        let allowed: Set<String> = ["type", "id", "call_id", "status", "action", "actions", "pending_safety_checks"]
         guard Set(item.keys).isSubset(of: allowed), item["type"] as? String == "computer_call",
-              let callID = item["call_id"] as? String, Self.identifier(callID),
-              let actions = item["actions"] as? [[String: Any]], (1...8).contains(actions.count) else {
+              let callID = item["call_id"] as? String, Self.identifier(callID) else {
             throw ComputerUseError.invalidCall
+        }
+        let single = item["action"].flatMap { $0 is NSNull ? nil : $0 }
+        let batch = item["actions"].flatMap { $0 is NSNull ? nil : $0 }
+        let actions: [[String: Any]]
+        switch (single, batch) {
+        case (let one as [String: Any], nil): actions = [one]
+        case (nil, let many as [[String: Any]]) where (1...8).contains(many.count): actions = many
+        case (let one as [String: Any], let many as [[String: Any]]) where many.count == 1:
+            // Both wire representations may be present. Collapse only an identical single action.
+            guard JSONSerialization.isValidJSONObject(one), JSONSerialization.isValidJSONObject(many[0]),
+                  let lhs = try? JSONSerialization.data(withJSONObject: one, options: [.sortedKeys]),
+                  let rhs = try? JSONSerialization.data(withJSONObject: many[0], options: [.sortedKeys]),
+                  lhs == rhs else { throw ComputerUseError.invalidCall }
+            actions = many
+        default: throw ComputerUseError.invalidCall
         }
         if let status = item["status"], status as? String != "completed" { throw ComputerUseError.invalidCall }
         if let value = item["id"] {
@@ -112,7 +125,7 @@ struct ComputerUseCall {
                 guard let keys = action["keys"] as? [String], (1...5).contains(keys.count) else {
                     throw ComputerUseError.invalidArguments
                 }
-                let normalized = try keys.map(Self.key)
+                let normalized = try Self.keypress(keys)
                 guard Set(normalized).count == normalized.count,
                       normalized.contains(where: { !Self.modifiers.contains($0) }) else { throw ComputerUseError.invalidArguments }
                 leaves.append(["action": "key", "keys": normalized]); input = true
@@ -199,6 +212,20 @@ struct ComputerUseCall {
             && !value.unicodeScalars.contains(where: { CharacterSet.whitespacesAndNewlines.contains($0) || CharacterSet.controlCharacters.contains($0) })
     }
     private static let modifiers: Set<String> = ["CMD", "CTRL", "ALT", "SHIFT"]
+    private static func keypress(_ values: [String]) throws -> [String] {
+        // Accept the common single-string spelling only when it describes one unambiguous chord.
+        // A literal plus in the standard array form remains a key of its own.
+        guard values.count == 1, let chord = values.first, chord != "+", chord.contains("+") else {
+            return try values.map(key)
+        }
+        let parts = chord.components(separatedBy: "+")
+        guard (2...5).contains(parts.count), parts.allSatisfy({ !$0.isEmpty }) else { throw ComputerUseError.invalidArguments }
+        let keys = try parts.map(key)
+        guard keys.dropLast().allSatisfy(modifiers.contains), let last = keys.last, !modifiers.contains(last) else {
+            throw ComputerUseError.invalidArguments
+        }
+        return keys
+    }
     private static func key(_ value: String) throws -> String {
         if value == " " { return "SPACE" }
         guard !value.isEmpty, value.utf8.count <= 32 else { throw ComputerUseError.unsupportedAction }

@@ -35,7 +35,12 @@ extension AppModel {
             return voiceCopy[value] ?? value
         }
         guard profile.language == .english else { return value }
+        for issue in AICommandIssue.allCases {
+            if value == issue.message.ru { return issue.message.en }
+            if value == issue.message.ru + AICommandIssue.exhausted.ru { return issue.message.en + AICommandIssue.exhausted.en }
+        }
         let copy: [String: String] = [
+            "Исправляю команду": "Correcting the command",
             "Готов": "Ready", "Думаю": "Thinking", "Выполняю": "Working", "Отвечаю": "Speaking",
             "Нужна помощь": "Needs attention", "Остановлено": "Stopped",
             "Включаю микрофон": "Starting microphone", "Распознаю речь": "Transcribing",

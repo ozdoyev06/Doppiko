@@ -106,7 +106,8 @@ enum KeychainStore {
 
 enum OpenAIError: LocalizedError {
     case missingKey, invalidKey, keychain(OSStatus), invalidResponse, voiceUnavailable, timeout
-    case responseOutputLimit, responseIncomplete, responseFiltered, responseFailed, invalidToolArguments
+    case responseOutputLimit, responseIncomplete, responseFiltered, responseFailed
+    case invalidToolArguments(AICommandIssue), commandRepairExhausted(AICommandIssue)
     case budget(String), service(Int, String), inputLimit, cooldown(Date)
     var errorDescription: String? {
         switch self {
@@ -119,7 +120,8 @@ enum OpenAIError: LocalizedError {
         case .responseIncomplete: return "OpenAI не завершил ответ. Команды этого ответа не выполнены. Уточните следующий короткий шаг."
         case .responseFiltered: return "OpenAI остановил формирование ответа фильтром. Переформулируйте запрос."
         case .responseFailed: return "OpenAI не завершил обработку запроса. Команды этого ответа не выполнены. Попробуйте позже."
-        case .invalidToolArguments: return "OpenAI вернул некорректные параметры команды. Команды этого ответа не выполнены. Попробуйте более короткий шаг."
+        case .invalidToolArguments(let issue): return issue.message.ru
+        case .commandRepairExhausted(let issue): return issue.message.ru + AICommandIssue.exhausted.ru
         case .voiceUnavailable: return "Озвучка OpenAI не завершилась. Текст ответа сохранён."
         case .timeout: return "OpenAI не ответил вовремя. Запрос остановлен."
         case .inputLimit: return "Слишком большой запрос. Сократите текст или запись."
@@ -172,6 +174,7 @@ struct AIToolCall {
     let name: String
     let arguments: [String: Any]
     let callID: String
+    var computer: ComputerUseCall?
     var call_id: String { callID }
 }
 
@@ -225,11 +228,7 @@ struct AIResponseMetadata {
         reasoningTokens = max(0, ((usage["output_tokens_details"] as? [String: Any])?["reasoning_tokens"] as? NSNumber)?.intValue ?? 0)
         invalidToolJSON = items.contains { item in
             guard item["type"] as? String == "function_call" else { return false }
-            guard let arguments = item["arguments"] as? String,
-                  let bytes = arguments.data(using: .utf8),
-                  let object = try? JSONSerialization.jsonObject(with: bytes),
-                  object is [String: Any] else { return true }
-            return false
+            return AIResponseDecoder.functionArguments(item["arguments"]) == nil
         }
         truncatedToolJSON = status == "incomplete" && incompleteReason == "max_output_tokens" && invalidToolJSON
     }
@@ -242,9 +241,26 @@ struct AIResponseMetadata {
 }
 
 enum AIResponseDecoder {
+    /// An unambiguous object or an extra JSON string layer can be normalized locally.
+    /// The continuation always uses the Responses wire format: a JSON-encoded object string.
+    static func functionArguments(_ raw: Any?) -> (object: [String: Any], wire: String)? {
+        if let object = raw as? [String: Any], JSONSerialization.isValidJSONObject(object),
+           let data = try? JSONSerialization.data(withJSONObject: object, options: [.sortedKeys]) {
+            return (object, String(decoding: data, as: UTF8.self))
+        }
+        guard var wire = raw as? String else { return nil }
+        for _ in 0..<2 {
+            guard let value = try? JSONSerialization.jsonObject(with: Data(wire.utf8), options: [.fragmentsAllowed]) else { return nil }
+            if let object = value as? [String: Any] { return (object, wire) }
+            guard let nested = value as? String else { return nil }
+            wire = nested
+        }
+        return nil
+    }
+
     /// Decode atomically. Even a valid earlier call must not escape if a later
     /// call or response is incomplete; no partial command is ever executable.
-    static func decode(_ json: [String: Any]) throws -> AIReply {
+    static func decode(_ json: [String: Any], offeredTools: [[String: Any]]? = nil, computerFrame: (width: Int, height: Int)? = nil) throws -> AIReply {
         let metadata = AIResponseMetadata(json: json)
         switch metadata.status {
         case "completed": break
@@ -259,6 +275,7 @@ enum AIResponseDecoder {
         guard let output = json["output"] as? [[String: Any]] else { throw OpenAIError.invalidResponse }
         var text: [String] = []
         var calls: [AIToolCall] = []
+        var continuation: [[String: Any]] = []
         var citations: [AICitation] = []
         var callIDs = Set<String>()
         for item in output {
@@ -291,27 +308,42 @@ enum AIResponseDecoder {
             if type == "function_call" {
                 guard let name = item["name"] as? String, !name.isEmpty,
                       let callID = item["call_id"] as? String, !callID.isEmpty,
-                      callIDs.insert(callID).inserted,
-                      let args = item["arguments"] as? String, let data = args.data(using: .utf8),
-                      let arguments = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else {
-                    throw OpenAIError.invalidToolArguments
+                      callIDs.insert(callID).inserted else { throw OpenAIError.invalidToolArguments(.identity) }
+                guard let arguments = functionArguments(item["arguments"]) else {
+                    throw OpenAIError.invalidToolArguments(.functionArguments)
                 }
-                calls.append(AIToolCall(name: name, arguments: arguments, callID: callID))
+                // Built-in computer calls carry safety checks in their own envelope.
+                guard name != "computer" else { throw OpenAIError.invalidToolArguments(.computerEnvelope) }
+                calls.append(AIToolCall(name: name, arguments: arguments.object, callID: callID))
+                var wireItem = item
+                wireItem["arguments"] = arguments.wire
+                continuation.append(wireItem)
             }
             if type == "computer_call" {
                 guard item["status"] as? String == "completed" else { throw OpenAIError.responseIncomplete }
                 let computer: ComputerUseCall
-                do { computer = try ComputerUseCall(item: item) }
-                catch { throw OpenAIError.invalidToolArguments }
-                guard callIDs.insert(computer.callID).inserted else { throw OpenAIError.invalidToolArguments }
-                calls.append(AIToolCall(name: "computer", arguments: item, callID: computer.callID))
+                do {
+                    computer = try ComputerUseCall(item: item)
+                    if let size = computerFrame { try computer.validateBounds(width: size.width, height: size.height) }
+                } catch ComputerUseError.invalidCall { throw OpenAIError.invalidToolArguments(.computerEnvelope) }
+                catch ComputerUseError.unsupportedAction { throw OpenAIError.invalidToolArguments(.unsupportedInput) }
+                catch ComputerUseError.invalidBounds { throw OpenAIError.invalidToolArguments(.screenCoordinates) }
+                catch { throw OpenAIError.invalidToolArguments(.computerArguments) }
+                if let offeredTools, !offeredTools.contains(where: { $0["type"] as? String == "computer" }) {
+                    throw OpenAIError.invalidToolArguments(.unavailableTool)
+                }
+                guard callIDs.insert(computer.callID).inserted else { throw OpenAIError.invalidToolArguments(.identity) }
+                calls.append(AIToolCall(name: "computer", arguments: item, callID: computer.callID, computer: computer))
+                continuation.append(item)
             }
+            if type == "reasoning" { continuation.append(item) }
         }
+        if calls.count > 1, calls.contains(where: { $0.computer != nil }) { throw OpenAIError.invalidToolArguments(.mixedCalls) }
         guard !text.isEmpty || !calls.isEmpty else { throw OpenAIError.invalidResponse }
         return AIReply(text: text.joined(separator: "\n"), calls: calls, responseID: json["id"] as? String,
                        usage: AIUsage(json: json["usage"] as? [String: Any] ?? [:]), citations: citations,
                        searchCallCount: AIWebSearchPricing.counts(in: json).search,
-                       continuationItems: output.filter { ["reasoning", "computer_call", "function_call"].contains($0["type"] as? String ?? "") })
+                       continuationItems: continuation)
     }
 }
 
@@ -714,7 +746,8 @@ final class OpenAIClient {
                  tools: [[String: Any]] = [], instructions: String? = nil,
                  reasoningEffort: String = "none", maxOutputTokens: Int? = nil,
                  requiredTool: String? = nil,
-                 responseTimeout: TimeInterval = 300,
+                 responseTimeout: TimeInterval = 300, computerFrame: (width: Int, height: Int)? = nil,
+                 onDiscardedCommand: (@MainActor () -> Void)? = nil,
                  previewCanvas: (@MainActor ([CanvasShape]) -> Void)? = nil,
                  onTextDelta: (@MainActor (String) -> Void)? = nil,
                  onPublicSpeech: (@MainActor (AISpeechTextUpdate) -> Void)? = nil) async throws -> AIReply {
@@ -724,9 +757,11 @@ final class OpenAIClient {
         var nextLimit = maxOutputTokens
         var nextInstructions = instructions
         var recoveryAttempts = 0
+        var commandRepair: AICommandIssue?
+        var nextTools = tools
         var totalUsage = AIUsage(model: Self.model)
         while true {
-            let prepared = try prepareResponse(input: input, previousResponseID: previousResponseID, tools: tools,
+            let prepared = try prepareResponse(input: input, previousResponseID: previousResponseID, tools: nextTools,
                                                instructions: nextInstructions, reasoningEffort: reasoningEffort,
                                                maxOutputTokens: nextLimit, requiredTool: requiredTool, streaming: streaming)
             let json: [String: Any]
@@ -749,12 +784,14 @@ final class OpenAIClient {
             var metadata = AIResponseMetadata(json: json).diagnosticValues
             metadata["maxOutputTokens"] = prepared.outputLimit
             metadata["outputRecoveryAttempts"] = recoveryAttempts
+            metadata["commandRepairAttempts"] = commandRepair == nil ? 0 : 1
+            if let commandRepair { metadata["previousCommandIssue"] = commandRepair.rawValue }
             metadata["totalInputTokens"] = totalUsage.inputTokens
             metadata["totalOutputTokens"] = totalUsage.outputTokens
             metadata["time"] = Date().timeIntervalSince1970
             UserDefaults.standard.set(metadata, forKey: "doppiko.lastResponseMetadata")
             try Task.checkCancellation()
-            if let recoveredLimit = AIOutputRecoveryPolicy.recoveryLimit(response: json, tools: tools,
+            if commandRepair == nil, let recoveredLimit = AIOutputRecoveryPolicy.recoveryLimit(response: json, tools: nextTools,
                     currentLimit: prepared.outputLimit, recoveryAttempts: recoveryAttempts) {
                 recoveryAttempts += 1
                 nextLimit = recoveredLimit
@@ -764,7 +801,47 @@ final class OpenAIClient {
                 try Task.checkCancellation()
                 continue
             }
-            let reply = try AIResponseDecoder.decode(json)
+            let reply: AIReply
+            do {
+                reply = try AIResponseDecoder.decode(json, offeredTools: nextTools, computerFrame: computerFrame)
+                if commandRepair != nil {
+                    let availableNames = Set(nextTools.compactMap { $0["type"] as? String == "function" ? $0["name"] as? String : nil })
+                    guard reply.calls.allSatisfy({ $0.computer != nil || $0.name == "request_confirmation" || availableNames.contains($0.name) }) else {
+                        throw OpenAIError.invalidToolArguments(.unavailableTool)
+                    }
+                    let completedIDs = Set(input.compactMap { item -> String? in
+                        guard ["function_call_output", "computer_call_output"].contains(item["type"] as? String ?? "") else { return nil }
+                        return item["call_id"] as? String
+                    })
+                    if reply.calls.contains(where: { completedIDs.contains($0.callID) }) { throw OpenAIError.invalidToolArguments(.identity) }
+                }
+            }
+            catch OpenAIError.invalidToolArguments(let issue) {
+                let localTools = AICommandIssue.repairTools(response: json, offered: nextTools)
+                let canRepair = commandRepair == nil && recoveryAttempts == 0 && localTools != nil
+                let result = canRepair ? "requested" : (commandRepair == nil ? "stopped" : "exhausted")
+                let record: [String: Any] = ["issue": issue.rawValue, "state": result, "time": Date().timeIntervalSince1970]
+                UserDefaults.standard.set(record, forKey: "doppiko.lastCommandRejection")
+                metadata["commandIssue"] = issue.rawValue
+                UserDefaults.standard.set(metadata, forKey: "doppiko.lastResponseMetadata")
+                onTextDelta?("")
+                onDiscardedCommand?()
+                try Task.checkCancellation()
+                guard canRepair, let localTools else {
+                    if commandRepair != nil { throw OpenAIError.commandRepairExhausted(issue) }
+                    throw OpenAIError.invalidToolArguments(issue)
+                }
+                commandRepair = issue
+                nextTools = localTools
+                let retry = "Replan only the current unexecuted step from the same input and last confirmed results. No command from the rejected reply ran. Keep earlier completed work and approvals. " + issue.correction + " Return one valid next command toward the original goal, or explain a genuine blocker. Do not repeat commentary or claim success."
+                nextInstructions = [instructions, retry].compactMap { $0 }.joined(separator: "\n\n")
+                onStatus?("Исправляю команду")
+                try Task.checkCancellation()
+                continue
+            }
+            if let commandRepair {
+                UserDefaults.standard.set(["issue": commandRepair.rawValue, "state": "recovered", "time": Date().timeIntervalSince1970] as [String: Any], forKey: "doppiko.lastCommandRejection")
+            }
             onTextDelta?(reply.text)
             if let id = json["id"] as? String {
                 // Only the completed generation belongs to this response ID;

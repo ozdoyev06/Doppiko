@@ -22,6 +22,23 @@ final class AIResponseDecoderTests: XCTestCase {
         XCTAssertEqual(reply.responseID, "response_test")
     }
 
+    func testEquivalentJSONEncodingsAreNormalizedOnceAndPreserveCallOrderAndIDsForContinuation() throws {
+        let object = ["action": "type", "text": "{literal} \"Привет\""]
+        let normal = try JSONEncoder().encode(object)
+        let quoted = try JSONEncoder().encode(String(decoding: normal, as: UTF8.self))
+        for arguments: Any in [object, String(decoding: quoted, as: UTF8.self)] {
+            var call = functionCall(); call["arguments"] = arguments
+            let json = envelope(output: [["type": "reasoning", "id": "r"], call])
+            let result = try AIResponseDecoder.decode(json)
+            XCTAssertEqual(result.calls.first?.arguments as? [String: String], object)
+            XCTAssertEqual(result.continuationItems.compactMap { $0["type"] as? String }, ["reasoning", "function_call"])
+            let canonical = try XCTUnwrap(result.continuationItems.last?["arguments"] as? String)
+            XCTAssertEqual(try JSONDecoder().decode([String: String].self, from: Data(canonical.utf8)), object)
+            XCTAssertEqual(result.continuationItems.last?["call_id"] as? String, "call_test")
+            XCTAssertFalse(AIResponseMetadata(json: json).invalidToolJSON)
+        }
+    }
+
     func testOutputLimitRejectsEvenAValidEarlierCallAndDiagnosesTruncatedJSON() {
         let broken = functionCall(arguments: "{\"action\":\"draw\",\"points\":[")
         var json = envelope(status: "incomplete", output: [functionCall(), broken])

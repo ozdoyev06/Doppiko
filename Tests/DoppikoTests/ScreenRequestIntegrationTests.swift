@@ -135,6 +135,37 @@ final class ScreenRequestIntegrationTests: XCTestCase {
     }
 
     @MainActor
+    func testBadAttachmentStepReplansWithoutRepeatingAnEarlierActionOrRunningItsValidSibling() async throws {
+        let frame = try makeSnapshot()
+        var effects: [String] = []
+        let prepared = toolCall("desktop_action", ["action": "copy_screenshot", "x": 2, "y": 2, "width": 12, "height": 8])
+        var broken = computerReply("rejected", actions: [["type": "click", "button": "left", "x": 10, "y": 10]])
+        var items = try XCTUnwrap(broken["output"] as? [[String: Any]])
+        items.append(["type": "function_call", "name": "desktop_action", "call_id": "broken_args", "arguments": "{"])
+        broken["output"] = items
+        let corrected = computerReply("fixed", actions: [["type": "click", "button": "left", "x": 22, "y": 15]])
+        try await withModel(replies: [prepared, broken, corrected, answer("Готово.")], capture: { _ in frame },
+            desktopAction: { action, _ in
+                if action["action"] as? String == "copy_screenshot" { effects.append("copy") }
+                else if let x = action["x"] as? Int { effects.append("click " + String(x)) }
+                return "Fixture action recorded."
+            }) { model in
+                model.computerEnabled = true
+                model.send("Вставь изображение в тестовое окно и нажми кнопку проверки", showConversation: false)
+                await finish(model)
+                XCTAssertNil(model.lastError)
+                XCTAssertEqual(effects, ["copy", "click 22"])
+                let requests = ScreenFixtureProtocol.requests
+                XCTAssertEqual(requests.count, 4)
+                guard requests.count == 4 else { return }
+                XCTAssertEqual(requests[1]["input"] as? NSArray, requests[2]["input"] as? NSArray)
+                let continued = String(describing: requests[3]["input"])
+                XCTAssertTrue(continued.contains("fixed"))
+                XCTAssertFalse(continued.contains("broken_args"))
+            }
+    }
+
+    @MainActor
     func testMixedComputerAndFunctionCallsAreRejectedBeforeAnyNativeSideEffect() async throws {
         let snapshot = try makeSnapshot()
         var mixed = computerReply("mixed_computer", actions: [["type": "click", "x": 20, "y": 15]])
@@ -1293,7 +1324,7 @@ final class ScreenRequestIntegrationTests: XCTestCase {
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         let ledger = BudgetLedger(defaults: defaults)
         ledger.beginTask()
-        let metadataKeys = ["doppiko.lastResponseMetadata", "doppiko.lastTransportError", "doppiko.lastAPIError"]
+        let metadataKeys = ["doppiko.lastCommandRejection", "doppiko.lastResponseMetadata", "doppiko.lastTransportError", "doppiko.lastAPIError"]
         var saved: [String:Any] = [:]
         for key in metadataKeys { saved[key] = UserDefaults.standard.object(forKey: key) }
         ScreenFixtureProtocol.configure(replies)

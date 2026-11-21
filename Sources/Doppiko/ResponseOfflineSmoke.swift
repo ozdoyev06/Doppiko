@@ -9,7 +9,7 @@ enum ResponseOfflineSmoke {
         var fields: [String: Any] = ["passed": false, "externalNetworkUsed": false,
             "keychainUsed": false, "microphoneUsed": false, "screenUsed": false, "audioSynthesisUsed": false]
         let suite = "Doppiko.ResponseOfflineSmoke.\(UUID().uuidString)"
-        let metadataKeys = ["doppiko.lastResponseMetadata", "doppiko.lastTransportError", "doppiko.lastAPIError"]
+        let metadataKeys = ["doppiko.lastCommandRejection", "doppiko.lastResponseMetadata", "doppiko.lastTransportError", "doppiko.lastAPIError"]
         var previousMetadata: [String: Any] = [:]
         for key in metadataKeys { previousMetadata[key] = UserDefaults.standard.object(forKey: key) }
         defer {

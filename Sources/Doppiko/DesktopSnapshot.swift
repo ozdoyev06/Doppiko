@@ -1,5 +1,7 @@
+import AppKit
 import CoreGraphics
 import Foundation
+import ImageIO
 
 struct PointerSample: Codable, Equatable {
     let x: Double
@@ -79,6 +81,42 @@ struct DesktopSnapshot {
               x >= 0, y >= 0, x < Double(width), y < Double(height) else { throw DesktopError.invalidCoordinates }
         return CGPoint(x: displayBounds.minX + x / Double(width) * displayBounds.width,
                        y: displayBounds.minY + y / Double(height) * displayBounds.height)
+    }
+}
+
+extension DesktopSnapshot {
+    static func pixelValue(_ value: Any?) -> CGFloat? {
+        guard let n = value as? NSNumber, CFGetTypeID(n) != CFBooleanGetTypeID(), n.doubleValue.isFinite else { return nil }
+        return CGFloat(n.doubleValue)
+    }
+
+    func imageRect(_ fields: [String: Any], minimumSize: CGFloat = 1) throws -> CGRect {
+        let frame = CGRect(x: 0, y: 0, width: width, height: height)
+        guard let x = Self.pixelValue(fields["x"]), let y = Self.pixelValue(fields["y"]),
+              let w = Self.pixelValue(fields["width"]), let h = Self.pixelValue(fields["height"]),
+              x >= 0, y >= 0, w >= minimumSize, h >= minimumSize,
+              x + w <= frame.width, y + h <= frame.height else {
+            throw DesktopError.invalidAction("Use a rectangle fully inside the observed screenshot, in pixels.")
+        }
+        return CGRect(x: x, y: y, width: w, height: h).integral
+    }
+
+    /// Materialize only the requested pixels of this observed frame. No file or new capture is needed.
+    @MainActor func copyImageRegion(_ fields: [String: Any], to pasteboard: NSPasteboard) throws -> String {
+        let rect = try imageRect(fields)
+        guard let source = CGImageSourceCreateWithData(jpegData as CFData, nil),
+              let full = CGImageSourceCreateImageAtIndex(source, 0, nil), full.width == width, full.height == height,
+              let crop = full.cropping(to: rect) else { throw DesktopError.captureFailed }
+        let bitmap = NSBitmapImageRep(cgImage: crop)
+        let item = NSPasteboardItem()
+        guard let png = bitmap.representation(using: .png, properties: [:]), let tiff = bitmap.tiffRepresentation,
+              item.setData(png, forType: .png), item.setData(tiff, forType: .tiff) else { throw DesktopError.captureFailed }
+        try Task.checkCancellation()
+        pasteboard.prepareForNewContents(with: .currentHostOnly)
+        guard pasteboard.writeObjects([item]), pasteboard.data(forType: .png) == png else {
+            throw DesktopError.invalidAction("The clipboard changed or could not store the screenshot.")
+        }
+        return "Copied the selected " + String(crop.width) + "×" + String(crop.height) + " image to the Mac clipboard. Attachment and delivery still require separate steps."
     }
 }
 

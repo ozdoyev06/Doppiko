@@ -8,6 +8,24 @@ final class ComputerUseCallTests: XCTestCase {
          "actions": actions, "pending_safety_checks": checks]
     }
 
+    func testSingleActionAndNullableAlternativePreserveScreenshotShortcutExactlyOnce() throws {
+        let key: [String: Any] = ["type": "keypress", "keys": ["Command+Control+Shift+4"]]
+        var singular = item([])
+        singular.removeValue(forKey: "actions")
+        singular["action"] = key
+        XCTAssertEqual(try ComputerUseCall(item: singular).nativeArguments?["keys"] as? [String], ["CMD", "CTRL", "SHIFT", "4"])
+        singular["actions"] = NSNull()
+        XCTAssertEqual(try ComputerUseCall(item: singular).nativeActions.count, 1)
+        var plural = item([key]); plural["action"] = NSNull()
+        XCTAssertEqual(try ComputerUseCall(item: plural).nativeActions.count, 1)
+        plural["action"] = key
+        XCTAssertEqual(try ComputerUseCall(item: plural).nativeActions.count, 1)
+        plural["action"] = ["type": "screenshot"]
+        XCTAssertThrowsError(try ComputerUseCall(item: plural))
+        plural["action"] = NSNull(); plural["actions"] = "broken"
+        XCTAssertThrowsError(try ComputerUseCall(item: plural))
+    }
+
     func testPointerModifiersSurviveNativeTranslationAndRejectNonModifiers() throws {
         for action: [String: Any] in [
             ["type": "click", "x": 20, "y": 30, "keys": ["Shift"]],
@@ -86,7 +104,7 @@ final class ComputerUseCallTests: XCTestCase {
             ["type": "keypress", "keys": ["CTRL"]],
             ["type": "keypress", "keys": ["CMD", "A", "A"]],
             ["type": "keypress", "keys": ["CMD", "UNSUPPORTED"]],
-            ["type": "keypress", "keys": ["CTRL+A"]],
+            ["type": "keypress", "keys": ["A+B"]],
             ["type": "type", "text": ""],
             ["type": "type", "text": "a\u{0}b"],
             ["type": "type", "text": String(repeating: "a", count: 4001)],
