@@ -2,12 +2,21 @@ import AppKit
 import CoreGraphics
 import Darwin
 import Foundation
+import os
 
 /// Keep a tool-generated Escape (for example Calculator's clear key) distinct
 /// from the user's emergency stop. Event monitors never consume keyboard input.
 @MainActor
 enum DesktopInputOrigin {
     private nonisolated static var sourceTag: Int64 { 0x444F5050494B4F }
+    private nonisolated static let driverProcesses = OSAllocatedUnfairLock(initialState: Set<Int64>())
+
+    nonisolated static func trackDriver(_ pid: Int32, active: Bool) {
+        driverProcesses.withLock { ids in
+            if active { ids.insert(Int64(pid)) } else { ids.remove(Int64(pid)) }
+        }
+    }
+
     private static var syntheticEscapeUntil: TimeInterval = 0
     private static var physicalEscapeLatched = false
     private static var taskBeganAt: TimeInterval = 0
@@ -24,8 +33,9 @@ enum DesktopInputOrigin {
 
     nonisolated static func isOwnEvent(_ event: NSEvent) -> Bool {
         guard let cgEvent = event.cgEvent else { return false }
+        let pid = cgEvent.getIntegerValueField(.eventSourceUnixProcessID)
         return cgEvent.getIntegerValueField(.eventSourceUserData) == sourceTag
-            || cgEvent.getIntegerValueField(.eventSourceUnixProcessID) == Int64(getpid())
+            || pid == Int64(getpid()) || driverProcesses.withLock { $0.contains(pid) }
     }
 
     static var physicalEscapeDown: Bool {

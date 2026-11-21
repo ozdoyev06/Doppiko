@@ -18,6 +18,31 @@ struct DoppikoMain {
             exit(64)
         }
         let app = NSApplication.shared
+        if arguments.contains("--cua-driver-check") {
+            Task { @MainActor in
+                let driver = CuaDriver()
+                do {
+                    let grants = try await driver.call(.permissions, [:])["structuredContent"] as? CuaDriver.Object
+                    let display = try await driver.call(.display, [:])["structuredContent"] as? CuaDriver.Object
+                    let matches = grants?["accessibility"] as? Bool == DesktopPermissions.accessibilityGranted
+                        && grants?["screen_recording"] as? Bool == DesktopPermissions.screenGranted
+                    let source = grants?["source"] as? CuaDriver.Object
+                    let passed = matches && source?["attribution"] as? String == "host" && display != nil
+                    let report: CuaDriver.Object = ["passed": passed, "hostGrantsMatch": matches,
+                        "accessibility": grants?["accessibility"] ?? false, "screenRecording": grants?["screen_recording"] ?? false,
+                        "display": display ?? [:], "screenLocked": DesktopPermissions.screenLocked]
+                    let json = try JSONSerialization.data(withJSONObject: report, options: .sortedKeys)
+                    print("CUA_DRIVER_CHECK " + String(decoding: json, as: UTF8.self))
+                    driver.stop()
+                    exit(passed ? 0 : 1)
+                } catch {
+                    print("CUA_DRIVER_CHECK " + error.localizedDescription)
+                    driver.stop()
+                    exit(1)
+                }
+            }
+            app.run(); return
+        }
         if let index = arguments.firstIndex(of: "--assistant-pointer-check") {
             let path = arguments.count > index + 1 ? arguments[index + 1] : NSTemporaryDirectory() + "Doppiko-pointer-check.json"
             Task { @MainActor in let code = await AssistantPointerSmoke.run(reportURL: URL(fileURLWithPath: path)); exit(code) }

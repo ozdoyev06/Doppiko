@@ -110,7 +110,7 @@ enum AssistantPointerSmoke {
                 MainActor.assumeIsolated {
                     guard state.monitoring, !state.cancelled else { return }
                     state.cursorObserved = state.cursorObserved || desktop.hasAICursor
-                    if Date().timeIntervalSince(began) > 20 { state.cancel(reason: "fixture_deadline") }
+                    if Date().timeIntervalSince(began) > 40 { state.cancel(reason: "fixture_deadline") }
                     else if DesktopPermissions.screenLocked || !window.isVisible || !window.isKeyWindow
                         || NSWorkspace.shared.frontmostApplication?.processIdentifier != ownPID {
                         state.cancel(reason: "fixture_lost_focus")
@@ -169,6 +169,10 @@ enum AssistantPointerSmoke {
                 throw CheckError.delivery("drag_not_delivered")
             }
             report["dragDelivered"] = true
+            let previousDrags = state.drags
+            try await perform(["action": "drag", "path": [start, end].map(coordinate)], at: [start, end], stage: "straight_drag")
+            guard state.drags > previousDrags else { throw CheckError.delivery("straight_drag_not_delivered") }
+            report["straightDragDelivered"] = true
 
             action = point; action["action"] = "scroll"; action["delta_y"] = 120
             try await perform(action, at: [target], stage: "scroll")
@@ -235,6 +239,7 @@ enum AssistantPointerSmoke {
         } catch {
             if case CheckError.delivery(let reason) = error { report["reason"] = reason }
             else { report["reason"] = state.cancelReason ?? "owned_fixture_or_input_unavailable" }
+            report["detail"] = String(error.localizedDescription.prefix(800))
             report["errorCode"] = (error as NSError).code
             if report["stage"] as? String == "permission" { report["inconclusive"] = true }
         }

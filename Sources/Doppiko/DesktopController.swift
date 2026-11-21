@@ -82,6 +82,9 @@ final class DesktopController: ObservableObject {
     private var pointerTimer: Timer?
     private var heldButton: CGMouseButton?
     private let aiPointer = DesktopAIPointer()
+    private let cua = CuaDriver()
+    private let cuaDesktop: [String: Any] = ["target": ["kind": "desktop", "display_id": "primary"],
+                                             "delivery_mode": "foreground"]
     private let gestureFeedback = DesktopGestureFeedback()
     private var pointerPresentationDepth = 0
     private var canvasCursorVisible = false
@@ -275,6 +278,7 @@ final class DesktopController: ObservableObject {
     func stop(restoreDesktop: Bool = true) {
         cancelPointResult()
         stopped = true
+        cua.stop()
         keyboardBatchID = nil
         batchKeyboardTargetPID = nil
         pointerTimer?.invalidate()
@@ -502,6 +506,9 @@ final class DesktopController: ObservableObject {
             // The owner checks the task ID before accepting this observation.
             if let textCheckpoint { didEditText?(textCheckpoint, focusedText()) }
         }
+        // Cua 0.54 exposes only the primary desktop. Secondary displays, timed game
+        // inputs, curved drags and wheel modifiers retain their specific native adapters.
+        let cuaPointer = !gameInput && snapshot.displayID == CGMainDisplayID()
         var actionResult: String?
         switch kind {
         case "click", "double_click", "doubleclick":
@@ -510,7 +517,7 @@ final class DesktopController: ObservableObject {
             let count = kind == "click" ? 1 : 2
             let forceApplication = clickMethod == .application
             let expectedFrontmostPID = forceApplication ? NSWorkspace.shared.frontmostApplication?.processIdentifier : nil
-            try await movePointer(to: point, systemInput: forceApplication ? false : nil)
+            try await movePointer(to: point, systemInput: (forceApplication || cuaPointer) ? false : nil)
             lastInputPoint = point
             if forceApplication {
                 aiPointer.setPhase(.pressed)
@@ -534,6 +541,19 @@ final class DesktopController: ObservableObject {
                     actionResult = result.toolResult
                 } catch let error as IndependentInputError { throw DesktopError.invalidAction(error.localizedDescription) }
                 try await pause(0.05)
+            } else if cuaPointer {
+                let pixel = try CuaDriver.pixel(point, bounds: snapshot.displayBounds)
+                var args = cuaDesktop
+                args["x"] = pixel.x
+                args["y"] = pixel.y
+                args["button"] = button == .right ? "right" : button == .center ? "middle" : "left"
+                args["count"] = count
+                args["modifier"] = try PointerModifiers.parse(action["keys"]).map { $0.lowercased() }
+                try checkStopped()
+                aiPointer.setPhase(.pressed)
+                defer { aiPointer.setPhase(.idle) }
+                try await cua.call(.click, args)
+                if keyboardBatchID != nil { batchKeyboardTargetPID = NSWorkspace.shared.frontmostApplication?.processIdentifier }
             } else {
                 for index in 1...count {
                     try checkStopped()
@@ -552,32 +572,65 @@ final class DesktopController: ObservableObject {
             lastAction = t("Clicked", "Нажатие")
         case "move":
             let point = try actionPoint(action, snapshot: snapshot)
-            try await movePointer(to: point)
+            let useCua = cuaPointer && pointerModifiers.isEmpty
+            try await movePointer(to: point, systemInput: useCua ? false : nil)
+            if useCua {
+                var args = cuaDesktop
+                let pixel = try CuaDriver.pixel(point, bounds: snapshot.displayBounds)
+                args["x"] = pixel.x
+                args["y"] = pixel.y
+                try checkStopped()
+                try await cua.call(.move, args)
+            }
             lastInputPoint = point
             lastAction = t("Pointer moved", "Перемещение курсора")
         case "scroll":
             let scrollPoint: CGPoint
             if action["x"] != nil || action["y"] != nil { scrollPoint = try actionPoint(action, snapshot: snapshot) }
             else { scrollPoint = currentPointer() }
-            try await movePointer(to: scrollPoint)
+            let useCua = cuaPointer && pointerModifiers.isEmpty && snapshot.displayBounds.contains(scrollPoint)
+            try await movePointer(to: scrollPoint, systemInput: useCua ? false : nil)
             lastInputPoint = scrollPoint
             let dx = try integer(action["delta_x"] ?? action["scroll_x"] ?? 0, limit: 1200)
             let dy = try integer(action["delta_y"] ?? action["scroll_y"] ?? 0, limit: 1200)
             guard dx != 0 || dy != 0 else { throw DesktopError.invalidAction("пустая прокрутка") }
-            guard let event = CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 2,
-                                      wheel1: Int32(-dy), wheel2: Int32(-dx), wheel3: 0) else {
-                throw DesktopError.invalidAction("Не удалось создать событие прокрутки.")
+            if useCua {
+                let pixel = try CuaDriver.pixel(scrollPoint, bounds: snapshot.displayBounds)
+                for (value, negative, positive) in [(dx, "left", "right"), (dy, "up", "down")] where value != 0 {
+                    try checkStopped()
+                    var args = cuaDesktop
+                    args["x"] = pixel.x
+                    args["y"] = pixel.y
+                    args["direction"] = value < 0 ? negative : positive
+                    args["amount"] = max(1, Int((Double(abs(value)) / 32).rounded()))
+                    try await cua.call(.scroll, args)
+                }
+            } else {
+                guard let event = CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 2,
+                                          wheel1: Int32(-dy), wheel2: Int32(-dx), wheel3: 0) else {
+                    throw DesktopError.invalidAction("Не удалось создать событие прокрутки.")
+                }
+                event.location = scrollPoint
+                event.flags = pointerModifiers
+                event.post(tap: .cghidEventTap)
             }
-            event.location = scrollPoint
-            event.flags = pointerModifiers
-            event.post(tap: .cghidEventTap)
             lastAction = t("Scrolled", "Прокрутка")
         case "key", "keypress":
             try validateKeyboardTarget()
             if let point = lastInputPoint { try await movePointer(to: point, systemInput: false) }
             try validateKeyboardTarget()
             let keys = (action["keys"] as? [String]) ?? (action["key"] as? String).map { [$0] } ?? []
-            try pressKeys(keys)
+            guard !keys.isEmpty, keys.count <= 5 else { throw DesktopError.invalidAction("Укажите от 1 до 5 клавиш.") }
+            let aliases = ["command": "cmd", "meta": "cmd", "super": "cmd", "control": "ctrl", "alt": "option",
+                           "return": "enter", "esc": "escape", "kp_enter": "enter", "numpad_enter": "enter"]
+            let normalized = keys.map { aliases[$0.lowercased()] ?? $0.lowercased() }
+            var args = cuaDesktop
+            if normalized.count == 1 { args["key"] = normalized[0] }
+            else { args["keys"] = normalized }
+            try await cua.connect()
+            try checkStopped()
+            try validateKeyboardTarget()
+            try await cua.call(normalized.count == 1 ? .pressKey : .hotkey, args)
             lastAction = "Клавиши: \(keys.joined(separator: "+"))"
         case "type", "typing", "type_text":
             guard let text = action["text"] as? String, !text.isEmpty, text.count <= 4000 else { throw DesktopError.invalidAction("текст должен содержать от 1 до 4000 символов") }
@@ -600,27 +653,13 @@ final class DesktopController: ObservableObject {
                     try await pause(0.02)
                 }
             } else {
-                // Some native keyDown handlers consume only the first scalar.
-                // Keep short commands compatible without slowing long text.
-                let chunks = text.utf16.count <= 32 ? text.unicodeScalars.map { String($0) } : textChunks(text, count: 20)
-                for chunk in chunks {
-                    try checkStopped()
-                    try validateKeyboardTarget()
-                    let units = Array(chunk.utf16)
-                    let down = CGEvent(keyboardEventSource: nil, virtualKey: 0, keyDown: true)
-                    let up = CGEvent(keyboardEventSource: nil, virtualKey: 0, keyDown: false)
-                    down?.flags = []
-                    up?.flags = []
-                    units.withUnsafeBufferPointer { buffer in
-                        down?.keyboardSetUnicodeString(stringLength: units.count, unicodeString: buffer.baseAddress!)
-                        up?.keyboardSetUnicodeString(stringLength: units.count, unicodeString: buffer.baseAddress!)
-                    }
-                    if let down { DesktopInputOrigin.markKeyboardEvent(down) }
-                    if let up { DesktopInputOrigin.markKeyboardEvent(up) }
-                    down?.post(tap: .cghidEventTap)
-                    up?.post(tap: .cghidEventTap)
-                    try await pause(0.012)
-                }
+                try validateKeyboardTarget()
+                var args = cuaDesktop
+                args["text"] = text
+                try await cua.connect()
+                try checkStopped()
+                try validateKeyboardTarget()
+                try await cua.call(.typeText, args)
             }
             lastAction = "Ввод текста"
         case "drag":
@@ -630,6 +669,36 @@ final class DesktopController: ObservableObject {
             } else {
                 points = [try actionPoint(action, snapshot: snapshot),
                           try actionPoint(["x": action["to_x"] as Any, "y": action["to_y"] as Any], snapshot: snapshot)]
+            }
+            if cuaPointer && points.count == 2 {
+                let from = try CuaDriver.pixel(points[0], bounds: snapshot.displayBounds)
+                let to = try CuaDriver.pixel(points[1], bounds: snapshot.displayBounds)
+                var args = cuaDesktop
+                args["from_x"] = from.x
+                args["from_y"] = from.y
+                args["to_x"] = to.x
+                args["to_y"] = to.y
+                args["modifier"] = try PointerModifiers.parse(action["keys"]).map { $0.lowercased() }
+                args["duration_ms"] = 260
+                try await movePointer(to: points[0], systemInput: false)
+                aiPointer.setPhase(.dragging)
+                try await cua.connect()
+                try checkStopped()
+                heldButton = .left
+                let tracker = Timer(timeInterval: 1.0 / 30, repeats: true) { [weak self] _ in
+                    MainActor.assumeIsolated {
+                        guard let self, self.heldButton == .left else { return }
+                        self.aiPointer.drive(to: self.currentPointer())
+                    }
+                }
+                RunLoop.main.add(tracker, forMode: .common)
+                defer { tracker.invalidate(); aiPointer.setPhase(.idle) }
+                try await cua.call(.drag, args)
+                heldButton = nil
+                aiPointer.drive(to: points[1])
+                lastInputPoint = points[1]
+                lastAction = "Перетаскивание"
+                break
             }
             try await movePointer(to: points[0])
             heldButton = .left
@@ -986,62 +1055,7 @@ final class DesktopController: ObservableObject {
         event?.setIntegerValueField(.mouseEventClickState, value: Int64(count))
         event?.post(tap: .cghidEventTap)
     }
-    private func pressKeys(_ keys: [String]) throws {
-        guard !keys.isEmpty, keys.count <= 5 else { throw DesktopError.invalidAction("нужно от 1 до 5 клавиш") }
-        var flags: CGEventFlags = []
-        var codes: [CGKeyCode] = []
-        for key in keys {
-            switch key.uppercased() {
-            case "CMD", "COMMAND", "META", "SUPER": flags.insert(.maskCommand)
-            case "CTRL", "CONTROL": flags.insert(.maskControl)
-            case "ALT", "OPTION": flags.insert(.maskAlternate)
-            case "SHIFT": flags.insert(.maskShift)
-            default:
-                guard let code = Self.keyCodes[key.uppercased()] else { throw DesktopError.invalidAction("клавиша \(key.prefix(20)) не поддерживается") }
-                codes.append(code)
-            }
-        }
-        guard !codes.isEmpty else { throw DesktopError.invalidAction("укажите клавишу вместе с модификатором") }
-        for code in codes {
-            let event = CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: true)
-            event?.flags = flags
-            if let event { DesktopInputOrigin.markKeyboardEvent(event) }
-            event?.post(tap: .cghidEventTap)
-        }
-        for code in codes.reversed() {
-            let event = CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: false)
-            event?.flags = flags
-            if let event { DesktopInputOrigin.markKeyboardEvent(event) }
-            event?.post(tap: .cghidEventTap)
-        }
-    }
-    private static let keyCodes: [String: CGKeyCode] = [
-        "A":0,"S":1,"D":2,"F":3,"H":4,"G":5,"Z":6,"X":7,"C":8,"V":9,"B":11,"Q":12,"W":13,"E":14,"R":15,"Y":16,"T":17,
-        "1":18,"2":19,"3":20,"4":21,"6":22,"5":23,"=":24,"9":25,"7":26,"-":27,"8":28,"0":29,
-        "]":30,"O":31,"U":32,"[":33,"I":34,"P":35,"ENTER":36,"RETURN":36,"L":37,"J":38,"'":39,"K":40,";":41,"\\":42,",":43,"/":44,"N":45,"M":46,".":47,
-        "TAB":48,"SPACE":49,"`":50,"BACKSPACE":51,"ESC":53,"ESCAPE":53,"F1":122,"F2":120,"F3":99,"F4":118,"F5":96,"F6":97,"F7":98,"F8":100,"F9":101,"F10":109,"F11":103,"F12":111,
-        "HOME":115,"PAGEUP":116,"DELETE":117,"END":119,"PAGEDOWN":121,"LEFT":123,"RIGHT":124,"DOWN":125,"UP":126,
-        "+":69,"PLUS":69,"*":67,"MULTIPLY":67,"×":67,"DIVIDE":75,"÷":75,"MINUS":78,"EQUALS":81,"KP_ENTER":76,"NUMPAD_ENTER":76
-    ]
-    private func textChunks(_ text: String, count: Int) -> [String] {
-        var chunks: [String] = []
-        var current = ""
-        var length = 0
-        // Keep event payloads small and never split a UTF-16 surrogate pair.
-        for scalar in text.unicodeScalars {
-            let piece = String(scalar)
-            let units = piece.utf16.count
-            if length + units > count, !current.isEmpty {
-                chunks.append(current)
-                current = ""
-                length = 0
-            }
-            current += piece
-            length += units
-        }
-        if !current.isEmpty { chunks.append(current) }
-        return chunks
-    }
+
 
     private func draw(_ action: [String: Any], snapshot: DesktopSnapshot) async throws {
         let shape = (action["shape"] as? String ?? "rect").lowercased()

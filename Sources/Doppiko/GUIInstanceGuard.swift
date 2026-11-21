@@ -70,7 +70,7 @@ enum DoppikoCommandLine {
     static let guiLaunchOptions: Set<String> = ["--hotkey-launch"]
     static let diagnosticModes: Set<String> = [
         "--calculator-preview", "--audio-smoke", "--microphone-check", "--response-check", "--file-check", "--motor-coast-check", "--game-input-check", "--independent-input-check", "--independent-input-fixture", "--multi-gesture-check", "--gesture-capture-smoke",
-        "--driver-smoke", "--gesture-smoke", "--desktop-smoke", "--model-smoke", "--app-agent-smoke", "--web-reader-smoke", "--web-research-smoke", "--speech-output-check", "--greeting-smoke", "--computer-use-smoke", "--assistant-pointer-check",
+        "--driver-smoke", "--gesture-smoke", "--desktop-smoke", "--model-smoke", "--app-agent-smoke", "--web-reader-smoke", "--web-research-smoke", "--speech-output-check", "--greeting-smoke", "--computer-use-smoke", "--cua-driver-check", "--assistant-pointer-check",
         "--api-smoke", "--snapshot", "--screen-preview", "--wallpaper-preview", "--wallpaper-smoke", "--canvas-smoke", "--speech-transport-smoke", "--vision-smoke", "--trail-smoke", "--trail-capture-smoke", "--edit-memory-smoke", "--edit-memory-fixture"
     ]
 
@@ -78,6 +78,7 @@ enum DoppikoCommandLine {
     Doppiko: launch normally with no arguments.
     Background GUI launch: --hotkey-launch (the shortcut helper).
     Diagnostic modes: --calculator-preview, --audio-smoke,
+    --cua-driver-check (local embedded driver, display geometry and permission attribution; no input),
     --microphone-check (three short local recordings, deleted immediately; no API or playback),
     --response-check (offline streamed-client, citations and search-fee fixture; no network, keychain, microphone or screen),
     --file-check (moves and restores disposable temporary fixtures only; no user files or API),

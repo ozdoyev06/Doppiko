@@ -98,6 +98,7 @@ mkdir -p "$APP_STAGE/Contents/MacOS" "$APP_STAGE/Contents/Resources" "$APP_STAGE
 cp "$BIN_PATH" "$APP_STAGE/Contents/MacOS/Doppiko"
 cp "$HELPER_BIN" "$APP_STAGE/Contents/Helpers/DoppikoHotkeyHelper"
 cp "$WAKE_HELPER_BIN" "$APP_STAGE/Contents/Helpers/DoppikoWakeHelper"
+python3 "$PROJECT_ROOT/scripts/setup-cua-driver.py" "$APP_STAGE/Contents/Helpers/cua-driver"
 cp "$PROJECT_ROOT/Info.plist" "$APP_STAGE/Contents/Info.plist"
 /usr/bin/plutil -lint "$APP_STAGE/Contents/Info.plist"
 
@@ -120,6 +121,8 @@ cp "$ICON_CACHE" "$APP_STAGE/Contents/Resources/AppIcon.icns"
 /usr/bin/codesign --force --sign "$SIGN_IDENTITY" --timestamp=none \
     --identifier app.doppiko.hotkey-helper "$APP_STAGE/Contents/Helpers/DoppikoHotkeyHelper"
 /usr/bin/codesign --force --sign "$SIGN_IDENTITY" --timestamp=none --identifier app.doppiko.wake-helper "$APP_STAGE/Contents/Helpers/DoppikoWakeHelper"
+/usr/bin/codesign --force --sign "$SIGN_IDENTITY" --timestamp=none --identifier app.doppiko.cua-driver "$APP_STAGE/Contents/Helpers/cua-driver"
+/usr/bin/codesign --verify --strict "$APP_STAGE/Contents/Helpers/cua-driver"
 /usr/bin/codesign --force --sign "$SIGN_IDENTITY" --timestamp=none "$APP_STAGE"
 /usr/bin/codesign --verify --strict "$APP_STAGE/Contents/Helpers/DoppikoHotkeyHelper"
 /usr/bin/codesign --verify --strict --verbose=1 "$APP_STAGE"
