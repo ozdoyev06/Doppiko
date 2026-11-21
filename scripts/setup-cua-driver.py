@@ -6,7 +6,7 @@ import os
 from pathlib import Path
 import platform
 import shutil
-import subprocess
+import struct
 import tarfile
 import tempfile
 import urllib.request
@@ -37,17 +37,36 @@ def install(output, architecture):
             if not verified(temp / "release"):
                 raise ValueError("Cua Driver release checksum mismatch")
             os.replace(temp / "release", archive)
+        # The pinned release is a FAT_MAGIC Mach-O. Stream just the requested
+        # slice to staging instead of materializing two extra executable copies.
+        output.parent.mkdir(parents=True, exist_ok=True)
+        cpu_type = {"arm64": 0x0100000C, "x86_64": 0x01000007}[architecture]
         with tarfile.open(archive, "r:gz") as bundle:
             member = bundle.getmember("cua-driver")
             if not member.isfile():
                 raise ValueError("Cua Driver executable is missing")
-            with bundle.extractfile(member) as source, (temp / "universal").open("wb") as target:
-                shutil.copyfileobj(source, target)
-        subprocess.run(["/usr/bin/lipo", str(temp / "universal"), "-thin", architecture,
-                        "-output", str(temp / "cua-driver")], check=True)
-        (temp / "cua-driver").chmod(0o755)
-        output.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(temp / "cua-driver", output)
+            with bundle.extractfile(member) as source:
+                magic, count = struct.unpack(">II", source.read(8))
+                if magic != 0xCAFEBABE or count != 2:
+                    raise ValueError("Unexpected Cua Driver executable format")
+                slices = [struct.unpack(">IIIII", source.read(20)) for _ in range(count)]
+                _, _, offset, size, _ = next(row for row in slices if row[0] == cpu_type)
+                if offset < source.tell() or size == 0 or offset + size > member.size:
+                    raise ValueError("Invalid Cua Driver architecture slice")
+                source.seek(offset)
+                with tempfile.TemporaryDirectory(dir=output.parent) as stage:
+                    binary = Path(stage) / "cua-driver"
+                    with binary.open("wb") as target:
+                        remaining = size
+                        while remaining:
+                            chunk = source.read(min(remaining, 1024 * 1024))
+                            if not chunk:
+                                raise EOFError("Truncated Cua Driver binary")
+                            target.write(chunk)
+                            remaining -= len(chunk)
+                    binary.chmod(0o755)
+                    os.replace(binary, output)
+
 
 
 if __name__ == "__main__":

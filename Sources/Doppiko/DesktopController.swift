@@ -589,7 +589,9 @@ final class DesktopController: ObservableObject {
             if action["x"] != nil || action["y"] != nil { scrollPoint = try actionPoint(action, snapshot: snapshot) }
             else { scrollPoint = currentPointer() }
             let useCua = cuaPointer && pointerModifiers.isEmpty && snapshot.displayBounds.contains(scrollPoint)
-            try await movePointer(to: scrollPoint, systemInput: useCua ? false : nil)
+            // AppKit routes wheel input through the hovered view. Moving the real
+            // pointer also establishes the flags for this scroll after a modified wheel.
+            try await movePointer(to: scrollPoint)
             lastInputPoint = scrollPoint
             let dx = try integer(action["delta_x"] ?? action["scroll_x"] ?? 0, limit: 1200)
             let dy = try integer(action["delta_y"] ?? action["scroll_y"] ?? 0, limit: 1200)
