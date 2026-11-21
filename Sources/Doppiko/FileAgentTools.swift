@@ -17,17 +17,18 @@ struct FileAgentRequest: Codable, Sendable {
     var transactionID: String?
     var offset: Int
     var limit: Int
+    var smallestFirst: Bool
 
     init(action: FileAgentAction, location: FileAgentLocation = .desktop, path: String = "", paths: [String] = [],
          destinationLocation: FileAgentLocation? = nil, destinationFolder: String = "",
-         createDestinationFolder: Bool = false, transactionID: String? = nil, offset: Int = 0, limit: Int = 50) {
+         createDestinationFolder: Bool = false, transactionID: String? = nil, offset: Int = 0, limit: Int = 50, smallestFirst: Bool = false) {
         self.action = action; self.location = location; self.path = path; self.paths = paths
         self.destinationLocation = destinationLocation ?? location; self.destinationFolder = destinationFolder
         self.createDestinationFolder = createDestinationFolder; self.transactionID = transactionID
-        self.offset = offset; self.limit = limit
+        self.offset = offset; self.limit = limit; self.smallestFirst = smallestFirst
     }
     private enum CodingKeys: String, CodingKey {
-        case action, location, path, paths, destinationLocation, destinationFolder, createDestinationFolder, transactionID, offset, limit
+        case action, location, path, paths, destinationLocation, destinationFolder, createDestinationFolder, transactionID, offset, limit, smallestFirst
     }
     init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
@@ -40,7 +41,8 @@ struct FileAgentRequest: Codable, Sendable {
             createDestinationFolder: try values.decodeIfPresent(Bool.self, forKey: .createDestinationFolder) ?? false,
             transactionID: try values.decodeIfPresent(String.self, forKey: .transactionID),
             offset: try values.decodeIfPresent(Int.self, forKey: .offset) ?? 0,
-            limit: try values.decodeIfPresent(Int.self, forKey: .limit) ?? 50)
+            limit: try values.decodeIfPresent(Int.self, forKey: .limit) ?? 50,
+            smallestFirst: try values.decodeIfPresent(Bool.self, forKey: .smallestFirst) ?? false)
     }
     init(arguments: [String: Any]) throws {
         self = try JSONDecoder().decode(Self.self, from: JSONSerialization.data(withJSONObject: arguments))
@@ -93,6 +95,7 @@ enum FileAgentTools {
                 "destinationFolder": ["type": "string", "description": "Relative destination folder; empty means that location root."],
                 "createDestinationFolder": ["type": "boolean"],
                 "offset": ["type": "integer", "minimum": 0, "description": "List pagination offset. Start at 0, then use the returned nextOffset."],
+                "smallestFirst": ["type": "boolean", "description": "For list: rank visible regular files by byte size across the whole folder before pagination. Use for smallest-file demonstrations."],
                 "limit": ["type": "integer", "minimum": 50, "maximum": 200, "description": "List page size; defaults to 50."],
                 "transactionID": ["type": "string", "description": "Returned move transaction to undo; omit to undo the latest completed move."]
             ],

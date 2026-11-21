@@ -888,6 +888,9 @@ final class AppModel: ObservableObject {
                             activeInstructions += "\nFor a narrated demonstration, speak one connected explanation across a short sequence of gestures. Emit its public commentary and the tool call in the same response. Batch related points and strokes on the current frame. Keep executing while speech plays. Do not announce individual actions or read their labels. Describe only what current evidence supports."
                         }
                     }
+                    if visual.requestsVisualMark {
+                        activeInstructions += "\nGive a grounded demonstration. For each named object, locate its actual visible row or icon on the latest screen and use desktop_action point with a short text label and a say sentence in the user’s language. The cursor holds on that object through that sentence. For comparisons use distinct targets in sequence, preferably a batch if the layout is stable. Put the explanation in say, skip separate spoken commentary and close briefly. For file sizes use actual bytes from file_action list for the relevant directory or confirmed Finder Size values; match each filename to its visible row. Exclude folders and links from regular-file size rankings. For small files in a supported folder, use file_action list with smallestFirst=true so byte sizes are ranked before pagination. When Finder has to scroll or change folders, inspect a fresh frame before pointing. If the file is missing or obscured, do not guess its coordinates."
+                    }
                     var previewCanvas: (@MainActor ([CanvasShape]) -> Void)?
                     if needsCanvasCreation {
                         previewCanvas = { [weak self] (shapes: [CanvasShape]) in
@@ -910,6 +913,7 @@ final class AppModel: ObservableObject {
                         guard let self, self.operationID == token, self.soundEnabled else { return }
                         guard !holdFinalSpeech || update.phase == .commentary else { return }
                         if computerAvailable && update.phase == .commentary {
+                            guard !visual.presentsFileSizes else { return }
                             self.streamedPlayer.beginGestureBuffering()
                             self.answerSpeech?.narrate(update)
                         } else { self.answerSpeech?.receive(update) }
@@ -1363,8 +1367,20 @@ final class AppModel: ObservableObject {
                             self.lastActionKind = call.arguments["action"] as? String ?? "unknown"
                             self.writeDiagnostics(capture:"executing native action")
                             do {
+                                if visual.presentsFileSizes {
+                                    let rows = call.arguments["actions"] as? [[String: Any]] ?? [call.arguments]
+                                    for row in rows where (row["type"] ?? row["action"]) as? String == "point" {
+                                        guard let phrase = row["say"] as? String, !phrase.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                                            throw DesktopError.invalidAction("Attach a say sentence with the actual filename and verified size to each point before showing these files.")
+                                        }
+                                    }
+                                }
                                 if let execute = self.desktopAction { result = try await execute(call.arguments, screen) }
-                                else { result = try await self.desktop.perform(call.arguments, snapshot: screen, gameInput: focusedGame) }
+                                else {
+                                    result = try await self.desktop.perform(call.arguments, snapshot: screen, gameInput: focusedGame) { phrase in
+                                        try await self.explainVisiblePoint(phrase, token: token)
+                                    }
+                                }
                                 let leaves = self.lastActionKind == "batch" ? (call.arguments["actions"] as? [[String: Any]] ?? []) : [call.arguments]
                                 if leaves.contains(where: { ["point", "draw"].contains((($0["type"] ?? $0["action"]) as? String ?? "").lowercased()) }) {
                                     visibleMarkDelivered = true
@@ -1958,6 +1974,24 @@ final class AppModel: ObservableObject {
             })
         answerSpeech = coordinator
         return coordinator
+    }
+
+    private func explainVisiblePoint(_ phrase: String, token: UUID) async throws {
+        guard soundEnabled, let voice = answerSpeech, voice.operationID == token else { return }
+        let window = foregroundWindowID()
+        streamedPlayer.beginGestureBuffering()
+        voice.narrate(.init(requestID: token, itemID: UUID().uuidString, phase: .commentary,
+                            text: phrase, isItemComplete: true))
+        while !voice.isCancelled, !voice.hasFailed,
+              voice.isSynthesizing || streamedPlayer.hasQueuedPlayback || player?.isPlaying == true {
+            try check(token)
+            if let window, foregroundWindowID() != window {
+                cancelVoice()
+                _ = startAnswerSpeech(token: token, voice: voice.voice)
+                throw DesktopError.invalidAction("Window changed during the demonstration. Inspect the new screen and locate the remaining items again.")
+            }
+            try await Task.sleep(for: .milliseconds(60))
+        }
     }
 
     private func finishAnswerSpeech(_ text: String, token: UUID, voice: String) async {
@@ -2592,7 +2626,7 @@ final class AppModel: ObservableObject {
             "button":["type":"string", "enum":["left","right","middle"]],
             "click_method":["type":"string", "enum":["auto","application"], "description":"For action=click only. auto uses real native system mouse input with the selected cursor appearance. application sends a guarded pixel click directly to the foreground app without moving the physical cursor. Use after inspecting an uncertain previous action, or for exact caret placement. Neither method bypasses protected/disabled targets."],
             "keys":["type":"array", "items":["type":"string"], "minItems":1, "maxItems":5, "description":"For key: a simultaneous chord. For click/move/drag/scroll: optional modifier keys only (CMD, CTRL, ALT, SHIFT); scoped to this action."],
-            "text":["type":"string"], "name":["type":"string"],
+            "text":["type":"string"], "say":["type":"string", "maxLength":240, "description":"Only for point: spoken sentence about the object at x,y, delivered while the pointer stays on it."], "name":["type":"string"],
             "shape":["type":"string", "enum":["rect","circle","arrow","path","text"]],
             "points":["type":"array", "items":point, "minItems":2, "maxItems":64],
             "path":["type":"array", "items":point, "minItems":2, "maxItems":64]

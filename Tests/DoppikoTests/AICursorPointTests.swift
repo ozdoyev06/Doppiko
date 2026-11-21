@@ -6,6 +6,28 @@ import XCTest
 
 final class AICursorPointTests: XCTestCase {
     @MainActor
+    func testSpokenComparisonUsesEachVisibleTargetInSequence() async throws {
+        _ = NSApplication.shared
+        guard !DesktopPermissions.screenLocked, NSScreen.main != nil else { throw XCTSkip("A visible Mac desktop is required") }
+        let screen = DesktopSnapshot(jpegData: Data(), width: 1000, height: 800,
+            displayBounds: CGDisplayBounds(CGMainDisplayID()), displayID: CGMainDisplayID(), cursor: .zero, trail: [], capturedAt: Date())
+        let desktop = DesktopController()
+        desktop.beginTask()
+        defer { desktop.stop(restoreDesktop: false) }
+        let phrases = ["notes.txt — 128 байт.", "draft.txt — 512 байт, в четыре раза больше."]
+        let steps: [[String: Any]] = [
+            ["action": "point", "x": 420, "y": 350, "say": phrases[0]],
+            ["action": "point", "x": 420, "y": 400, "say": phrases[1]]
+        ]
+        var heard: [String] = []
+        _ = try await desktop.perform(["action": "batch", "actions": steps], snapshot: screen) { phrase in
+            XCTAssertTrue(desktop.hasAICursor)
+            heard.append(phrase)
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        XCTAssertEqual(heard, phrases)
+    }
+    @MainActor
     func testRenderedTipReachesLowerHalfOfDisplay() throws {
         _ = NSApplication.shared
         guard !DesktopPermissions.screenLocked, NSScreen.main != nil else { throw XCTSkip("A visible Mac desktop is required") }

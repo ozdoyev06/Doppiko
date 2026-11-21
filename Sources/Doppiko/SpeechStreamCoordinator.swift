@@ -72,6 +72,7 @@ final class SpeechStreamCoordinator {
         worker = nil
     }
 
+    var isSynthesizing: Bool { worker != nil }
     private var commentary: [String] = []
     func narrate(_ update: AISpeechTextUpdate) {
         guard update.phase == .commentary, update.isItemComplete, !finalized, queue.count < 4 else { return }

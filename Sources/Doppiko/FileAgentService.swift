@@ -61,12 +61,17 @@ actor FileAgentService {
         var entries: [FileAgentEntry] = []
         for item in items {
             guard let identity = try io(request.location, { try Self.identity(item) }) else { continue }
+            if request.smallestFirst && identity.kind != UInt32(S_IFREG) { continue }
             let prefix = try relative(request.path, allowRoot: true)
             entries.append(.init(name: item.lastPathComponent,
                 relativePath: prefix.isEmpty ? item.lastPathComponent : prefix + "/" + item.lastPathComponent,
                 isDirectory: identity.kind == UInt32(S_IFDIR), isSymbolicLink: identity.kind == UInt32(S_IFLNK), size: identity.size))
         }
-        entries.sort { $0.isDirectory != $1.isDirectory ? $0.isDirectory : $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+        entries.sort {
+            if request.smallestFirst, $0.size != $1.size { return $0.size < $1.size }
+            if $0.isDirectory != $1.isDirectory { return $0.isDirectory }
+            return $0.name.localizedStandardCompare($1.name) == .orderedAscending
+        }
         let start = min(request.offset, entries.count)
         let proposedEnd = start + min(request.limit, entries.count - start)
         var page: [FileAgentEntry] = []

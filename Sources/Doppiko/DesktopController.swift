@@ -407,7 +407,7 @@ final class DesktopController: ObservableObject {
         return snapshot
     }
 
-    func perform(_ action: [String: Any], snapshot: DesktopSnapshot, gameInput: Bool = false) async throws -> String {
+    func perform(_ action: [String: Any], snapshot: DesktopSnapshot, gameInput: Bool = false, explainPoint: (@MainActor (String) async throws -> Void)? = nil) async throws -> String {
         try checkStopped()
         // A cancellation between mouse-down and mouse-up must never leave a
         // synthetic button held in another application.
@@ -456,7 +456,7 @@ final class DesktopController: ObservableObject {
             var results: [String] = []
             for (index, subaction) in actions.enumerated() {
                 try checkStopped()
-                do { results.append(try await perform(subaction, snapshot: snapshot, gameInput: gameInput)) }
+                do { results.append(try await perform(subaction, snapshot: snapshot, gameInput: gameInput, explainPoint: explainPoint)) }
                 catch let error as DesktopError {
                     switch error {
                     case .invalidCoordinates, .invalidAction, .appNotFound:
@@ -497,6 +497,10 @@ final class DesktopController: ObservableObject {
             try await pause(AICursorPointPolicy.dwellDuration)
             guard aiPointer.isVisible, let tip = aiPointer.presentedTip, hypot(tip.x-point.x, tip.y-point.y) <= 2 else {
                 throw DesktopError.invalidAction("Cursor did not visibly reach the requested location. Inspect the current display.")
+            }
+            if let phrase = action["say"] as? String, !phrase.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                try await explainPoint?(phrase)
+                try checkStopped()
             }
             retainPointResult()
             lastAction = t("Indicated", "Показываю")

@@ -3,7 +3,7 @@ import XCTest
 
 final class VisualRequestContextTests: XCTestCase {
     func testRequestToShowAnObjectOnScreenRequiresAVisibleGesture() {
-        for request in ["Покажи дорогу", "Показать дорого", "Можешь мне показать дороги?", "Добика, покажи здесь дороги.", "Покажи дорогу на экране", "На экране показать дорогу", "Show the road on my screen"] {
+        for request in ["Покажи файлы которые мало весят", "Compare these files by size", "Покажи дорогу", "Показать дорого", "Можешь мне показать дороги?", "Добика, покажи здесь дороги.", "Покажи дорогу на экране", "На экране показать дорогу", "Show the road on my screen"] {
             XCTAssertTrue(VisualRequestContext(request: request).requestsAnnotation)
         }
         XCTAssertFalse(VisualRequestContext(request: "Что на экране?").requestsAnnotation)

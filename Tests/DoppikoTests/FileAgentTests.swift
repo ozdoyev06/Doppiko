@@ -15,6 +15,18 @@ final class FileAgentTests: XCTestCase {
         fixture = nil
     }
 
+    func testSmallestFileRankingPrecedesPaginationAndSkipsFolders() async throws {
+        let service = fixture.service()
+        _ = await service.execute(.init(action: .create_folder, path: "folder"))
+        for i in 0..<55 { try fixture.write("big-\(i)", in: .desktop, text: "abcd") }
+        try fixture.write("z-small", in: .desktop, text: "x")
+        let page = await service.execute(.init(action: .list, smallestFirst: true))
+        XCTAssertEqual(page.entries.first?.name, "z-small")
+        XCTAssertEqual(page.entries.first?.size, 1)
+        XCTAssertEqual(page.totalCount, 56)
+        XCTAssertFalse(page.entries.contains(where: \.isDirectory))
+    }
+
     func testListAndCreateFolderUseOnlyTheRequestedRoot() async throws {
         try fixture.write("desktop-only.txt", in: .desktop, text: "desktop")
         try fixture.write("documents-only.txt", in: .documents, text: "documents")

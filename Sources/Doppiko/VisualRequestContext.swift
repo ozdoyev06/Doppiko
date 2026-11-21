@@ -6,6 +6,7 @@ struct VisualRequestContext: Equatable {
     enum Scope: Equatable { case unspecified, screen, wallpaper }
 
     let scope: Scope
+    let presentsFileSizes: Bool
     let requestsAnnotation: Bool
     let isReferentialFollowup: Bool
     let priorUserReference: String?
@@ -13,6 +14,7 @@ struct VisualRequestContext: Equatable {
     init(request: String, recentMessages: [ChatMessage] = []) {
         let current = Self.normalized(request)
         let explicitScope = Self.scope(of: current)
+        presentsFileSizes = Self.fileSizePresentation(current)
         requestsAnnotation = Self.annotationRequested(in: current)
         isReferentialFollowup = requestsAnnotation && Self.refersBack(current)
 
@@ -74,6 +76,15 @@ struct VisualRequestContext: Equatable {
         return .unspecified
     }
 
+    private static func fileSizePresentation(_ text: String) -> Bool {
+        let tokens = words(text)
+        let files = tokens.contains { $0.hasPrefix("файл") || ["file", "files"].contains($0) }
+        let fileSize = tokens.contains { word in
+            ["вес", "размер", "меньш", "больш", "мал", "легк", "небольш", "крупн", "small", "larg", "size"].contains { word.hasPrefix($0) }
+        }
+        return files && fileSize && tokens.contains { ["покажи", "покажите", "показать", "show", "сравни", "сравните", "compare"].contains($0) }
+    }
+
     private static func annotationRequested(in text: String) -> Bool {
         guard !["не рисуй", "не показывай", "не обводи", "не выделяй", "не надо", "не нужно", "без стрел", "without arrows", "do not", "don't", "dont"].contains(where: text.contains) else { return false }
         guard !["как ", "что значит ", "что означает ", "how to ", "what is ", "what does "].contains(where: text.hasPrefix) else { return false }
@@ -89,6 +100,7 @@ struct VisualRequestContext: Equatable {
         let phrase = tokens.joined(separator: " ")
         let show = tokens.contains("покажи") || tokens.contains("покажите") || tokens.contains("показать")
             || englishCommand(["show", "point"])
+        if fileSizePresentation(text) { return true }
         if show, let last = tokens.last, ["дорогу", "дороги", "road", "roads"].contains(last) { return true }
         if ["покажи дорого", "показать дорого"].contains(phrase) { return true }
         if show && scope(of: text) != .wallpaper && (phrase.contains("на экране") || phrase.contains("on screen") || phrase.contains("on the screen") || phrase.contains("on my screen")) { return true }
