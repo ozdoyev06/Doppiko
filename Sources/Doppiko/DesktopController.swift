@@ -419,6 +419,11 @@ final class DesktopController: ObservableObject {
             }
         }
         let kind = ((action["type"] ?? action["action"]) as? String ?? "").lowercased()
+        let indicatedPoint: CGPoint?
+        if kind == "point" {
+            guard let x = number(action["x"]), let y = number(action["y"]) else { throw DesktopError.invalidCoordinates }
+            indicatedPoint = try snapshot.annotationPoint(x: x, y: y)
+        } else { indicatedPoint = nil }
         let clickMethod = try NativeApplicationInputPolicy.clickMethod(action["click_method"], action: kind)
         let previousModifiers = pointerModifiers
         if ["click", "double_click", "doubleclick", "move", "scroll", "drag"].contains(kind) {
@@ -482,8 +487,7 @@ final class DesktopController: ObservableObject {
             lastAction = "Подсказка на экране"
             return "A temporary screen annotation is visible."
         }
-        if kind == "point" {
-            let point = try actionPoint(action, snapshot: snapshot)
+        if let point = indicatedPoint {
             if let value = action["text"], !(value is String) { throw DesktopError.invalidAction("point text must be a short string") }
             let supplied = AICursorCaptionPolicy.text(action["text"] as? String ?? "")
             aiPointer.clearCaption()
@@ -491,7 +495,7 @@ final class DesktopController: ObservableObject {
             aiPointer.showCaption(text: supplied.isEmpty ? t("Here", "Вот здесь") : supplied, kind: .result)
             aiPointer.indicate()
             try await pause(AICursorPointPolicy.dwellDuration)
-            guard aiPointer.isVisible, let tip = aiPointer.position, hypot(tip.x-point.x, tip.y-point.y) <= 2 else {
+            guard aiPointer.isVisible, let tip = aiPointer.presentedTip, hypot(tip.x-point.x, tip.y-point.y) <= 2 else {
                 throw DesktopError.invalidAction("Cursor did not visibly reach the requested location. Inspect the current display.")
             }
             retainPointResult()

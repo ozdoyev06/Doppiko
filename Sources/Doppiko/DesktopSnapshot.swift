@@ -57,7 +57,7 @@ struct DesktopSnapshot {
             }
         } else if let loop = loopBounds {
             description += "The most recent completed CLOSED LOOP covers: \(rectText(loop)). This loop remains the indicated region even if I paused speaking or moved the cursor after circling. The approach/travel stroke before that loop is not its boundary. "
-        } else { description += "No closed loop detected; use the release cursor as the pointing location. " }
+        } else { description += "No closed loop detected. The release cursor is context for deictic requests such as 'here'. For a named object, locate the object itself in the full screenshot; the current mouse position is not its location. " }
         description += "Timed selected gesture samples (seconds since hold began): [\(points)]. "
         for (index, image) in allFocusImages.enumerated() {
             let region = image.region
@@ -66,6 +66,12 @@ struct DesktopSnapshot {
             description += "The \(label) image is an unmarked high-resolution zoom\(objects) of original screen pixels covering FULL-image rectangle [\(rectText(region))]. It has no gesture paint hiding the target. Convert back to FULL-image coordinates: fullX=\(String(format: "%.2f", region.minX))+normalizedZoomX*\(String(format: "%.2f", region.width)); fullY=\(String(format: "%.2f", region.minY))+normalizedZoomY*\(String(format: "%.2f", region.height)). Never send raw zoom-image pixel coordinates to desktop actions. "
         }
         return description
+    }
+    func annotationPoint(x: Double, y: Double) throws -> CGPoint {
+        if (0...1).contains(x), (0...1).contains(y), x != x.rounded() || y != y.rounded() {
+            throw DesktopError.invalidAction("These look like normalized coordinates. Inspect the full screenshot and return the object's location in pixels on the " + String(width) + " × " + String(height) + " frame.")
+        }
+        return try globalPoint(x: x, y: y)
     }
     func globalPoint(x: Double, y: Double) throws -> CGPoint {
         guard x.isFinite, y.isFinite, width > 0, height > 0,

@@ -52,6 +52,11 @@ final class DesktopAIPointer {
     private var coversSystemCursor = false
     private var systemCursorHidden = false
     private(set) var position: CGPoint?
+    var presentedTip: CGPoint? {
+        guard let panel, panel.isVisible, let view = pointerView, view.window === panel else { return nil }
+        let screenPoint = panel.convertPoint(toScreen: view.convert(view.tip, to: nil))
+        return CGPoint(x: screenPoint.x, y: CGDisplayBounds(CGMainDisplayID()).height - screenPoint.y)
+    }
     var isVisible: Bool { active && panel?.isVisible == true }
     var hardwareCursorRestored: Bool { !systemCursorHidden }
 
@@ -468,7 +473,7 @@ final class AIPointerView: NSView {
     private static let birdPigment = pigment(bird?.cgImage(forProposedRect: nil, context: nil, hints: nil))
     static let captionFont = NSFont.systemFont(ofSize: 10.5, weight: .medium)
     private var preferences = AICursorPreferences()
-    private var tip = CGPoint(x: 8, y: 8)
+    fileprivate var tip = CGPoint(x: 8, y: 8)
     private var caption = ""
     private var captionFrame: CGRect?
     private var captionTargetOpacity: CGFloat = 0

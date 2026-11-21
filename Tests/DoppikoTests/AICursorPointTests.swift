@@ -1,9 +1,32 @@
+import AppKit
 import CoreGraphics
 import Foundation
 import XCTest
 @testable import Doppiko
 
 final class AICursorPointTests: XCTestCase {
+    @MainActor
+    func testRenderedTipReachesLowerHalfOfDisplay() throws {
+        _ = NSApplication.shared
+        guard !DesktopPermissions.screenLocked, NSScreen.main != nil else { throw XCTSkip("A visible Mac desktop is required") }
+        let bounds = CGDisplayBounds(CGMainDisplayID())
+        let target = CGPoint(x: bounds.midX, y: bounds.minY + bounds.height * 0.75)
+        let pointer = DesktopAIPointer()
+        pointer.begin(at: CGPoint(x: bounds.minX + 50, y: bounds.minY + 50), reducedMotion: true)
+        defer { pointer.end(immediate: true) }
+        pointer.drive(to: target)
+        let shown = try XCTUnwrap(pointer.presentedTip)
+        XCTAssertEqual(shown.x, target.x, accuracy: 2)
+        XCTAssertEqual(shown.y, target.y, accuracy: 2)
+    }
+    func testFractionalUnitCoordinatesCannotIndicateTheScreenCorner() throws {
+        let shot = DesktopSnapshot(jpegData: Data(), width: 1280, height: 800,
+            displayBounds: CGRect(x: -1440, y: 50, width: 1440, height: 900),
+            displayID: 2, cursor: .zero, trail: [], capturedAt: Date())
+        XCTAssertThrowsError(try shot.annotationPoint(x: 0.5, y: 0.75))
+        XCTAssertEqual(try shot.annotationPoint(x: 640, y: 600), CGPoint(x: -720, y: 725))
+        XCTAssertEqual(try shot.annotationPoint(x: 0, y: 0), CGPoint(x: -1440, y: 50))
+    }
     func testIndicationIsFiniteRestrainedAndNeverDisplacesThePointingTip() {
         let tip = CGPoint(x: 304, y: 208)
         for time in [0.0, 0.075, 0.15, 0.225, 0.30, 1, -1, .nan, .infinity] {
