@@ -89,7 +89,7 @@ struct VisualRequestContext: Equatable {
         let phrase = tokens.joined(separator: " ")
         let show = tokens.contains("покажи") || tokens.contains("покажите") || tokens.contains("показать")
             || englishCommand(["show", "point"])
-        if show && (phrase.contains("на экране") || phrase.contains("on screen") || phrase.contains("on the screen") || phrase.contains("on my screen")) { return true }
+        if show && scope(of: text) != .wallpaper && (phrase.contains("на экране") || phrase.contains("on screen") || phrase.contains("on the screen") || phrase.contains("on my screen")) { return true }
         if show && tokens.contains(where: { ["курсором", "указателем", "cursor", "pointer"].contains($0) }) { return true }
         if ["покажи где", "покажите где"].contains(where: phrase.contains) { return true }
         // Showing a particular target ON the wallpaper asks for a visual mark;
