@@ -2176,13 +2176,23 @@ final class AppModel: ObservableObject {
         return false
     }
 
-    func newConversation() { invalidateOperation(); activeConversationID = nil; conversationMemory = .init(); messages = [Self.welcomeMessage(language: profile.language)]; draft = ""; isConversationVisible = true; persistHistory() }
-    func openSession(_ session: Conversation) {
+    func newConversation(showCompanion: Bool = true) {
+        invalidateOperation()
+        activeConversationID = nil
+        conversationMemory = .init()
+        messages = [Self.welcomeMessage(language: profile.language)]
+        draft = ""
+        if showCompanion { isConversationVisible = true }
+        persistHistory()
+    }
+    func openSession(_ session: Conversation, showCompanion: Bool = true) {
         guard sessions.contains(where: { $0.id == session.id }) else { return }
         invalidateOperation()
         guard let stored = sessions.first(where: { $0.id == session.id }) else { return }
         activeConversationID = stored.id; messages = stored.messages; conversationMemory = stored.memory
-        draft = ""; page = .home; isConversationVisible = true; persistHistory()
+        draft = ""; page = .home
+        if showCompanion { isConversationVisible = true }
+        persistHistory()
     }
     func deleteSession(_ session: Conversation) {
         if activeConversationID == session.id { invalidateOperation(saveConversation: false); activeConversationID = nil; conversationMemory = .init(); messages = [Self.welcomeMessage(language: profile.language)]; draft = "" }

@@ -186,7 +186,14 @@ struct TopCompanionView: View {
                     Text(status).font(DoppikoTheme.font(19, weight: .medium)).tracking(-0.45)
                 }
             } else {
-                VoiceLens(model: model, compact: true)
+                if let recent = model.sessions.first {
+                    Button { model.openSession(recent) } label: {
+                        Label(recent.title, systemImage: "clock").lineLimit(1)
+                    }.buttonStyle(.plain).font(DoppikoTheme.font(13)).help(model.ui("Open recent chat", "Открыть недавний чат"))
+                } else {
+                    VoiceShortcutKeys(chord: model.activationChord)
+                        .help(model.ui("Hold to speak", "Удерживайте для записи"))
+                }
                 if !model.isKeyConfigured {
                     Button(model.ui("Connect OpenAI", "Подключить OpenAI")) { openSettings() }
                         .buttonStyle(DoppikoButtonStyle(primary: true))
@@ -273,8 +280,7 @@ private struct CompanionLiquidLayer: View {
         ZStack {
             if !opaque { shape.fill(.thinMaterial) }
             shape.fill(Color(hex: 0x101215).opacity(opaque ? 1 : 0.78))
-            shape.fill(LinearGradient(colors: [.white.opacity(0.045 + 0.08 * Double(motion.sample.reveal)), .clear],
-                                      startPoint: .topLeading, endPoint: .bottomTrailing))
+
         }
 
     }

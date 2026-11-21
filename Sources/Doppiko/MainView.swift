@@ -8,7 +8,8 @@ struct MainView: View {
     @State private var historySearch = ""
     @State private var confirmClear = false
     @State private var advanced = false
-    @Namespace private var navigation
+    @AppStorage("doppiko.sidebar.visible") private var sidebarVisible = true
+    @Environment(\.accessibilityReduceTransparency) private var opaqueSidebar
 
     var body: some View {
         Group {
@@ -38,78 +39,121 @@ struct MainView: View {
     }
 
     private var shell: some View {
-        VStack(spacing: 0) {
-            header
-            APICooldownBanner(model: model).padding(.horizontal, 30)
-            if model.page == .home {
-                ChatTranscript(model: model, showCooldown: false) { model.page = .settings }
-                ChatComposer(model: model)
-            } else {
-                ScrollView {
-                    Group {
-                        switch model.page {
-                        case .history: history
-                        case .addons: AddonsView(model: model)
-                        default: settings
-                        }
+        HStack(spacing: 0) {
+            if sidebarVisible { sidebar }
+            VStack(spacing: 0) {
+                header
+                APICooldownBanner(model: model).padding(.horizontal, 24)
+                if model.page == .home {
+                    if emptyChat {
+                        Spacer(minLength: 8)
+                        VStack(alignment: .leading, spacing: 18) {
+                            Text(model.ui("New request", "Новый запрос"))
+                                .font(DoppikoTheme.font(28, weight: .medium)).tracking(-0.8)
+                                .accessibilityAddTraits(.isHeader)
+                            ChatComposer(model: model, expandedInput: true)
+                            if !model.isKeyConfigured || !model.permissionsReady {
+                                Button { model.page = .settings } label: {
+                                    Label(!model.isKeyConfigured ? model.ui("Connect OpenAI", "Подключить OpenAI") :
+                                        model.ui("Mac access", "Доступ к Mac"), systemImage: !model.isKeyConfigured ? "key" : "lock.open")
+                                }.buttonStyle(.plain).font(DoppikoTheme.font(12)).foregroundStyle(DoppikoTheme.secondary)
+                            }
+                            if model.isBusy || model.lastError != nil || model.pendingApproval != nil || !model.transcriptPreview.isEmpty {
+                                LiveTaskStatus(model: model, showCooldown: false)
+                            }
+                        }.frame(maxWidth: 540, alignment: .leading).padding(.horizontal, 36)
+                        Spacer(minLength: 32)
+                    } else {
+                        ChatTranscript(model: model, showCooldown: false) { model.page = .settings }
+                        ChatComposer(model: model).padding(.horizontal, 24).padding(.bottom, 20)
                     }
-                    .padding(.horizontal, 30).padding(.top, 15).padding(.bottom, 32)
-                    .frame(maxWidth: 680).frame(maxWidth: .infinity)
-                }.scrollIndicators(.hidden)
-            }
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .animation(model.reducedMotion ? nil : .easeInOut(duration: 0.18 * model.motionDurationScale), value: model.page)
-    }
-
-    private var tabs: some View {
-        HStack(spacing: 2) {
-            railButton(.chat, model.ui("Chat", "Чат"), selected: model.page == .home) { model.page = .home }
-            railButton(.history, model.ui("History", "История"), selected: model.page == .history) { model.page = .history }
-            railButton(.addons, model.ui("Add-ons", "Дополнения"), selected: model.page == .addons) { model.page = .addons }
-            railButton(.settings, model.ui("Settings", "Настройки"), selected: model.page == .settings) { model.page = .settings }
-        }
-        .padding(4).background(WorkspaceGlass(radius: 24, polished: true))
-    }
-
-    private func railButton(_ icon: DoppikoIcon, _ label: String, selected: Bool = false, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            DoppikoSymbol(icon, size: 18, weight: .regular)
-                .foregroundStyle(selected ? Color.black : DoppikoTheme.secondary)
-                .frame(width: 43, height: 35)
-                .background {
-                    if selected {
-                        Capsule().fill(Color(hex: 0xe5e6e6))
-                            .matchedGeometryEffect(id: "current-page", in: navigation)
+                } else {
+                    ScrollView {
+                        Group {
+                            switch model.page {
+                            case .history: history
+                            case .addons: AddonsView(model: model)
+                            default: settings
+                            }
+                        }.padding(.horizontal, 25).padding(.top, 12).padding(.bottom, 32)
+                         .frame(maxWidth: 680).frame(maxWidth: .infinity)
                     }
                 }
-                .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+            }.frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+    }
+
+    private var emptyChat: Bool { !model.messages.contains { $0.role == .user } }
+
+    private var sidebar: some View {
+        VStack(alignment: .leading, spacing: 3) {
+            HStack(spacing: 8) {
+                DoppikoCursorMark(size: 26, reducedMotion: true)
+                Text("Doppiko").font(DoppikoTheme.font(17, weight: .semibold)).tracking(-0.6)
+                Spacer()
+            }.padding(.horizontal, 9).padding(.bottom, 20)
+            sideRow("square.and.pencil", model.ui("New chat", "Новый чат"), selected: model.page == .home && emptyChat) {
+                model.newConversation(showCompanion: false); model.page = .home
+            }
+            sideRow("clock", model.ui("History", "История"), selected: model.page == .history) { model.page = .history }
+            if !model.sessions.isEmpty {
+                Text(model.ui("Recent", "Недавние")).font(DoppikoTheme.font(11, weight: .medium))
+                    .foregroundStyle(DoppikoTheme.tertiary).padding(.horizontal, 10).padding(.top, 22).padding(.bottom, 4)
+                ScrollView {
+                    VStack(spacing: 2) {
+                        ForEach(model.sessions.prefix(8)) { session in
+                            sideRow("bubble.left", session.title, selected: model.page == .home && model.currentConversationID == session.id) {
+                                model.openSession(session, showCompanion: false)
+                            }
+                        }
+                    }
+                }
+            }
+            Spacer(minLength: 10)
+            sideRow("square.stack.3d.up", model.ui("Add-ons", "Дополнения"), selected: model.page == .addons) { model.page = .addons }
+            sideRow("slider.horizontal.3", model.ui("Settings", "Настройки"), selected: model.page == .settings) { model.page = .settings }
+        }
+        .padding(.horizontal, 10).padding(.top, 23).padding(.bottom, 16)
+        .frame(width: 166).frame(maxHeight: .infinity)
+        .background { if opaqueSidebar { Color(white: 0.11) } else { Rectangle().fill(.thinMaterial) } }
+        .overlay(alignment: .trailing) { Rectangle().fill(.black.opacity(0.25)).frame(width: 1) }
+    }
+
+    private func sideRow(_ symbol: String, _ label: String, selected: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 9) {
+                Image(systemName: symbol).font(.system(size: 13, weight: .regular)).frame(width: 18)
+                Text(label).font(DoppikoTheme.font(12, weight: selected ? .medium : .regular)).lineLimit(1)
+                Spacer(minLength: 0)
+            }.padding(.horizontal, 9).frame(height: 33)
+             .foregroundStyle(selected ? DoppikoTheme.ink : DoppikoTheme.secondary)
+             .background(Color.white.opacity(selected ? 0.085 : 0), in: RoundedRectangle(cornerRadius: 7))
+             .contentShape(Rectangle())
         }.buttonStyle(.plain).help(label).accessibilityLabel(label)
-            .accessibilityAddTraits(selected ? .isSelected : [])
+         .accessibilityAddTraits(selected ? .isSelected : [])
     }
 
     private var title: String {
         switch model.page {
-        case .home: return "Doppiko"
+        case .home: return model.sessions.first { $0.id == model.currentConversationID }?.title ?? ""
         case .history: return model.ui("History", "История")
         case .addons: return model.ui("Add-ons", "Дополнения")
         case .settings: return model.ui("Settings", "Настройки")
         }
     }
+
     private var header: some View {
-        ZStack {
-            HStack(spacing: 9) {
-                DoppikoCursorMark(size: 19, reducedMotion: model.reducedMotion)
-                Text(title).font(DoppikoTheme.font(16, weight: .medium)).tracking(-0.45)
-                Spacer()
-                HStack(spacing: 3) {
-                    IconButton(symbol: DoppikoIcon.expand.systemName, label: model.ui("Compact view", "Компактное окно"), size: 35, action: openConversation)
-                    IconButton(symbol: DoppikoIcon.compose.systemName, label: model.ui("New chat", "Новый чат"), size: 35) { model.newConversation(); model.page = .home }
-                }
+        HStack(spacing: 10) {
+            IconButton(symbol: "sidebar.left", label: model.ui("Toggle sidebar", "Показать или скрыть боковую панель"), size: 30) {
+                withAnimation(model.reducedMotion ? nil : .easeInOut(duration: 0.17)) { sidebarVisible.toggle() }
             }
-            tabs
-        }
-        .padding(.horizontal, 29).padding(.top, 29).padding(.bottom, 15)
+            Text(title).font(DoppikoTheme.font(13, weight: .medium)).lineLimit(1)
+            Spacer()
+            IconButton(symbol: DoppikoIcon.expand.systemName, label: model.ui("Compact view", "Компактное окно"), size: 30, action: openConversation)
+            if !sidebarVisible {
+                IconButton(symbol: "square.and.pencil", label: model.ui("New chat", "Новый чат"), size: 30) { model.newConversation(showCompanion: false); model.page = .home }
+            }
+        }.padding(.horizontal, 16).padding(.vertical, 9)
     }
 
     private var history: some View {
@@ -127,7 +171,7 @@ struct MainView: View {
                 LazyVStack(spacing: 6) {
                     ForEach(model.sessions.filter { historySearch.isEmpty || $0.title.localizedCaseInsensitiveContains(historySearch) }) { session in
                         HStack(spacing: 15) {
-                            Button { model.openSession(session) } label: {
+                            Button { model.openSession(session, showCompanion: false) } label: {
                                 VStack(alignment: .leading, spacing: 5) {
                                     Text(session.title).font(DoppikoTheme.font(14)).lineLimit(1)
                                     Text(session.date, style: .date).font(DoppikoTheme.font(11)).foregroundStyle(DoppikoTheme.muted)
