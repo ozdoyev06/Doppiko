@@ -13,6 +13,36 @@ final class ScreenRequestIntegrationTests: XCTestCase {
     }
 
     @MainActor
+    func testChangedGuideReplansFromFreshPixelsAndRemembersTheCompletedSubject() async throws {
+        let before = try makeSnapshot(), after = try makeSnapshot(red: 0.78)
+        var captures = 0, attempted: [DesktopSnapshot] = []
+        let first = ["action": "point", "x": 12, "y": 20, "say": "Первая башня."] as [String: Any]
+        let next = ["action": "point", "x": 46, "y": 22, "say": "Вторая башня."] as [String: Any]
+        try await withModel(replies: [toolCall("desktop_action", first), toolCall("desktop_action", next), answer("Показал обе башни.")],
+            capture: { _ in captures += 1; return captures == 1 ? before : after },
+            desktopAction: { _, frame in
+                attempted.append(frame)
+                if attempted.count == 1 { throw GuideSceneChanged(completed: ["Первая башня."], pending: ["Вторая башня"]) }
+                return "Presented the second building on the fresh screen."
+            }) { model in
+                model.computerEnabled = true
+                model.send("Покажи курсором две башни на фото", showConversation: false)
+                await finish(model)
+                XCTAssertNil(model.lastError)
+                XCTAssertEqual(attempted.map(\.dataURL), [before.dataURL, after.dataURL])
+                let requests = ScreenFixtureProtocol.requests
+                XCTAssertGreaterThanOrEqual(requests.count, 2)
+                guard requests.count >= 2 else { return }
+                let input = try XCTUnwrap(requests[1]["input"] as? [[String: Any]])
+                let content = input.compactMap { $0["content"] as? [[String: Any]] }.flatMap { $0 }
+                let hint = content.compactMap { $0["text"] as? String }.joined(separator: " ")
+                XCTAssertTrue(hint.contains("Первая башня."))
+                XCTAssertTrue(hint.contains("Вторая башня"))
+                XCTAssertTrue(content.contains { $0["image_url"] as? String == after.dataURL })
+            }
+    }
+
+    @MainActor
     func testChartAnnotationCanZoomWithComputerBeforeMarkingFreshPixels() async throws {
         let before = try makeSnapshot(), context = try makeSnapshot(red: 0.4), after = try makeSnapshot(red: 0.7)
         var captures = 0, performed: [[String: Any]] = []

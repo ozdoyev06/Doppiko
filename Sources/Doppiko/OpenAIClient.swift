@@ -1724,7 +1724,7 @@ final class OpenAIClient {
         return max(0.0005, Double(estimatedInputTokens + schemaBytes + instructions.utf8.count + 1600) * rates.cacheWrite / 1_000_000
                    + Double(outputLimit) * rates.output / 1_000_000) + webReserve
     }
-    private static func wav(_ pcm: Data) -> Data {
+    nonisolated static func wav(_ pcm: Data) -> Data {
         var result = Data()
         func ascii(_ value: String) { result.append(Data(value.utf8)) }
         func u32(_ value: UInt32) { var v = value.littleEndian; withUnsafeBytes(of: &v) { result.append(contentsOf: $0) } }

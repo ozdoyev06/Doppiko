@@ -52,6 +52,10 @@ struct DoppikoMain {
             Task { @MainActor in let code = await ComputerUseSmoke.run(); exit(code) }
             app.run(); return
         }
+        if arguments.contains("--guide-check") {
+            Task { @MainActor in exit(await GuideSmoke.run(arguments: arguments)) }
+            app.run(); return
+        }
         if arguments.contains("--speech-output-check") {
             Task { @MainActor in
                 let report = await StreamedSpeechPlayer.runNativeRouteRecoveryCheck()

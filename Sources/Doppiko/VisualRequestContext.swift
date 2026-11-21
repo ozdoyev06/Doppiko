@@ -100,6 +100,9 @@ struct VisualRequestContext: Equatable {
         let phrase = tokens.joined(separator: " ")
         let show = tokens.contains("покажи") || tokens.contains("покажите") || tokens.contains("показать")
             || englishCommand(["show", "point"])
+        let pictured = ["на фото", "на снимке", "на картинке", "на изображении",
+                        "in this photo", "in the photo", "in this picture", "in the picture", "in this image", "in the image"]
+        if show, pictured.contains(where: phrase.contains) { return true }
         if fileSizePresentation(text) { return true }
         if show, let last = tokens.last, ["дорогу", "дороги", "road", "roads"].contains(last) { return true }
         if ["покажи дорого", "показать дорого"].contains(phrase) { return true }

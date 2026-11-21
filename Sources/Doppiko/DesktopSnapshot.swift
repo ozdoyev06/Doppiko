@@ -19,6 +19,7 @@ struct DesktopSnapshot {
     let trail: [PointerSample]
     let capturedAt: Date
     // Defaults preserve the existing memberwise initializer used by geometry tests.
+    var guideWindows: [GuideWindow]?
     var focusJPEGData: Data? = nil
     /// Exact focus crop rectangle in the FULL screenshot's pixel coordinates.
     var focusRegion: CGRect? = nil

@@ -719,6 +719,7 @@ final class AppModel: ObservableObject {
                 }
                 var input: [[String:Any]] = [["role":"user", "content":parts]]
                 var providerContinuation: [[String: Any]] = []
+                var guideHistory: [String] = []
                 var sceneRevisions = 0
                 var visibleMarkDelivered = false
                 var markRecoveryAttempts = 0
@@ -745,7 +746,7 @@ final class AppModel: ObservableObject {
                 let complex = text.split(separator:" ").count > 22 || ["проанализ", "спланир", "составь", "сравни", "разбер"].contains { text.lowercased().contains($0) }
                 var step = 0
                 var visualLaunch = false
-                while true {
+                agentRounds: while true {
                     try self.check(token)
                     if webMode, webTask.finalOnly, !webTask.hasEvidence {
                         let summary = webTask.fallbackSummary
@@ -893,6 +894,9 @@ final class AppModel: ObservableObject {
                     if visual.requestsVisualMark {
                         activeInstructions += "\nGive a grounded demonstration. For each named object, locate its actual visible row or icon on the latest screen and use desktop_action point with a short text label and a say sentence in the user’s language. Write say in the language of the user's current request, honoring an explicitly requested output language. Link adjacent observations naturally in that language using their actual relationship. Avoid greetings, filler or repeating filenames solely to bridge a pause. The cursor holds on that object through its speech. For comparisons use distinct targets in sequence, preferably a batch if the layout is stable. Put the explanation in say, skip separate spoken commentary and close briefly. For file sizes use actual bytes from file_action list for the relevant directory or confirmed Finder Size values; match each filename to its visible row. Exclude folders and links from regular-file size rankings. For small files in a supported folder, use file_action list with smallestFirst=true so byte sizes are ranked before pagination. When Finder has to scroll or change folders, inspect a fresh frame before pointing. If the file is missing or obscured, do not guess its coordinates."
                     }
+                    if canOperate && !focusedGame && !webMode && !needsCanvasCreation {
+                        activeInstructions += "\nFor a guided explanation of visible subjects, plan the whole unchanged scene in ONE desktop_action batch of spoken points, in the user's language. Each point: x,y inside the subject, text as its short title, say as one flowing part of the explanation, and card.detail with a concise grounded fact. card.images holds 1–4 distinct rectangles from this full screenshot (x,y,width,height): the first tightly frames the subject and contains its point; others can show an identifying detail or context. When an identifiable public landmark would benefit from a reference photo, card.public_article may name its exact English Wikipedia article. Omit it for private people, files, windows and uncertain identities. Never put user data or a URL there. Put the conclusion in the last spoken point. Set concludes_explanation=true on the outer action only when this presentation fully answers the entire request. A demonstration needs no preliminary spoken promise or repeated outro. Use separate rounds for changed viewports or genuine additional work."
+                    }
                     var previewCanvas: (@MainActor ([CanvasShape]) -> Void)?
                     if needsCanvasCreation {
                         previewCanvas = { [weak self] (shapes: [CanvasShape]) in
@@ -915,17 +919,17 @@ final class AppModel: ObservableObject {
                         guard let self, self.operationID == token, self.soundEnabled else { return }
                         guard !holdFinalSpeech || update.phase == .commentary else { return }
                         if computerAvailable && update.phase == .commentary {
-                            guard !visual.presentsFileSizes else { return }
+                            guard !visual.requestsVisualMark else { return }
                             self.streamedPlayer.beginGestureBuffering()
                             self.answerSpeech?.narrate(update)
                         } else { self.answerSpeech?.receive(update) }
                     })
                     try self.check(token)
-                    @MainActor func refreshScene() throws {
+                    @MainActor func refreshScene(_ reason: String = "The foreground window changed. Earlier coordinates are stale. Continue from the newly visible scene; skip the introduction.", display: CGDirectDisplayID? = nil) throws {
                         guard sceneRevisions < 3 else {
                             throw NSError(domain: "Doppiko.Desktop", code: 5, userInfo: [NSLocalizedDescriptionKey: self.ui("The foreground window keeps changing. Pause on the object to continue.", "Окно продолжает меняться. Оставьте нужный объект на экране.")])
                         }
-                        let fresh = try self.cleanScreenCapture(pointing: false)
+                        let fresh = try self.cleanScreenCapture(pointing: false, display: display)
                         sceneRevisions += 1
                         currentScreen = fresh
                         desktopRevision += 1
@@ -934,12 +938,15 @@ final class AppModel: ObservableObject {
                         providerContinuation = []
                         visibleMarkDelivered = false
                         markRecoveryAttempts = 0
-                        input = [["role":"user","content":[["type":"input_text","text":text + "\nThe foreground window changed. Earlier coordinates are stale. Continue the explanation from the newly visible scene; if the target is covered, say so. Do not repeat the introduction."],["type":"input_image","image_url":fresh.dataURL,"detail":"original"]]]]
+                        input = [["role":"user","content":[["type":"input_text","text":text + "\n" + reason],["type":"input_image","image_url":fresh.dataURL,"detail":"original"]]]]
                         self.mode = .thinking
                         _ = self.startAnswerSpeech(token: token, voice: requestProfile.voice)
                         step += 1
                     }
-                    if let observedWindow, self.foregroundWindowID() != observedWindow {
+                    let guidedReply = currentScreen?.guideWindows != nil && !reply.calls.isEmpty && reply.calls.allSatisfy {
+                        $0.name == "desktop_action" && GuidePlan.isNarratedPointSequence($0.arguments)
+                    }
+                    if let observedWindow, !guidedReply, self.foregroundWindowID() != observedWindow {
                         self.cancelVoice()
                         try refreshScene()
                         continue
@@ -1090,8 +1097,11 @@ final class AppModel: ObservableObject {
                     var uiObservationStep: Int?
                     var providerOutputs: [[String: Any]] = []
                     var computerAcknowledgements: [String: [[String: Any]]] = [:]
-                    for originalCall in reply.calls {
-                        if self.playingPointToken == token, !["read_screen", "inspect_ui", "task_state"].contains(originalCall.name) {
+                    var concludingGuide: [String]?
+                    let combined = guidedReply && self.desktopAction == nil ? GuidePlan.combinedCall(reply.calls) : nil
+                    let dispatch = combined.map { [$0] } ?? reply.calls
+                    for originalCall in dispatch {
+                        if self.playingPointToken == token, !["read_screen", "read_ui", "task_state"].contains(originalCall.name) {
                             while self.streamedPlayer.hasQueuedPlayback {
                                 try self.check(token)
                                 try await Task.sleep(for: .milliseconds(25))
@@ -1357,7 +1367,8 @@ final class AppModel: ObservableObject {
                                 try await Task.sleep(nanoseconds: 100_000_000)
                             }
                             try self.check(token)
-                            if self.persistenceEnabled, self.screenCaptureProvider == nil,
+                            let isGuide = self.desktopAction == nil && screen.guideWindows != nil && GuidePlan.isNarratedPointSequence(call.arguments)
+                            if !isGuide, self.persistenceEnabled, self.screenCaptureProvider == nil,
                                let expected = snapshotOwnerPID,
                                let front = NSWorkspace.shared.frontmostApplication?.processIdentifier,
                                front != expected, front != ProcessInfo.processInfo.processIdentifier,
@@ -1384,30 +1395,11 @@ final class AppModel: ObservableObject {
                                         }
                                     }
                                 }
-                                if let execute = self.desktopAction { result = try await execute(call.arguments, screen) }
-                                else if !self.soundEnabled || self.answerSpeech == nil {
-                                    result = try await self.desktop.perform(call.arguments, snapshot: screen, gameInput: focusedGame)
-                                } else {
-                                    defer { self.discardPreparedCues() }
-                                    let sequence = call.arguments["actions"] as? [[String: Any]] ?? [call.arguments]
-                                    var remainingCues = sequence.filter {
-                                        (($0["type"] ?? $0["action"]) as? String)?.lowercased() == "point" &&
-                                        !(($0["say"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                                    }.count
-                                    let consecutivePoints = sequence.allSatisfy {
-                                        (($0["type"] ?? $0["action"]) as? String)?.lowercased() == "point" &&
-                                        !(($0["say"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                                    }
-                                    let last = sequence.last ?? [:]
-                                    let endsWithSpokenPoint = ((last["type"] ?? last["action"]) as? String)?.lowercased() == "point" &&
-                                        !((last["say"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                                    result = try await self.desktop.perform(call.arguments, snapshot: screen, gameInput: focusedGame,
-                                        prepareNextPoint: { self.prepareNextPoint($0, token: token) }) { phrase in
-                                        remainingCues -= 1
-                                        try await self.explainVisiblePoint(phrase, token: token, allowPlanning: endsWithSpokenPoint && remainingCues == 0,
-                                                                         leadNextGesture: consecutivePoints && remainingCues > 0)
-                                    }
-                                }
+                                let outcome = try await self.performDesktop(call.arguments, screen: screen, token: token,
+                                    voice: requestProfile.voice, game: focusedGame, isGuide: isGuide)
+                                result = outcome.result
+                                guideHistory += outcome.script
+                                if outcome.concludes, dispatch.count == 1 { concludingGuide = guideHistory }
                                 let leaves = self.lastActionKind == "batch" ? (call.arguments["actions"] as? [[String: Any]] ?? []) : [call.arguments]
                                 if leaves.contains(where: { ["point", "draw"].contains((($0["type"] ?? $0["action"]) as? String ?? "").lowercased()) }) {
                                     visibleMarkDelivered = true
@@ -1415,6 +1407,14 @@ final class AppModel: ObservableObject {
                                 if focusedGame && GameSceneProgress.changesGameUI(call.arguments) { sentGameUIInput = true }
                                 self.completedActionCount += self.lastActionKind == "batch" ? (call.arguments["actions"] as? [Any])?.count ?? 0 : 1
                                 recovery.succeeded()
+                            }
+                            catch let change as GuideSceneChanged {
+                                self.cancelVoice()
+                                guideHistory += change.completed
+                                let hint = GuideSceneChanged(completed: guideHistory, pending: change.pending).replanningHint
+                                logAction(hint)
+                                try refreshScene(hint, display: screen.displayID)
+                                continue agentRounds
                             }
                             catch let error as DesktopError {
                                 switch error {
@@ -1449,7 +1449,9 @@ final class AppModel: ObservableObject {
                         }
                         self.conversationMemory.rememberAction(tool: call.name, arguments: memoryArguments, result: result)
                         if computer == nil, computerAvailable {
-                            providerOutputs.append(["type": "function_call_output", "call_id": originalCall.callID, "output": result])
+                            for item in (combined == nil ? [originalCall] : reply.calls) {
+                                providerOutputs.append(["type": "function_call_output", "call_id": item.callID, "output": result])
+                            }
                         }
                         if gameFocusResumed || refreshAfterLaunch { break }
                     }
@@ -1465,6 +1467,22 @@ final class AppModel: ObservableObject {
                         taskState.recordToolObservation(tool: observation.tool, summary: observation.summary,
                             madeProgress: observation.progress, succeeded: observation.succeeded, surface: observation.surface,
                             revision: observation.revision, step: observation.step, modelVisible: false)
+                    }
+                    if let script = concludingGuide, visibleMarkDelivered, !taskState.isActive,
+                       !execution.isLaunchTask, !gameTask.requiresContinuation, !webMode,
+                       !canvasInUse, !createsDrawing, !drawsOnScreen {
+                        // Each tip and live subject were checked during playback. A pure explanation
+                        // already contains its conclusion; another model/TTS round would add a delayed outro.
+                        var verified = execution
+                        verified.markReportsPresented()
+                        if verified.finalDecision() == .allow {
+                            let answer = script.joined(separator: " ")
+                            self.answerLatency.acceptFinalAnswer(at: ProcessInfo.processInfo.systemUptime)
+                            self.appendMessage(.init(role: .assistant, text: answer, citations: reply.citations))
+                            self.taskDetail = self.ui("Done", "Готово")
+                            self.finishOperation(token)
+                            return
+                        }
                     }
                     if gameTask.requiresContinuation {
                         if sentGameUIInput, self.screenEnabled, let before = currentScreen {
@@ -1913,7 +1931,8 @@ final class AppModel: ObservableObject {
         if answerSpeechOutput == nil && !streamedPlayer.isReadyToPlay { try? streamedPlayer.begin() }
     }
 
-    private func cancelVoice() {
+    private func cancelVoice(muteGuide: Bool = true) {
+        if muteGuide { desktop.muteGuide() }
         discardPreparedCues()
         readingID = nil
         let pendingAnswer = answerSpeech
@@ -2004,6 +2023,65 @@ final class AppModel: ObservableObject {
             })
         answerSpeech = coordinator
         return coordinator
+    }
+
+    private func performDesktop(_ action: [String: Any], screen: DesktopSnapshot, token: UUID, voice: String,
+                                game: Bool, isGuide: Bool) async throws -> (result: String, script: [String], concludes: Bool) {
+        if let desktopAction { return (try await desktopAction(action, screen), [], false) }
+        if isGuide {
+            let plan = try GuidePlan(action: action, snapshot: screen, allowPublicPhotos: webSearchEnabled)
+            try await presentGuide(plan, snapshot: screen, token: token, voice: voice)
+            let phrases = plan.stops.map(\.say)
+            return ("Visibly presented and verified: " + phrases.joined(separator: " "), phrases, plan.concludes)
+        }
+        guard soundEnabled, answerSpeech != nil else {
+            return (try await desktop.perform(action, snapshot: screen, gameInput: game), [], false)
+        }
+        defer { discardPreparedCues() }
+        let rows = action["actions"] as? [[String: Any]] ?? [action]
+        var remaining = rows.filter(GuidePlan.isNarratedPointSequence).count
+        let consecutive = remaining == rows.count
+        let endsWithSpeech = rows.last.map(GuidePlan.isNarratedPointSequence) ?? false
+        let result = try await desktop.perform(action, snapshot: screen, gameInput: game,
+            prepareNextPoint: { self.prepareNextPoint($0, token: token) }) { phrase in
+            remaining -= 1
+            try await self.explainVisiblePoint(phrase, token: token, allowPlanning: endsWithSpeech && remaining == 0,
+                                               leadNextGesture: consecutive && remaining > 0)
+        }
+        return (result, [], false)
+    }
+
+    private func presentGuide(_ plan: GuidePlan, snapshot: DesktopSnapshot, token: UUID, voice: String) async throws {
+        let preceding = answerSpeech
+        let render: GuideSession.Render?
+        if soundEnabled {
+            render = { phrase in
+                try self.check(token)
+                if let synthesize = self.speechSynthesizer { return try await synthesize(phrase, voice) { _ in } }
+                return try await self.client.speech(text: phrase, voice: voice)
+            }
+        } else { render = nil }
+        try await desktop.presentGuide(plan, snapshot: snapshot, render: render, validate: {
+            try self.check(token)
+            guard self.screenEnabled, self.computerEnabled else { throw DesktopError.stopped }
+        }, waitForPreviousSpeech: {
+            while preceding?.isSynthesizing == true || self.streamedPlayer.hasQueuedPlayback || self.player?.isPlaying == true {
+                try self.check(token)
+                try await Task.sleep(for: .milliseconds(20))
+            }
+            try self.check(token)
+            self.cancelVoice(muteGuide: false)
+        }, speaking: { active in
+            guard self.operationID == token else { return }
+            self.speechIsPlaying = active
+            if active { self.answerLatency.beginPlayback(at: ProcessInfo.processInfo.systemUptime) }
+        }, audioFailure: { error in
+            self.lastError = self.ui("Showing the explanation with captions. Voice: ", "Показываю пояснение в карточках. Озвучка: ") + self.runtimeCopy(error.localizedDescription)
+        })
+        try check(token)
+        // When the task needs further work, deduplicate the spoken text in a later final answer.
+        let coordinator = startAnswerSpeech(token: token, voice: voice)
+        coordinator?.recordPresented(plan.stops.map(\.say))
     }
 
     private func discardPreparedCues() {
@@ -2272,12 +2350,12 @@ final class AppModel: ObservableObject {
         pendingApproval = reason; isConversationVisible = true
         return await withCheckedContinuation { approval = $0 }
     }
-    private func cleanScreenCapture(pointing: Bool) throws -> DesktopSnapshot {
+    private func cleanScreenCapture(pointing: Bool, display: CGDirectDisplayID? = nil) throws -> DesktopSnapshot {
         guard screenEnabled else { throw LiveError.screenDisabled }
         prepareForScreenCapture?()
         defer { finishScreenCapture?(!keepScreenClearForVisualResult && !backgroundVoiceOperation) }
         if let screenCaptureProvider { return try screenCaptureProvider(pointing) }
-        return try desktop.capture(includePointing:pointing)
+        return try desktop.capture(includePointing:pointing, on: display)
     }
     private func captureScreen(pointing: Bool) -> DesktopSnapshot? {
         lastCaptureError = nil
@@ -2679,7 +2757,15 @@ final class AppModel: ObservableObject {
             "points":["type":"array", "items":point, "minItems":2, "maxItems":64],
             "path":["type":"array", "items":point, "minItems":2, "maxItems":64]
         ]
+        let crop: [String: Any] = ["type": "object", "properties": ["x": ["type": "number"], "y": ["type": "number"],
+            "width": ["type": "number"], "height": ["type": "number"]], "required": ["x", "y", "width", "height"], "additionalProperties": false]
+        properties["card"] = ["type": "object", "description": "Information card for a spoken point on the current screen.",
+            "properties": ["detail": ["type": "string", "maxLength": 360],
+                           "public_article": ["type": "string", "maxLength": 96, "description": "Optional English Wikipedia title of a confidently identified public landmark only."],
+                           "images": ["type": "array", "items": crop, "minItems": 1, "maxItems": 4]],
+            "required": ["detail"], "additionalProperties": false]
         let leaf: [String:Any] = ["type":"object", "properties":properties, "required":["action"], "additionalProperties":false]
+        properties["concludes_explanation"] = ["type": "boolean", "description": "True only when the spoken points completely satisfy the original request on this scene."]
         properties["action"] = ["type":"string", "enum":kinds + ["batch"]]
         properties["actions"] = ["type":"array", "items":leaf, "minItems":1, "maxItems":8]
         return [

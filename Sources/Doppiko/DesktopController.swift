@@ -86,6 +86,8 @@ final class DesktopController: ObservableObject {
     private let cua = CuaDriver()
     private let cuaDesktop: [String: Any] = ["target": ["kind": "desktop", "display_id": "primary"],
                                              "delivery_mode": "foreground"]
+    private var guide: GuideSession?
+    func muteGuide() { guide?.mute() }
     private let gestureFeedback = DesktopGestureFeedback()
     private var pointerPresentationDepth = 0
     private var canvasCursorVisible = false
@@ -229,6 +231,7 @@ final class DesktopController: ObservableObject {
     var hasActiveDrawings: Bool { overlay?.isVisible == true || fadingOverlay?.isVisible == true }
 
     func beginTask() {
+        guide?.cancel(); guide = nil
         cancelPointResult()
         if pointerPresentationDepth == 0, !speechCaptionVisible { aiPointer.end() }
         clearDrawings()
@@ -280,6 +283,7 @@ final class DesktopController: ObservableObject {
     }
 
     func stop(restoreDesktop: Bool = true) {
+        guide?.cancel(); guide = nil
         cancelPointResult()
         stopped = true
         cua.stop()
@@ -305,31 +309,19 @@ final class DesktopController: ObservableObject {
         if restoreDesktop { desktopReveal.restore() }
     }
 
-    func capture(includePointing: Bool = true) throws -> DesktopSnapshot {
-        // Feedback is strictly local. Never let its ink or branded cursor
-        // become evidence the model could mistake for application content.
-        gestureFeedback.suspend()
-        aiPointer.suspend()
-        defer {
-            gestureFeedback.resume()
-            aiPointer.resume()
-        }
+    func capture(includePointing: Bool = true, on selectedDisplay: CGDirectDisplayID? = nil) throws -> DesktopSnapshot {
         guard DesktopPermissions.screenGranted else { throw DesktopError.screenPermission }
         guard !DesktopPermissions.screenLocked else { throw DesktopError.sessionLocked }
         let cursorGlobal = includePointing ? (frozenPointer ?? currentPointer()) : currentPointer()
-        let (displayID, displayBounds) = display(at: cursorGlobal)
+        let displayID = selectedDisplay ?? display(at: cursorGlobal).0
+        guard CGDisplayIsActive(displayID) != 0 else { throw DesktopError.displayAsleep }
+        let displayBounds = CGDisplayBounds(displayID)
         guard CGDisplayIsAsleep(displayID) == 0 else { throw DesktopError.displayAsleep }
-        let original: CGImage?
-        if let companion = NSApp.windows.first(where: { $0.identifier?.rawValue == "DoppikoCompanion" && $0.isVisible }) {
-            guard let listed = CGWindowListCopyWindowInfo(.optionOnScreenOnly, kCGNullWindowID) as? [[String: Any]],
-                  let filtered = CFArrayCreateMutable(nil, 0, nil) else { throw DesktopError.captureFailed }
-            for window in listed {
-                guard let id = window[kCGWindowNumber as String] as? NSNumber,
-                      id.intValue != companion.windowNumber else { continue }
-                CFArrayAppendValue(filtered, UnsafeRawPointer(bitPattern: id.intValue))
-            }
-            original = CGImage(windowListFromArrayScreenBounds: displayBounds, windowArray: filtered, imageOption: [.bestResolution])
-        } else { original = CGDisplayCreateImage(displayID) }
+        // Exclude local feedback from the composited image without ordering it out on the user's display.
+        let excluded = GuideWindow.excludedPanels()
+        let windows = try GuideWindow.list(excluding: excluded)
+        let original = excluded.isEmpty ? CGDisplayCreateImage(displayID) :
+            GuideWindow.image(in: displayBounds, windows: windows, bestResolution: true)
         guard let original else { throw DesktopError.captureFailed }
         let factor = min(1, 1280 / Double(max(original.width, original.height)))
         let width = max(1, Int((Double(original.width) * factor).rounded()))
@@ -362,6 +354,7 @@ final class DesktopController: ObservableObject {
         pointerTrail = trail
         var snapshot = DesktopSnapshot(jpegData: bytes as Data, width: width, height: height, displayBounds: displayBounds,
                                        displayID: displayID, cursor: cursor, trail: trail, capturedAt: Date())
+        snapshot.guideWindows = windows
         let globalRegions = includePointing ? gestureSession.regions.filter { $0.bounds.intersects(displayBounds) } : []
         let mappedRegions = globalRegions.map { region -> PointerGestureRegion in
             let visible = region.bounds.intersection(displayBounds)
@@ -405,6 +398,53 @@ final class DesktopController: ObservableObject {
             }
         }
         return snapshot
+    }
+
+    func presentGuide(_ plan: GuidePlan, snapshot: DesktopSnapshot, render: GuideSession.Render?,
+                      validate: @escaping @MainActor () throws -> Void,
+                      waitForPreviousSpeech: @MainActor () async throws -> Void = {},
+                      speaking: @escaping @MainActor (Bool) -> Void, audioFailure: @MainActor (Error) -> Void,
+                      mayUncover: @escaping @MainActor (GuideWindow) -> Bool = { _ in true },
+                      didInspect: (@MainActor (Int, GuideVisibility) -> Void)? = nil) async throws {
+        let scenes = try plan.stops.map { try GuideScene(stop: $0, image: plan.image, snapshot: snapshot) }
+        try checkStopped()
+        guide?.cancel()
+        let session = GuideSession()
+        guide = session
+        beginPointerPresentation()
+        aiPointer.setSystemCursorCovered(false)
+        aiPointer.clearCaption()
+        defer {
+            if guide === session { guide = nil; endPointerPresentation() }
+        }
+        var lastSafetyCheck: TimeInterval = 0
+        try await session.run(plan: plan, language: cursorLanguage, reducedMotion: reducedMotion, render: render,
+            inspect: { i in
+                let result = try await scenes[i].inspect(excluding: GuideWindow.excludedPanels())
+                didInspect?(i, result)
+                return result
+            },
+            validate: {
+                try validate()
+                let now = ProcessInfo.processInfo.systemUptime
+                if now - lastSafetyCheck >= 0.08 {
+                    try self.checkStopped()
+                    lastSafetyCheck = now
+                }
+                guard self.guide === session else { throw CancellationError() }
+            }, waitForPreviousSpeech: waitForPreviousSpeech, approach: { try await self.movePointer(to: $0, systemInput: false) },
+            drive: { self.aiPointer.drive(to: $0) }, land: { point in
+                self.aiPointer.drive(to: point)
+                self.aiPointer.indicate()
+                guard let tip = self.aiPointer.presentedTip, self.aiPointer.isVisible, hypot(tip.x - point.x, tip.y - point.y) <= 2 else {
+                    throw DesktopError.invalidAction("The cursor could not be verified at the visible subject.")
+                }
+            }, speaking: { active in
+                self.aiPointer.setSpeaking(active)
+                speaking(active)
+            }, audioFailure: audioFailure, mayUncover: mayUncover)
+        try validate()
+        retainPointResult()
     }
 
     func perform(_ action: [String: Any], snapshot: DesktopSnapshot, gameInput: Bool = false, prepareNextPoint: (@MainActor (String) -> Void)? = nil, explainPoint: (@MainActor (String) async throws -> Void)? = nil) async throws -> String {

@@ -12,8 +12,9 @@ private class DesktopFeedbackPanel: NSPanel {
         isOpaque = false
         hasShadow = false
         ignoresMouseEvents = true
+        identifier = .init("DoppikoFeedback")
         level = NSWindow.Level(rawValue: NSWindow.Level.statusBar.rawValue + 2)
-        collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle, .stationary]
+        collectionBehavior = [.canJoinAllApplications, .canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle, .stationary]
         isReleasedWhenClosed = false
         animationBehavior = .none
     }
@@ -1019,7 +1020,7 @@ final class DrawingPanel: NSPanel {
         hasShadow = false
         ignoresMouseEvents = true
         level = NSWindow.Level(rawValue: NSWindow.Level.statusBar.rawValue + 1)
-        collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle, .stationary]
+        collectionBehavior = [.canJoinAllApplications, .canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle, .stationary]
         isReleasedWhenClosed = false
         contentView = drawingView
     }
