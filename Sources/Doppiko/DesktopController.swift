@@ -81,13 +81,7 @@ final class DesktopController: ObservableObject {
     private var lastInputPoint: CGPoint?
     private var pointerTimer: Timer?
     private var heldButton: CGMouseButton?
-    private let workEdges = DesktopWorkEdges()
     func setThinking(_ value: Bool) { aiPointer.thinking = value }
-    func indicateDesktopWork() {
-        if let screen = NSScreen.screens.first(where: { $0.frame.contains(NSEvent.mouseLocation) }) {
-            workEdges.show(on: screen)
-        }
-    }
     private let aiPointer = DesktopAIPointer()
     private let cua = CuaDriver()
     private let cuaDesktop: [String: Any] = ["target": ["kind": "desktop", "display_id": "primary"],
@@ -286,7 +280,6 @@ final class DesktopController: ObservableObject {
     }
 
     func stop(restoreDesktop: Bool = true) {
-        workEdges.stop()
         cancelPointResult()
         stopped = true
         cua.stop()
@@ -315,11 +308,9 @@ final class DesktopController: ObservableObject {
     func capture(includePointing: Bool = true) throws -> DesktopSnapshot {
         // Feedback is strictly local. Never let its ink or branded cursor
         // become evidence the model could mistake for application content.
-        workEdges.suspend()
         gestureFeedback.suspend()
         aiPointer.suspend()
         defer {
-            workEdges.resume()
             gestureFeedback.resume()
             aiPointer.resume()
         }
@@ -416,7 +407,7 @@ final class DesktopController: ObservableObject {
         return snapshot
     }
 
-    func perform(_ action: [String: Any], snapshot: DesktopSnapshot, gameInput: Bool = false, visualCue: ((String) async throws -> Void)? = nil) async throws -> String {
+    func perform(_ action: [String: Any], snapshot: DesktopSnapshot, gameInput: Bool = false) async throws -> String {
         try checkStopped()
         // A cancellation between mouse-down and mouse-up must never leave a
         // synthetic button held in another application.
@@ -460,7 +451,7 @@ final class DesktopController: ObservableObject {
             var results: [String] = []
             for (index, subaction) in actions.enumerated() {
                 try checkStopped()
-                do { results.append(try await perform(subaction, snapshot: snapshot, gameInput: gameInput, visualCue: visualCue)) }
+                do { results.append(try await perform(subaction, snapshot: snapshot, gameInput: gameInput)) }
                 catch let error as DesktopError {
                     switch error {
                     case .invalidCoordinates, .invalidAction, .appNotFound:
@@ -485,10 +476,6 @@ final class DesktopController: ObservableObject {
         }
         if !caption.isEmpty { aiPointer.showCaption(text: caption, kind: .action) }
         if kind == "clear" { clearDrawings(); return "Screen drawings cleared." }
-        if ["point", "draw"].contains(kind), let label = action["text"] as? String, !label.isEmpty {
-            try await visualCue?(label)
-            try checkStopped()
-        }
         if kind == "draw" {
             try await draw(action, snapshot: snapshot)
             guard hasActiveDrawings else { throw DesktopError.invalidAction("Annotation window is not visible. Inspect the display and retry.") }
@@ -776,7 +763,6 @@ final class DesktopController: ObservableObject {
     /// Keep the visual result readable after speech. New work/Stop cancels
     /// this timer, so an old lease cannot restore apps during a new gesture.
     func finishTaskDrawings(linger: TimeInterval = 12) {
-        workEdges.stop()
         finishDrawingTimer?.invalidate()
         finishDrawingTimer = nil
         finishDrawingGeneration = UUID()
@@ -1032,7 +1018,7 @@ final class DesktopController: ObservableObject {
     private func beginPointerPresentation() {
         cancelPointResult()
         if pointerPresentationDepth == 0 {
-            aiPointer.begin(at: currentPointer(), reducedMotion: reducedMotion)
+            aiPointer.begin(at: aiPointer.isVisible ? (aiPointer.position ?? currentPointer()) : currentPointer(), reducedMotion: reducedMotion)
         }
         pointerPresentationDepth += 1
     }

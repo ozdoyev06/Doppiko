@@ -10,9 +10,11 @@ final class FeaturePreferencesTests: XCTestCase {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(suite, isDirectory: true)
         defer { defaults.removePersistentDomain(forName: suite); try? FileManager.default.removeItem(at: directory) }
         let history = directory.appendingPathComponent("history.json")
-        defaults.set(false, forKey: "doppiko.wakeWordEnabled")
+        defaults.set(true, forKey: "doppiko.wakeWordEnabled")
         let model = AppModel(storageURL: history, userDefaults: defaults, networkEnabled: false)
         defer { model.shutdown() }
+        XCTAssertFalse(model.wakeWordEnabled)
+        XCTAssertFalse(defaults.bool(forKey: "doppiko.wakeWordEnabled"))
         model.activationChord = .optionShift
         model.cursorPreferences = .init(style: .dot, size: .large, showsCaptions: false, controlMode: .independent)
         model.webSearchEnabled = false

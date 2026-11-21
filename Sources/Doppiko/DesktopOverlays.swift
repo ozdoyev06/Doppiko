@@ -452,6 +452,20 @@ final class AIPointerView: NSView {
         #endif
         return url.flatMap { NSImage(contentsOf: $0) }
     }()
+    private static func pigment(_ image: CGImage?) -> NSColor {
+        guard let image, let context = CGContext(data: nil, width: 1, height: 1, bitsPerComponent: 8,
+                bytesPerRow: 4, space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue),
+              let data = context.data else { return .white }
+        context.interpolationQuality = .high
+        context.draw(image, in: CGRect(x: 0, y: 0, width: 1, height: 1))
+        let bytes = data.assumingMemoryBound(to: UInt8.self)
+        let alpha = CGFloat(bytes[3])
+        guard alpha > 0 else { return .white }
+        return NSColor(srgbRed: CGFloat(bytes[0])/alpha, green: CGFloat(bytes[1])/alpha,
+                       blue: CGFloat(bytes[2])/alpha, alpha: 1)
+    }
+    private static let glassPigment = pigment(DoppikoMarker.image)
+    private static let birdPigment = pigment(bird?.cgImage(forProposedRect: nil, context: nil, hints: nil))
     static let captionFont = NSFont.systemFont(ofSize: 10.5, weight: .medium)
     private var preferences = AICursorPreferences()
     private var tip = CGPoint(x: 8, y: 8)
@@ -622,9 +636,15 @@ final class AIPointerView: NSView {
             let now = ProcessInfo.processInfo.systemUptime
             for mote in motes {
                 let life = max(0, 1-(now-mote.born)/0.32)
-                let r = 0.7+1.4*life
-                context.setFillColor(NSColor(calibratedRed: 0.72, green: 0.83, blue: 1, alpha: life*0.75).cgColor)
-                context.fillEllipse(in: CGRect(x: tip.x+mote.offset.x-r, y: tip.y+mote.offset.y-r, width: 2*r, height: 2*r))
+                let r = (0.65 + 1.1*life) * preferences.size.scale
+                let x = tip.x + mote.offset.x, y = tip.y + mote.offset.y
+                let pigment: NSColor = preferences.style == .bird ? Self.birdPigment :
+                    (preferences.style == .cursor ? Self.glassPigment : .white)
+                let envelope = life*life
+                context.setFillColor(pigment.withAlphaComponent(0.13*envelope).cgColor)
+                context.fillEllipse(in: CGRect(x: x-2*r, y: y-2*r, width: 4*r, height: 4*r))
+                context.setFillColor(pigment.withAlphaComponent(0.86*envelope).cgColor)
+                context.fillEllipse(in: CGRect(x: x-r, y: y-r, width: 2*r, height: 2*r))
             }
         }
         context.concatenate(DesktopCursorGlyph.transform(anchor: tip,
@@ -1089,62 +1109,4 @@ final class DrawingView: NSView {
         return DrawingStrokeProgress(strokes: [], label: label,
             trace: [CGPoint(x: x, y: y + 12.5), CGPoint(x: x + width, y: y + 12.5)], textMask: mask, textWidth: width)
     }
-}
-
-/// Independent radial lights share one transparent window, including at corners.
-@MainActor
-final class DesktopWorkEdges {
-    private var panel: NSPanel?
-    private var hiddenDepth = 0
-
-    func show(on screen: NSScreen) {
-        guard panel?.frame != screen.frame else { return }
-        stop()
-        let window = DesktopFeedbackPanel(frame: screen.frame)
-        window.sharingType = .none
-        window.hasShadow = false
-        let view = NSView(frame: CGRect(origin: .zero, size: screen.frame.size))
-        view.wantsLayer = true
-        let bounds = view.bounds
-        let radius = min(420, bounds.height * 0.38)
-        let colors: [NSColor] = [.systemIndigo, .systemPink, .systemTeal]
-        for (index, color) in colors.enumerated() {
-            let light = CAGradientLayer()
-            light.type = .radial
-            light.bounds = CGRect(x: 0, y: 0, width: 2*radius, height: 2*radius)
-            light.startPoint = CGPoint(x: 0.5, y: 0.5)
-            light.endPoint = CGPoint(x: 1, y: 1)
-            light.colors = [0.82, 0.34, 0.07, 0].map { color.withAlphaComponent($0).cgColor }
-            light.locations = [0, 0.32, 0.68, 1]
-            let orbit = CGMutablePath()
-            let offset = Double(index) / Double(colors.count)
-            for step in 0...160 {
-                let angle = 2 * Double.pi * (Double(step)/160 + offset)
-                func curved(_ v: Double) -> Double { copysign(pow(abs(v), 0.36), v) }
-                let position = CGPoint(x: bounds.midX + (bounds.midX + radius*0.13)*curved(cos(angle)),
-                                       y: bounds.midY - (bounds.midY + radius*0.13)*curved(sin(angle)))
-                if step == 0 { orbit.move(to: position); light.position = position }
-                else { orbit.addLine(to: position) }
-            }
-            view.layer?.addSublayer(light)
-            if !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
-                let drift = CAKeyframeAnimation(keyPath: "position")
-                drift.path = orbit
-                drift.calculationMode = .paced
-                drift.duration = 9
-                drift.repeatCount = .infinity
-                light.add(drift, forKey: "lightTravel")
-            }
-        }
-        window.contentView = view
-        panel = window
-        if hiddenDepth == 0 { window.orderFrontRegardless() }
-    }
-
-    func suspend() { hiddenDepth += 1; panel?.orderOut(nil) }
-    func resume() {
-        hiddenDepth = max(0, hiddenDepth-1)
-        if hiddenDepth == 0 { panel?.orderFrontRegardless() }
-    }
-    func stop() { panel?.orderOut(nil); panel = nil }
 }

@@ -472,6 +472,10 @@ final class AppModel: ObservableObject {
         apiCooldownUntil = liveEnabled ? client.modelCooldownUntil : nil
         activationChord = persistenceEnabled ? ActivationChord.read(from: defaults) : .controlOption
         webSearchEnabled = bool("webSearchEnabled", fallback: persistenceEnabled)
+        if persistenceEnabled && !defaults.bool(forKey: "doppiko.pushToTalkDefaultV1") {
+            defaults.set(false, forKey: Self.settingsPrefix + "wakeWordEnabled")
+            defaults.set(true, forKey: "doppiko.pushToTalkDefaultV1")
+        }
         wakeWordEnabled = bool("wakeWordEnabled", fallback: false)
         if persistenceEnabled, let data = defaults.data(forKey: "doppiko.cursorPreferences.v1"), data.count < 16_384,
            let saved = try? JSONDecoder().decode(AICursorPreferences.self, from: data) { cursorPreferences = saved }
@@ -660,7 +664,7 @@ final class AppModel: ObservableObject {
                 if self.screenEnabled, self.computerEnabled, visual.scope == .wallpaper {
                     self.keepScreenClearForVisualResult = true
                     self.isConversationVisible = false
-                    self.prepareForDesktopAction?(); self.desktop.indicateDesktopWork()
+                    self.prepareForDesktopAction?()
                     let reveal = try await self.desktop.revealDesktop()
                     self.revealedApplicationCount = reveal.hiddenApplicationCount
                     self.wallpaperStillOccluded = reveal.desktopMayBeOccluded
@@ -881,7 +885,7 @@ final class AppModel: ObservableObject {
                     if computerAvailable {
                         activeInstructions += "\n" + Self.computerInstructions
                         if self.soundEnabled {
-                            activeInstructions += "\nFor teaching, pointing and drawing, stream one short public commentary sentence about what to look at immediately before the related action. Coordinate it with the visible pointer or drawing and continue taking actions. Describe only what current evidence supports."
+                            activeInstructions += "\nFor a narrated demonstration, speak one connected explanation across a short sequence of gestures. Emit its public commentary and the tool call in the same response. Batch related points and strokes on the current frame. Keep executing while speech plays. Do not announce individual actions or read their labels. Describe only what current evidence supports."
                         }
                     }
                     var previewCanvas: (@MainActor ([CanvasShape]) -> Void)?
@@ -906,6 +910,7 @@ final class AppModel: ObservableObject {
                         guard let self, self.operationID == token, self.soundEnabled else { return }
                         guard !holdFinalSpeech || update.phase == .commentary else { return }
                         if computerAvailable && update.phase == .commentary {
+                            self.streamedPlayer.beginGestureBuffering()
                             self.answerSpeech?.narrate(update)
                         } else { self.answerSpeech?.receive(update) }
                     })
@@ -1127,7 +1132,7 @@ final class AppModel: ObservableObject {
                             self.webResearchOpened = webTask.hasOpened; self.webResearchEvidence = webTask.hasEvidence
                         } else if call.name == "app_action", self.computerEnabled {
                             do {
-                                if call.arguments["action"] as? String == "launch" { self.prepareForDesktopAction?(); self.desktop.indicateDesktopWork() }
+                                if call.arguments["action"] as? String == "launch" { self.prepareForDesktopAction?() }
                                 result = try await self.applications.execute(call.arguments)
                                 if call.arguments["action"] as? String == "launch" {
                                     self.completedActionCount += 1
@@ -1233,7 +1238,7 @@ final class AppModel: ObservableObject {
                                 // Ordering out our window can change the front
                                 // app. Remember who owned focus before hiding.
                                 let ownedFocus = NSWorkspace.shared.frontmostApplication?.processIdentifier == ProcessInfo.processInfo.processIdentifier
-                                if !ownedFocus || gameHandoffAvailable { self.prepareForDesktopAction?(); self.desktop.indicateDesktopWork() }
+                                if !ownedFocus || gameHandoffAvailable { self.prepareForDesktopAction?() }
                                 if ownedFocus, gameHandoffAvailable,
                                    let target = actionTarget, target.bundleIdentifier == request.targetBundleID, !target.isTerminated {
                                     gameHandoffAvailable = false
@@ -1306,7 +1311,7 @@ final class AppModel: ObservableObject {
                             toolSucceeded = approved
                             result = approved ? "User approved this described action." : "User declined. Do not perform this action."
                         } else if call.name == "canvas_action", canUseCanvas {
-                            self.prepareForDesktopAction?(); self.desktop.indicateDesktopWork()
+                            self.prepareForDesktopAction?()
                             do {
                                 let beforeRevision = self.drawingWorkspace.revision
                                 if !["inspect", "reveal"].contains(call.arguments["action"] as? String ?? "") { taskState.invalidatePresentedObservation() }
@@ -1330,7 +1335,7 @@ final class AppModel: ObservableObject {
                             }
                         } else if call.name == "desktop_action", let screen = currentScreen, canOperate {
                             self.game.stop()
-                            self.prepareForDesktopAction?(); self.desktop.indicateDesktopWork()
+                            self.prepareForDesktopAction?()
                             if Self.actionNeedsApplicationFocus(call.arguments),
                                NSWorkspace.shared.frontmostApplication?.processIdentifier == ProcessInfo.processInfo.processIdentifier,
                                let target = actionTarget, target.processIdentifier != ProcessInfo.processInfo.processIdentifier {
@@ -1359,11 +1364,7 @@ final class AppModel: ObservableObject {
                             self.writeDiagnostics(capture:"executing native action")
                             do {
                                 if let execute = self.desktopAction { result = try await execute(call.arguments, screen) }
-                                else {
-                                    result = try await self.desktop.perform(call.arguments, snapshot: screen, gameInput: focusedGame) { label in
-                                        try await self.synchronizeGesture(label, token: token)
-                                    }
-                                }
+                                else { result = try await self.desktop.perform(call.arguments, snapshot: screen, gameInput: focusedGame) }
                                 let leaves = self.lastActionKind == "batch" ? (call.arguments["actions"] as? [[String: Any]] ?? []) : [call.arguments]
                                 if leaves.contains(where: { ["point", "draw"].contains((($0["type"] ?? $0["action"]) as? String ?? "").lowercased()) }) {
                                     visibleMarkDelivered = true
@@ -1455,7 +1456,7 @@ final class AppModel: ObservableObject {
                            NSWorkspace.shared.frontmostApplication?.processIdentifier == ProcessInfo.processInfo.processIdentifier,
                            let target = actionTarget, !target.isTerminated,
                            target.processIdentifier != ProcessInfo.processInfo.processIdentifier {
-                            self.prepareForDesktopAction?(); self.desktop.indicateDesktopWork()
+                            self.prepareForDesktopAction?()
                             target.activate(options: [])
                             try await Task.sleep(for: .milliseconds(100))
                         }
@@ -1957,22 +1958,6 @@ final class AppModel: ObservableObject {
             })
         answerSpeech = coordinator
         return coordinator
-    }
-
-    private func synchronizeGesture(_ label: String, token: UUID) async throws {
-        guard soundEnabled, let voice = answerSpeech else { return }
-        streamedPlayer.beginGestureBuffering()
-        @MainActor func audible() -> Bool { streamedPlayer.hasQueuedPlayback || player?.isPlaying == true }
-        if audible() { return }
-        if voice.utteranceCount == 0 || voice.spokenCharacterCount > 0 {
-            voice.narrate(.init(requestID: token, itemID: UUID().uuidString, phase: .commentary,
-                                text: label, isItemComplete: true))
-        }
-        let until = ProcessInfo.processInfo.systemUptime + 1.2
-        while !audible(), !voice.hasFailed, !voice.isCancelled, ProcessInfo.processInfo.systemUptime < until {
-            try await Task.sleep(for: .milliseconds(24))
-            try check(token)
-        }
     }
 
     private func finishAnswerSpeech(_ text: String, token: UUID, voice: String) async {
