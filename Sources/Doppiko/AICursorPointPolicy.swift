@@ -2,7 +2,7 @@ import CoreGraphics
 import Foundation
 
 enum AICursorPointPolicy {
-    static let indicationDuration: TimeInterval = 0.30
+    static let indicationDuration: TimeInterval = 0.52
     static let dwellDuration: TimeInterval = 0.35
     static let resultDuration: TimeInterval = 2.4
 

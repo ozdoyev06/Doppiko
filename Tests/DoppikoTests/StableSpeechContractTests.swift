@@ -46,8 +46,8 @@ final class StableSpeechContractTests: XCTestCase {
 
     func testNaturalDeliveryVersionDoesNotReuseThePreviousRigidStyleCache() {
         let contract = StableSpeechContract(model: "gpt-4o-mini-tts-2025-12-15", voice: "marin")
-        XCTAssertEqual(StableSpeechContract.version, 2)
-        XCTAssertTrue(StableSpeechContract.instructions.contains("natural, neutral conversational intonation"))
+        XCTAssertEqual(StableSpeechContract.version, 3)
+        XCTAssertTrue(StableSpeechContract.instructions.contains("warm, engaged conversational intonation"))
         XCTAssertFalse(StableSpeechContract.instructions.contains("same neutral, natural speaking register, pitch and tempo"))
         XCTAssertEqual(contract.speed, 1)
         // Exact v1 key for this model/voice/text, before natural delivery.

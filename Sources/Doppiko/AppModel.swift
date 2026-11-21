@@ -270,6 +270,7 @@ final class AppModel: ObservableObject {
     private let uiInspection: @MainActor (DesktopSnapshot?) async throws -> String
     private let gameInputInjected: Bool
     private let uiInspectionInjected: Bool
+    private var playingPointToken: UUID?
     private var preparedCues: [String: PreparedPointSpeech] = [:]
     private var answerSpeech: SpeechStreamCoordinator?
     private var answerSpeechOutput: AnswerSpeechOutput?
@@ -1090,6 +1091,13 @@ final class AppModel: ObservableObject {
                     var providerOutputs: [[String: Any]] = []
                     var computerAcknowledgements: [String: [[String: Any]]] = [:]
                     for originalCall in reply.calls {
+                        if self.playingPointToken == token {
+                            while self.streamedPlayer.hasQueuedPlayback {
+                                try self.check(token)
+                                try await Task.sleep(for: .milliseconds(25))
+                            }
+                            self.playingPointToken = nil
+                        }
                         try self.check(token)
                         let computer = originalCall.name == "computer" ? try ComputerUseCall(item: originalCall.arguments) : nil
                         var call = originalCall
@@ -1381,9 +1389,18 @@ final class AppModel: ObservableObject {
                                     result = try await self.desktop.perform(call.arguments, snapshot: screen, gameInput: focusedGame)
                                 } else {
                                     defer { self.discardPreparedCues() }
+                                    let sequence = call.arguments["actions"] as? [[String: Any]] ?? [call.arguments]
+                                    var remainingCues = sequence.filter {
+                                        (($0["type"] ?? $0["action"]) as? String)?.lowercased() == "point" &&
+                                        !(($0["say"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                                    }.count
+                                    let last = sequence.last ?? [:]
+                                    let endsWithSpokenPoint = ((last["type"] ?? last["action"]) as? String)?.lowercased() == "point" &&
+                                        !((last["say"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                                     result = try await self.desktop.perform(call.arguments, snapshot: screen, gameInput: focusedGame,
                                         prepareNextPoint: { self.prepareNextPoint($0, token: token) }) { phrase in
-                                        try await self.explainVisiblePoint(phrase, token: token)
+                                        remainingCues -= 1
+                                        try await self.explainVisiblePoint(phrase, token: token, allowPlanning: endsWithSpokenPoint && remainingCues == 0)
                                     }
                                 }
                                 let leaves = self.lastActionKind == "batch" ? (call.arguments["actions"] as? [[String: Any]] ?? []) : [call.arguments]
@@ -2001,14 +2018,14 @@ final class AppModel: ObservableObject {
         }
     }
 
-    private func explainVisiblePoint(_ phrase: String, token: UUID) async throws {
+    private func explainVisiblePoint(_ phrase: String, token: UUID, allowPlanning: Bool) async throws {
         guard soundEnabled, let voice = answerSpeech, voice.operationID == token else { return }
         let window = foregroundWindowID()
         streamedPlayer.beginGestureBuffering()
         voice.narrate(.init(requestID: token, itemID: UUID().uuidString, phase: .commentary,
                             text: phrase, isItemComplete: true), completeCue: true)
         while !voice.isCancelled, !voice.hasFailed,
-              voice.isSynthesizing || streamedPlayer.hasQueuedPlayback || player?.isPlaying == true {
+              voice.isSynthesizing || (!allowPlanning && streamedPlayer.hasQueuedPlayback) || player?.isPlaying == true {
             try check(token)
             if let window, foregroundWindowID() != window {
                 cancelVoice()
@@ -2017,6 +2034,7 @@ final class AppModel: ObservableObject {
             }
             try await Task.sleep(for: .milliseconds(60))
         }
+        if allowPlanning && streamedPlayer.hasQueuedPlayback { playingPointToken = token }
     }
 
     private func finishAnswerSpeech(_ text: String, token: UUID, voice: String) async {

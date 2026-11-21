@@ -639,6 +639,15 @@ final class AIPointerView: NSView {
         context.saveGState()
         if !reducedMotion {
             let now = ProcessInfo.processInfo.systemUptime
+            if let start = indicationStartedAt {
+                let progress = min(1, max(0, (now - start) / AICursorPointPolicy.indicationDuration))
+                let radius = (4 + 9 * progress) * preferences.size.scale
+                let pigment = preferences.style == .bird ? Self.birdPigment : Self.glassPigment
+                context.setStrokeColor(pigment.withAlphaComponent(0.55 * sin(.pi * progress)).cgColor)
+                context.setLineWidth(1.25)
+                context.strokeEllipse(in: CGRect(x: tip.x - radius, y: tip.y - radius,
+                                                 width: 2 * radius, height: 2 * radius))
+            }
             for mote in motes {
                 let life = max(0, 1-(now-mote.born)/0.32)
                 let r = (0.65 + 1.1*life) * preferences.size.scale

@@ -141,7 +141,7 @@ final class StreamedSpeechPlayer: StreamedSpeechOutput {
     private let recoverySleep: @MainActor (TimeInterval) async throws -> Void
     private let now: @MainActor () -> TimeInterval
     private var prebufferFrames: Int64 = 1_920
-    var hasQueuedPlayback: Bool { graphPlaying && !pending.isEmpty }
+    var hasQueuedPlayback: Bool { !pending.isEmpty }
     func beginGestureBuffering() { prebufferFrames = 3_840 }
     func finishUtterance() { startPlaybackIfNeeded(force: true) }
     var isStarted: Bool { state.isStarted }
@@ -207,11 +207,12 @@ final class StreamedSpeechPlayer: StreamedSpeechOutput {
                                        earliestPlaybackTime: nil)
             scheduledFrames = buffer.end; buffers.append(buffer); offset = end
         }
+        let firstNewBuffer = pending.count
         pending += buffers
         guard recoveryTask == nil else { return }
         guard graphReady else { requestRecovery(for: token); return }
         do {
-            for buffer in buffers { try schedule(buffer, for: token) }
+            for index in firstNewBuffer..<pending.count { try schedule(at: index, for: token) }
             startPlaybackIfNeeded(force: false)
         }
         catch { requestRecovery(for: token, force: true) }
@@ -268,7 +269,8 @@ final class StreamedSpeechPlayer: StreamedSpeechOutput {
         }
     }
 
-    private func schedule(_ buffer: PendingBuffer, for token: UUID) throws {
+    private func schedule(at index: Int, for token: UUID) throws {
+        let buffer = pending[index]
         guard let graph else { throw StreamedSpeechError.outputStopped }
         let graphToken = graphGeneration
         let queuedAt = now()
@@ -277,12 +279,12 @@ final class StreamedSpeechPlayer: StreamedSpeechOutput {
             self.discardThrough(buffer.end)
             self.publishCaptions(through: buffer.end)
         }
-        if graphPlaying { markEarliestPlayback(for: buffer.start, queuedAt: queuedAt) }
+        if graphPlaying { markEarliestPlayback(at: index, queuedAt: queuedAt) }
     }
     private func startPlaybackIfNeeded(force: Bool) {
         guard !graphPlaying, !pending.isEmpty, graphReady,
               force || playbackStarted || scheduledFrames - confirmedFrames >= prebufferFrames else { return }
-        for buffer in pending { markEarliestPlayback(for: buffer.start) }
+        for index in pending.indices { markEarliestPlayback(at: index) }
         graph?.play(); graphPlaying = true
         if !playbackStarted { playbackStarted = true; onPlaybackStarted?() }
         startProgressTimerIfNeeded(token: state.generation)
@@ -321,7 +323,7 @@ final class StreamedSpeechPlayer: StreamedSpeechOutput {
                     try Task.checkCancellation()
                     guard self.state.acceptsCallback(for: token) else { return }
                     try self.installGraph(for: token)
-                    for buffer in self.pending { try self.schedule(buffer, for: token) }
+                    for index in self.pending.indices { try self.schedule(at: index, for: token) }
                     self.recoveryTask = nil
                     self.startPlaybackIfNeeded(force: self.playbackStarted)
                     return
@@ -341,9 +343,8 @@ final class StreamedSpeechPlayer: StreamedSpeechOutput {
               local <= Int64.max - graphStartFrame else { return nil }
         return min(scheduledFrames, graphStartFrame + local)
     }
-    private func markEarliestPlayback(for startFrame: Int64, queuedAt: TimeInterval? = nil) {
-        guard let index = pending.firstIndex(where: { $0.start == startFrame }),
-              pending[index].earliestPlaybackTime == nil else { return }
+    private func markEarliestPlayback(at index: Int, queuedAt: TimeInterval? = nil) {
+        guard pending[index].earliestPlaybackTime == nil else { return }
         let time = queuedAt ?? now()
         let start = max(earliestQueueEndTime ?? time, time)
         pending[index].earliestPlaybackTime = start
