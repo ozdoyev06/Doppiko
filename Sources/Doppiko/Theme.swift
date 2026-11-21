@@ -161,7 +161,7 @@ struct IconButton: View {
             Image(systemName: symbol).font(.system(size: 13, weight: .regular, design: .rounded))
                 .symbolRenderingMode(.monochrome)
                 .frame(width: size, height: size)
-                .background(hovering ? Color.white.opacity(0.065) : .clear, in: Circle())
+                .background(Color.white.opacity(hovering ? 0.15 : 0.048), in: Circle())
                 .contentShape(Rectangle())
         }.buttonStyle(.plain).foregroundStyle(hovering ? DoppikoTheme.ink : DoppikoTheme.muted)
             .help(label).accessibilityLabel(label).onHover { hovering = $0 }

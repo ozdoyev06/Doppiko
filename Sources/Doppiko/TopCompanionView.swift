@@ -98,9 +98,8 @@ struct TopCompanionView: View {
     private var idleBar: some View {
         Button(action: open) {
             HStack(spacing: 5) {
-                DoppikoCursorMark(size: 9, reducedMotion: true).opacity(0.86)
-                Text("Doppiko").font(DoppikoTheme.font(9.5, weight: .medium)).tracking(-0.1)
-                    .foregroundStyle(Color.white.opacity(hovering ? 0.94 : 0.76))
+                Capsule().fill(.white.opacity(hovering ? 0.82 : 0.48))
+                    .frame(width: hovering ? 36 : 29, height: 3)
             }
             .frame(width: 104, height: min(18, max(10, menuBarHeight - 6)))
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -187,10 +186,7 @@ struct TopCompanionView: View {
                     Text(status).font(DoppikoTheme.font(19, weight: .medium)).tracking(-0.45)
                 }
             } else {
-                Text(model.ui("What’s next?", "Что сделаем?")).font(DoppikoTheme.font(21, weight: .medium)).tracking(-0.55)
-                Text(model.ui("Hold ", "Удерживайте ") + model.activationChord.displayName + model.ui(" to talk", " для записи"))
-                    .font(DoppikoTheme.font(11))
-                    .foregroundStyle(DoppikoTheme.muted)
+                VoiceLens(model: model, compact: true)
                 if !model.isKeyConfigured {
                     Button(model.ui("Connect OpenAI", "Подключить OpenAI")) { openSettings() }
                         .buttonStyle(DoppikoButtonStyle(primary: true))
@@ -269,17 +265,18 @@ private struct CompanionLiquidLayer: View {
     @ObservedObject var motion: CompanionMotionState
     var hovering: Bool
     var anchorHeight: CGFloat
+    @Environment(\.accessibilityReduceTransparency) private var opaque
 
     var body: some View {
-        let p = Double(motion.sample.reveal), a = Double(motion.sample.activity)
-        let idleTop = hovering ? 0.055 : 0.035, idleBottom = hovering ? 0.035 : 0.02
-        let compactTop = idleTop + (0.045 - idleTop) * a
-        let compactBottom = idleBottom + (0.02 - idleBottom) * a
-        CompanionLiquidSurface(expansion: motion.sample.reveal, activity: motion.sample.activity,
-                               hover: hovering ? 1 : 0, anchorHeight: anchorHeight)
-            .fill(LinearGradient(colors: [Color(white: compactTop + (0.065 - compactTop) * p),
-                                          Color(white: compactBottom + (0.035 - compactBottom) * p)],
-                                 startPoint: .top, endPoint: .bottom))
+        let shape = CompanionLiquidSurface(expansion: motion.sample.reveal, activity: motion.sample.activity,
+                                          hover: hovering ? 1 : 0, anchorHeight: anchorHeight)
+        ZStack {
+            if !opaque { shape.fill(.thinMaterial) }
+            shape.fill(Color(hex: 0x101215).opacity(opaque ? 1 : 0.78))
+            shape.fill(LinearGradient(colors: [.white.opacity(0.045 + 0.08 * Double(motion.sample.reveal)), .clear],
+                                      startPoint: .topLeading, endPoint: .bottomTrailing))
+        }
+
     }
 }
 

@@ -78,7 +78,7 @@ struct OnboardingView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .foregroundStyle(DoppikoTheme.ink)
-        .background(DoppikoTheme.canvas)
+        .background(WorkspaceBackdrop())
         .preferredColorScheme(.dark).tint(.white)
         .doppikoNeutralControls()
         .environment(\.doppikoDepthEnabled, profile.motion.showDepth && !lowPowerMode)
@@ -123,20 +123,16 @@ struct OnboardingView: View {
                 Spacer()
                 DoppikoCursorMark(size: 98, reducedMotion: reduced)
                     .padding(32)
-                    .background(Color.white.opacity(0.035), in: RoundedRectangle(cornerRadius: 38, style: .continuous))
+                    .background(WorkspaceGlass(radius: 38, polished: true))
                     .scaleEffect(appeared ? 1 : 0.86)
                     .rotation3DEffect(.degrees(!reduced && profile.motion.showDepth && hoveredPreview ? -9 : 0), axis: (x: 0.3, y: 1, z: 0))
                     .onHover { hoveredPreview = $0 }
                     .animation(motion, value: hoveredPreview)
                 Spacer()
             }.padding(.vertical, 12)
-            title(t("A little closer.", "Всегда рядом."),
-                  t("Your cursor. Your voice. Your space.", "Ваш курсор. Ваш голос. Ваше пространство."))
-            HStack(spacing: 20) {
-                feature("cursorarrow", t("Point", "Покажите"))
-                feature("waveform", t("Speak", "Скажите"))
-                feature("arrow.up.forward", t("Get it done", "Готово"))
-            }.padding(.top, 2)
+            Text(t("Set up Doppiko", "Настроить Doppiko")).font(DoppikoTheme.display(28))
+                .frame(maxWidth: .infinity)
+
         }
     }
 
@@ -356,9 +352,7 @@ struct OnboardingView: View {
                 .fixedSize(horizontal: false, vertical: true)
         }
     }
-    private func feature(_ symbol: String, _ text: String) -> some View {
-        Label(text, systemImage: symbol).font(DoppikoTheme.font(12)).foregroundStyle(DoppikoTheme.muted)
-    }
+
     private func choice(_ title: String, selected: Bool, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             HStack {

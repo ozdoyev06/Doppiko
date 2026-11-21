@@ -391,7 +391,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         mainWindow.title = "Doppiko"
         mainWindow.titlebarAppearsTransparent = true
         mainWindow.titleVisibility = .hidden
-        mainWindow.standardWindowButton(.closeButton)?.isHidden = true
+        mainWindow.standardWindowButton(.closeButton)?.isHidden = false
         mainWindow.isReleasedWhenClosed = false
         mainWindow.ignoresMouseEvents = isSnapshot
         mainWindow.minSize = NSSize(width: 700, height: 560)
@@ -496,7 +496,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         stopCompanionTransition()
         let startFrame = conversationPanel.frame, startSample = companionMotion.sample
         let reduced = model.reducedMotion || NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
-        let duration = (expanded ? 0.50 : 0.36) * model.motionDurationScale
+        let duration = (expanded ? 0.42 : 0.30) * model.motionDurationScale
         let animate = animated && !reduced && duration > 0 && conversationPanel.isVisible
             && (startFrame != target || startSample != targetSample)
         companionContentMounted = expanded || (animate && startSample.reveal > 0)
@@ -512,17 +512,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
         companionTransitionTargetFrame = target
         companionTransitionTargetSample = targetSample
-        let started = CACurrentMediaTime()
+        var previousTick = CACurrentMediaTime()
+        var elapsed: CFTimeInterval = 0
         // One bounded 60 Hz clock drives both native bounds and the liquid
         // path. It is invalidated at rest, on reversal and before capture.
         let timer = Timer(timeInterval: 1.0 / 60, repeats: true) { [weak self] timer in
             MainActor.assumeIsolated {
                 guard let self, timer === self.companionTransitionTimer else { timer.invalidate(); return }
-                let elapsed = CACurrentMediaTime() - started
+                let now = CACurrentMediaTime()
+                // Expensive window composition or an interrupted run loop should
+                // not skip the entire silhouette change on the next frame.
+                elapsed += min(max(0, now - previousTick), 1.0 / 24)
+                previousTick = now
                 let raw = CGFloat(min(1, max(0, elapsed / duration)))
                 let eased = CompanionGeometry.liquidEase(raw)
                 let frame = CompanionGeometry.interpolate(startFrame, target, progress: eased)
-                self.conversationPanel.setFrame(frame, display: true)
+                self.conversationPanel.setFrame(frame, display: raw >= 1)
                 self.companionMotion.sample = CompanionMotionSample(
                     reveal: startSample.reveal + (targetSample.reveal - startSample.reveal) * eased,
                     activity: startSample.activity + (targetSample.activity - startSample.activity) * eased)
@@ -995,7 +1000,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     func windowShouldClose(_ sender: NSWindow) -> Bool {
         if sender === conversationPanel { hideConversation(); return false }
-        if sender === mainWindow { mainVisibilityIntent &+= 1 }
+        if sender === mainWindow { mainVisibilityIntent &+= 1; sender.orderOut(nil); return false }
         if sender.styleMask.contains(.miniaturizable) { sender.miniaturize(nil) }
         else { sender.orderOut(nil) }
         return false
@@ -1203,7 +1208,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             hideConversation()
             try await Task.sleep(for: .milliseconds(60))
             showConversation()
-            try await Task.sleep(for: .milliseconds(450))
+            try await waitForSnapshotReveal(atLeast: 1)
             guard conversationPanel.isVisible, model.isConversationVisible, conversationPanel.alphaValue > 0.99,
                   abs(conversationPanel.frame.width - companionFrame(expanded: true).width) < 1,
                   abs(conversationPanel.frame.maxY - companionFrame(expanded: true).maxY) < 1 else {

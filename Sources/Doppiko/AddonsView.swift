@@ -6,11 +6,6 @@ struct AddonsView: View {
     @State private var confirmRemove = false
     var body: some View {
         VStack(alignment:.leading,spacing:28) {
-            VStack(alignment:.leading,spacing:8) {
-                Text(model.ui("Add-ons", "Дополнения")).font(DoppikoTheme.font(25,weight:.medium)).tracking(-0.65)
-                Text(model.ui("Optional tools.", "По необходимости."))
-                    .font(DoppikoTheme.font(13)).foregroundStyle(DoppikoTheme.muted)
-            }
             VStack(alignment:.leading,spacing:23) {
                 HStack(spacing:15) {
                     Image(systemName:"person.crop.rectangle").font(.system(size:29,weight:.regular))
@@ -41,7 +36,7 @@ struct AddonsView: View {
                     }.font(DoppikoTheme.font(12)).foregroundStyle(DoppikoTheme.ink)
                 }
             }
-            .padding(25).background(Color.white.opacity(0.035),in:RoundedRectangle(cornerRadius:24))
+            .padding(25).background(WorkspaceGlass(radius: 24))
             VStack(alignment:.leading,spacing:9) {
                 Text(model.ui("Separate install", "Отдельная установка")).font(DoppikoTheme.font(13,weight:.medium))
                 Text(model.ui("Komek requests its own camera and cursor access. Control starts in its own window.", "Komek запрашивает свои разрешения. Камера и управление включаются в его окне кнопкой «Начать»."))
