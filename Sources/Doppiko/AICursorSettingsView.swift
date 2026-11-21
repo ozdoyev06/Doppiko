@@ -35,6 +35,12 @@ struct AICursorSettingsView: View {
             }
 
             if preferences.showsAssistantPointer {
+                HStack {
+                    Spacer()
+                    AICursorPreview(preferences: preferences, language: language)
+                        .frame(width: 160, height: 42).accessibilityHidden(true)
+                    Spacer()
+                }
                 HStack(spacing: 7) {
                     ForEach(AICursorStyle.allCases) { style in
                         Button {
@@ -90,7 +96,8 @@ struct AICursorSettingsView: View {
 
     private func symbol(for style: AICursorStyle) -> String {
         switch style {
-        case .cursor: return "cursorarrow"
+        case .cursor: return "text.bubble"
+        case .bird: return "bird"
         case .soft: return "circle"
         case .dot: return "circle.fill"
         }

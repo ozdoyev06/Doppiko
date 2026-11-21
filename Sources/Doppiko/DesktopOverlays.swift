@@ -297,7 +297,7 @@ final class DesktopAIPointer {
             MainActor.assumeIsolated {
                 guard let self else { return }
                 let now = ProcessInfo.processInfo.systemUptime
-                let orbiting = self.ownership.followsHardware && self.preferences.style == .cursor && self.orbitAnchor != nil
+                let orbiting = self.ownership.followsHardware && self.preferences.style == .bird && self.orbitAnchor != nil
                 if orbiting, let anchor = self.orbitAnchor {
                     self.followTarget = AICursorCompanionPolicy.orbit(around: anchor.mouse, display: anchor.display,
                         scale: self.preferences.size.scale, time: now)
@@ -339,7 +339,7 @@ final class DesktopAIPointer {
         if !displayBounds.contains(where: { $0.contains(point) }) { refreshDisplays() }
         guard let display = displayBounds.first(where: { $0.contains(point) }) else { return }
         orbitAnchor = (point, display)
-        let target = !reducedMotion && preferences.style == .cursor
+        let target = !reducedMotion && preferences.style == .bird
             ? AICursorCompanionPolicy.orbit(around: point, display: display, scale: preferences.size.scale,
                                             time: ProcessInfo.processInfo.systemUptime)
             : AICursorCompanionPolicy.target(for: point, display: display, scale: preferences.size.scale)
@@ -587,7 +587,9 @@ final class AIPointerView: NSView {
             // The dot's centre, rather than its outside edge, is the hotspot.
             context.addEllipse(in: CGRect(x: -4, y: -4, width: 8, height: 8))
             context.drawPath(using: .fillStroke)
-        } else if preferences.style == .cursor, let bird = Self.bird {
+        } else if preferences.style == .cursor {
+            DoppikoMarker.draw(in: context)
+        } else if preferences.style == .bird, let bird = Self.bird {
             bird.draw(in: CGRect(x: -1.4, y: -2.2, width: 31, height: 30.42), from: .zero,
                       operation: .sourceOver, fraction: 1, respectFlipped: true,
                       hints: [.interpolation: NSImageInterpolation.high.rawValue])
@@ -646,22 +648,26 @@ struct AICursorPreview: NSViewRepresentable {
 /// Render only owned views. This never posts input or changes system cursors.
 @MainActor
 func writeAIPointerPreview(to url: URL) throws {
-    let frame = CGRect(x: 0, y: 0, width: 688, height: 238)
+    let frame = CGRect(x: 0, y: 0, width: 360, height: 94)
     let sheet = NSView(frame: frame)
-    sheet.wantsLayer = true
-    sheet.layer?.backgroundColor = NSColor(white: 0.08, alpha: 1).cgColor
     let window = NSWindow(contentRect: frame, styleMask: [.borderless], backing: .buffered, defer: false)
     window.isReleasedWhenClosed = false
     window.contentView = sheet
     defer { window.orderOut(nil); window.close() }
-    for (index, style) in AICursorStyle.allCases.enumerated() {
-        for (row, size) in [AICursorSize.small, .large].enumerated() {
-            let view = AIPointerView(frame: CGRect(x: CGFloat(28 + index * 220), y: CGFloat(28 + row * 108), width: 190, height: 70))
-            view.configure(preferences: .init(style: style, size: size))
-            view.showPreview(phase: .idle)
-            sheet.addSubview(view)
-        }
+    for (index, white) in [CGFloat(0.12), 0.94].enumerated() {
+        let panel = NSView(frame: CGRect(x: index * 180, y: 0, width: 180, height: 94))
+        panel.wantsLayer = true
+        panel.layer?.backgroundColor = NSColor(white: white, alpha: 1).cgColor
+        sheet.addSubview(panel)
+        let system = NSImageView(image: NSCursor.arrow.image)
+        system.frame = CGRect(origin: CGPoint(x: 63, y: 40), size: NSCursor.arrow.image.size)
+        panel.addSubview(system)
+        let pointer = AIPointerView(frame: CGRect(x: 82, y: 26, width: 48, height: 35))
+        pointer.configure(preferences: .init(showsCaptions: false))
+        pointer.showPreview(phase: .idle)
+        panel.addSubview(pointer)
     }
+    sheet.layoutSubtreeIfNeeded()
     guard let bitmap = sheet.bitmapImageRepForCachingDisplay(in: frame) else {
         throw NSError(domain: "Doppiko.CursorPreview", code: 1)
     }

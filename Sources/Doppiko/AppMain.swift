@@ -1131,6 +1131,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private func takeSnapshots(to directory: URL) async {
         do {
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            try writeAIPointerPreview(to: directory.appendingPathComponent("00-pointers.png"))
             // This diagnostic model has persistence disabled. Page captures
             // must remain independent of the real user's first-run status.
             model.showingOnboarding = false

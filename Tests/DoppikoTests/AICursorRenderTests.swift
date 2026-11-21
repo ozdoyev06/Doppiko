@@ -3,6 +3,29 @@ import XCTest
 @testable import Doppiko
 
 final class AICursorRenderTests: XCTestCase {
+    func testSmallMarkerPaintsTheContactPointAndLeavesSpaceBeforeTheTab() throws {
+        // Use Retina pixels so a one-point contact on the small preset is testable.
+        let bitmap = try XCTUnwrap(CGContext(data: nil, width: 80, height: 80, bitsPerComponent: 8,
+            bytesPerRow: 320, space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+        bitmap.translateBy(x: 12, y: 14)
+        let scale = 2 * AICursorSize.small.scale
+        bitmap.scaleBy(x: scale, y: scale)
+        DoppikoMarker.draw(in: bitmap)
+        let image = try XCTUnwrap(bitmap.makeImage())
+        let bytes = try XCTUnwrap(image.dataProvider?.data)
+        let pixels = try XCTUnwrap(CFDataGetBytePtr(bytes))
+        func pixel(_ x: Int, _ y: Int) -> (red: UInt8, blue: UInt8, alpha: UInt8) {
+            let i = (image.height - y - 1) * image.bytesPerRow + x * 4
+            return (pixels[i], pixels[i + 2], pixels[i + 3])
+        }
+        let contact = pixel(12, 14), tab = pixel(35, 25)
+        XCTAssertGreaterThan(contact.alpha, 240)
+        XCTAssertGreaterThan(Int(contact.red) - Int(contact.blue), 80)
+        XCTAssertGreaterThan(Int(tab.red) - Int(tab.blue), 80)
+        XCTAssertLessThan(pixel(16, 16).alpha, 20)
+    }
+
     @MainActor
     func testCanvasNibRemainsVisibleWithSystemMouseAppearance() {
         let nib = AIPointerView(frame: .zero)
