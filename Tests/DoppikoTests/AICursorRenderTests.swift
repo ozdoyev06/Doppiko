@@ -26,6 +26,29 @@ final class AICursorRenderTests: XCTestCase {
         XCTAssertLessThan(pixel(16, 16).alpha, 20)
     }
 
+    func testSwiftletFoldsItsWingAndOpensItsBillAroundAFixedContact() {
+        let rest = DoppikoMarker.paths(for: .init())
+        let flying = DoppikoMarker.paths(for: .init(wing: 1))
+        let pressed = DoppikoMarker.paths(for: .init(wing: -1, blink: 1))
+        let speaking = DoppikoMarker.paths(for: .init(beak: 1))
+        XCTAssertLessThan(flying.body.boundingBoxOfPath.minY, rest.body.boundingBoxOfPath.minY)
+        XCTAssertLessThan(pressed.eye.boundingBoxOfPath.height, rest.eye.boundingBoxOfPath.height)
+        XCTAssertNotEqual(speaking.body, rest.body)
+        XCTAssertEqual(speaking.feather, rest.feather)
+        for body in [rest.body, flying.body, pressed.body, speaking.body] {
+            XCTAssertGreaterThan(body.boundingBoxOfPath.minX, DoppikoMarker.contact.boundingBoxOfPath.maxX)
+        }
+    }
+
+    func testSwiftletPhrasingAndBlinkReturnToRest() {
+        XCTAssertEqual(SwiftletPose.voice(at: 0), 0)
+        XCTAssertEqual(SwiftletPose.voice(at: 0.135), 1, accuracy: 0.001)
+        XCTAssertEqual(SwiftletPose.voice(at: 0.7), 0)
+        XCTAssertEqual(SwiftletPose.voice(at: .nan), 0)
+        XCTAssertEqual(SwiftletPose.landingBlink(at: 0.15), 1, accuracy: 0.001)
+        XCTAssertEqual(SwiftletPose.landingBlink(at: 0.4), 0)
+    }
+
     @MainActor
     func testCanvasNibRemainsVisibleWithSystemMouseAppearance() {
         let nib = AIPointerView(frame: .zero)

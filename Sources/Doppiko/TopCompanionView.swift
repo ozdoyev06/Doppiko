@@ -138,8 +138,7 @@ struct TopCompanionView: View {
 
     @ViewBuilder private var activityMark: some View {
         if model.speechIsPlaying {
-            Image(systemName: "speaker.wave.2.fill").font(.system(size: 13, weight: .medium))
-                .frame(width: 19, height: 19).accessibilityHidden(true)
+            DoppikoCursorMark(size: 20, reducedMotion: reducedMotion || lowPowerMode, speaking: true)
         } else if presentedMode == .listening && model.microphoneReady && !reducedMotion {
             TopMicrophoneMark(meter: model.microphoneMeter, durationScale: durationScale)
         } else {
@@ -150,7 +149,7 @@ struct TopCompanionView: View {
     private var miniChat: some View {
         VStack(spacing: 0) {
             HStack(spacing: 8) {
-                DoppikoCursorMark(size: 16, reducedMotion: reducedMotion)
+                DoppikoCursorMark(size: 18, reducedMotion: reducedMotion || lowPowerMode, speaking: model.speechIsPlaying)
                 Text("Doppiko").font(DoppikoTheme.font(13, weight: .medium)).tracking(-0.25)
                 if showsActivity {
                     if model.speechIsPlaying {

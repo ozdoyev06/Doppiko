@@ -138,6 +138,7 @@ final class DesktopController: ObservableObject {
         cancelPointResult()
         aiPointer.begin(at: aiPointer.position ?? frozenPointer ?? currentPointer(), reducedMotion: reducedMotion)
         speechCaptionVisible = true
+        aiPointer.setSpeaking(true)
         aiPointer.showCaption(text: text, kind: .speech)
     }
 
@@ -146,6 +147,7 @@ final class DesktopController: ObservableObject {
         speechCaptionVisible = false
         // Routine cancelVoice/finish calls must not erase a just-pointed result.
         guard wasSpeaking else { return }
+        aiPointer.setSpeaking(false)
         aiPointer.clearCaption()
         if pointerPresentationDepth == 0, !pointResultLease.isActive(at: ProcessInfo.processInfo.systemUptime) {
             aiPointer.end(immediate: reducedMotion)

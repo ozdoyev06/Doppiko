@@ -213,6 +213,11 @@ final class DesktopAIPointer {
         RunLoop.main.add(timer, forMode: .common)
     }
 
+    func setSpeaking(_ speaking: Bool) {
+        pointerView?.setSpeaking(speaking)
+        startAnimationIfNeeded()
+    }
+
     func clearCaption() {
         captionGeneration = UUID()
         captionTimer?.invalidate(); captionTimer = nil
@@ -255,6 +260,7 @@ final class DesktopAIPointer {
         ownership.actionOwned = false
         coversSystemCursor = false
         updateSystemCursorCoverage()
+        pointerView?.setSpeaking(false)
         if ownership.enabled { returnToCompanion(); return }
         hide(immediate: immediate)
     }
@@ -458,6 +464,8 @@ final class AIPointerView: NSView {
     private var lastMovement: TimeInterval = 0
     private var releaseUntil: TimeInterval = 0
     private var indicationStartedAt: TimeInterval?
+    private var speechStartedAt: TimeInterval?
+    private var landedAt: TimeInterval?
     override var isFlipped: Bool { true }
 
     /// A canvas nib is ordinary clipped window content. It remains attached to
@@ -466,7 +474,7 @@ final class AIPointerView: NSView {
                        drawing: Bool, elapsed: TimeInterval) {
         let previous = frame.origin
         configure(preferences: preferences)
-        reducedMotion = false
+        setReducedMotion(NSWorkspace.shared.accessibilityDisplayShouldReduceMotion)
         tip = CGPoint(x: 6, y: 6)
         frame = CGRect(x: point.x - 6, y: point.y - 6,
                        width: 40 * preferences.size.scale + 12, height: 44 * preferences.size.scale + 12)
@@ -517,10 +525,18 @@ final class AIPointerView: NSView {
         needsDisplay = true
     }
     func fadeCaption() { captionTargetOpacity = 0 }
+    func setSpeaking(_ speaking: Bool) {
+        if speaking {
+            if speechStartedAt == nil { speechStartedAt = ProcessInfo.processInfo.systemUptime }
+        } else {
+            speechStartedAt = nil
+        }
+    }
     func setPhase(_ next: DesktopCursorPhase) {
         if (phase == .pressed || phase == .dragging) && next == .idle && !reducedMotion {
             releaseUntil = ProcessInfo.processInfo.systemUptime + 0.10
         }
+        if next == .idle && phase != .idle && !reducedMotion { landedAt = ProcessInfo.processInfo.systemUptime }
         phase = next
         if reducedMotion { pose.scale = 1; pose.stretch = 1; pose.lean = 0 }
         needsDisplay = true
@@ -553,11 +569,26 @@ final class AIPointerView: NSView {
             if !indicating { indicationStartedAt = nil }
         }
         let stretch: CGFloat = phase == .pressed ? 0.955 : phase == .dragging ? 1.025 : 1
+        let landingAge = landedAt.map { now - $0 } ?? 1
+        let onLanding = preferences.style == .cursor && landingAge < 0.26
+        if !onLanding { landedAt = nil }
+        let speaking = preferences.style == .cursor && speechStartedAt != nil
+        var face = SwiftletPose()
+        if preferences.style == .cursor {
+            switch phase {
+            case .idle: face.wing = indicating ? 0.7 : 0
+            case .moving: face.wing = 0.85
+            case .pressed: face.wing = -1
+            case .dragging: face.wing = -0.65
+            }
+            face.blink = phase == .pressed ? 0.85 : SwiftletPose.landingBlink(at: landingAge)
+            if let start = speechStartedAt { face.beak = SwiftletPose.voice(at: now - start) }
+        }
         let target = AICursorRenderPose(scale: targetScale, stretch: stretch, lean: desiredLean,
-                                        captionOpacity: captionTargetOpacity)
+                                        captionOpacity: captionTargetOpacity, character: face)
         let settling = pose.advance(toward: target, elapsed: elapsed)
         needsDisplay = true
-        return indicating || settling || now < releaseUntil || (now - lastMovement < 0.08 && abs(targetLean) > 0.0005)
+        return speaking || onLanding || indicating || settling || now < releaseUntil || (now - lastMovement < 0.08 && abs(targetLean) > 0.0005)
     }
     func showPreview(phase: DesktopCursorPhase, language: AppLanguage = .english) {
         self.phase = phase
@@ -588,7 +619,7 @@ final class AIPointerView: NSView {
             context.addEllipse(in: CGRect(x: -4, y: -4, width: 8, height: 8))
             context.drawPath(using: .fillStroke)
         } else if preferences.style == .cursor {
-            DoppikoMarker.draw(in: context)
+            DoppikoMarker.draw(in: context, pose: pose.character)
         } else if preferences.style == .bird, let bird = Self.bird {
             bird.draw(in: CGRect(x: -1.4, y: -2.2, width: 31, height: 30.42), from: .zero,
                       operation: .sourceOver, fraction: 1, respectFlipped: true,
