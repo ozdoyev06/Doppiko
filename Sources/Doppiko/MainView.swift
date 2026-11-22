@@ -277,9 +277,10 @@ struct MainView: View {
                 HStack {
                     Text(String(format: "≈ $%.3f", model.spentUSD)).font(DoppikoTheme.font(17, weight: .medium))
                     Spacer()
-                    Text(model.ui("Budget", "Бюджет") + String(format: " $%.2f", model.budgetLimitUSD))
+                    Text(model.spendingLimitsEnabled ? model.ui("Budget", "Бюджет") + String(format: " $%.2f", model.budgetLimitUSD) : model.ui("No local limit", "Без локального лимита"))
                         .font(DoppikoTheme.font(11)).foregroundStyle(DoppikoTheme.muted)
                 }
+                Toggle(model.ui("Limit spending in Doppiko", "Ограничивать расходы в Doppiko"), isOn: Binding(get: { model.spendingLimitsEnabled }, set: model.setSpendingLimitsEnabled))
                 Text(model.ui("Local estimate, not your OpenAI balance.", "Локальная оценка, не баланс OpenAI."))
                     .font(DoppikoTheme.font(10)).foregroundStyle(DoppikoTheme.tertiary)
             }
