@@ -62,9 +62,10 @@ struct ShareScreenEvidence {
         let placeholders = ["message","imessage","type a message","write a message","send a message","сообщение","введите сообщение","написать сообщение","напишите сообщение","написать","mensaje","nachricht","écrire un message","scrivi un messaggio","повідомлення","хабарлама"]
         let center = try frame.globalPoint(x:box.midX,y:box.midY)
         let window = frame.guideWindows?.first { $0.layer == 0 && $0.pid == pid && $0.bounds.contains(center) }?.bounds ?? frame.displayBounds
-        let tolerance = CGFloat(frame.width) / frame.displayBounds.width * 64
+        let headerPoint = try frame.globalPoint(x:header.midX,y:header.midY)
+        let samePane = window.width < 650 || (center.x > window.minX + window.width * 0.18 && window.contains(headerPoint))
         guard center.y > window.minY + window.height * 0.60, box.midY > header.maxY,
-              header.midX >= box.minX - tolerance, labels.contains(where: { line in
+              samePane, labels.contains(where: { line in
             let trimmed = line.trimmingCharacters(in:.punctuationCharacters.union(.whitespaces))
             return placeholders.contains(where:{ Self.normalized($0) == trimmed })
         }) else { throw DesktopError.invalidAction("No empty conversation composer was verified. Preserve any existing draft.") }
@@ -125,6 +126,22 @@ struct ShareScreenEvidence {
                 if (CGFloat(original.width)-w > 1 || CGFloat(original.height)-h > 1),
                    let center = original.cropping(to:CGRect(x:(CGFloat(original.width)-w)/2,y:(CGFloat(original.height)-h)/2,width:w,height:h)),
                    try !target.differs(from:GuidePatch(center)) { matches.append(i) }
+            }
+            // A model frequently includes the album gutter or selection border in its box.
+            // Trim a bounded margin and compare the whole remaining tile to the original.
+            if matches.isEmpty {
+                for margin in [2, 4, 8, 12] where CGFloat(margin) <= min(box.width,box.height) * 0.1 {
+                    let inner = box.insetBy(dx:CGFloat(margin),dy:CGFloat(margin))
+                    let tile = try GuidePatch(frame.croppedImage(inner))
+                    for (i,(original,patch)) in originals.enumerated() {
+                        let scale = min(CGFloat(original.width)/inner.width, CGFloat(original.height)/inner.height)
+                        let w = inner.width*scale, h = inner.height*scale
+                        if !tile.differs(from:patch) { matches.append(i) }
+                        else if let crop = original.cropping(to:CGRect(x:(CGFloat(original.width)-w)/2,y:(CGFloat(original.height)-h)/2,width:w,height:h)),
+                                try !tile.differs(from:GuidePatch(crop)) { matches.append(i) }
+                    }
+                    if !matches.isEmpty { break }
+                }
             }
             if matches.isEmpty {
                 let labels = Set(try await Self.lines(in:displayed).map(Self.normalized))

@@ -1095,7 +1095,10 @@ final class ScreenRequestIntegrationTests: XCTestCase {
             let prepare = toolCall("prepare_images",["items":LocalImageChat.sourceBoxes,"recipient":"Test Contact","messenger":"Telegram"])
             let attach = toolCall("attach_images",["box":LocalImageChat.header,"composer":LocalImageChat.composer])
             let blocked = toolCall("cannot_verify",["reason":"Cannot see the recipient in the media preview."])
-            let submit = toolCall("submit_images",["box":LocalImageChat.send,"boxes":LocalImageChat.preview])
+            let padded = LocalImageChat.preview.map { tile in
+                ["x":tile["x"]! - 6, "y":tile["y"]! - 6, "width":tile["width"]! + 12, "height":tile["height"]! + 12]
+            }
+            let submit = toolCall("submit_images",["box":LocalImageChat.send,"boxes":padded])
             let verify = toolCall("verify_images",["box":LocalImageChat.header,"composer":LocalImageChat.composer,"boxes":LocalImageChat.outgoing])
             try await withModel(replies:[prepare,attach,blocked,submit,changed ? blocked : verify],capture:{ _ in source },sharingMessenger:{ _ in chat.host }) { model in
                 model.computerEnabled = true

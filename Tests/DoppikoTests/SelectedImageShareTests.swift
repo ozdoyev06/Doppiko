@@ -191,11 +191,11 @@ final class SelectedImageShareTests: XCTestCase {
 @MainActor final class LocalImageChat {
     static let search = ["x":14,"y":20,"width":125,"height":36]
     static let result = ["x":14,"y":85,"width":170,"height":36]
-    static let header = ["x":275,"y":23,"width":170,"height":36]
+    static let header = ["x":385,"y":23,"width":170,"height":36]
     static let captionBox = ["x":192,"y":298,"width":290,"height":38]
     var attachmentCaption: String?
     var sentCaption: String?
-    static let composer = ["x":235,"y":368,"width":160,"height":40]
+    static let composer = ["x":232,"y":368,"width":100,"height":40]
     static let send = ["x":516,"y":296,"width":84,"height":38]
     static let sourceBoxes = [["x":40,"y":70,"width":96,"height":72],["x":270,"y":130,"width":96,"height":72]]
     static let preview = [["x":188,"y":135,"width":96,"height":72],["x":306,"y":135,"width":96,"height":72]]

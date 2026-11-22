@@ -233,6 +233,7 @@ struct SelectedImageDelivery {
         var beforeSubmit: DesktopSnapshot?
         var previewBoxes: [CGRect] = []
         var hint = "", attempts = 0
+        var lastBlocker: String?
         var usedSearchShortcut = false
         var headerName = recipient
         let files = batch.images.indices.map { batch.filename($0) }.joined(separator: ", ")
@@ -356,6 +357,7 @@ struct SelectedImageDelivery {
                     approvedRecipient = ShareRecipientEvidence(name:headerName,header:rect,original:focused,pid:app.pid)
                     beforePaste = ready
                     phase = .attached
+                    lastBlocker = nil
                     attempts = 0
                     try await performOnUnchangedRegion(["action":"key","keys":["cmd","v"]],rect,observed:focused)
                 case "submit_images":
@@ -412,10 +414,16 @@ struct SelectedImageDelivery {
             catch let e as ImageShareIssue { throw e }
             catch {
                 hint = String(error.localizedDescription.prefix(380))
+                lastBlocker = hint
                 // The next observation is authoritative even if paste or Send returned an error.
             }
         }
-        throw ImageShareIssue(phase == .dispatched ? unconfirmed : language.text("Couldn’t verify the chat or its attachment preview. The Send button was not pressed.", "Не удалось проверить чат или предпросмотр вложений. Кнопка отправки не нажата."))
+        if phase == .dispatched { throw ImageShareIssue(unconfirmed) }
+        let status = phase == .attached
+            ? language.text("Images remain in the draft.", "Снимки остались в черновике.")
+            : language.text("Images were not attached.", "Снимки ещё не прикреплены.")
+        let reason = lastBlocker ?? language.text("The messenger did not show the expected control.", "В окне мессенджера не появился ожидаемый элемент управления.")
+        throw ImageShareIssue(status + " " + reason)
     }
 
     private var unconfirmed: String { language.text("Send was attempted, but the outgoing images could not be verified. I didn’t retry, to avoid duplicates.", "Отправка запрошена, но исходящие снимки не удалось подтвердить. Повторной отправки не было.") }
