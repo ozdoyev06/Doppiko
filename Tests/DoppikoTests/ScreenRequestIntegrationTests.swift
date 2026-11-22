@@ -867,11 +867,6 @@ final class ScreenRequestIntegrationTests: XCTestCase {
             sharingMessenger:{ app in XCTAssertEqual(app,"Telegram"); return chat.host }) { model in
                 model.computerEnabled = true
                 model.send(request,showConversation:false,inputOrigin:.voice)
-                await waitForShare(model) { model.pendingApproval != nil }
-                XCTAssertTrue(model.pendingApproval?.contains("Test Contact") == true)
-                XCTAssertEqual(model.shareApprovalImages.count,2)
-                XCTAssertEqual(chat.pasteCount,0)
-                model.approvePendingAction()
                 await waitForShare(model) { !model.isBusy }
                 XCTAssertNil(model.lastError)
                 XCTAssertEqual(chat.navigation,["search Test Contact","open Test Contact"])
@@ -901,6 +896,7 @@ final class ScreenRequestIntegrationTests: XCTestCase {
         let verified = toolCall("verify_images",["box":LocalImageChat.header,"composer":LocalImageChat.composer,"boxes":chat.outgoingRegions])
         try await withModel(replies:[selected,who,paste,submit,verified],capture:{ _ in frame },
                             sharingMessenger:{ _ in chat.host }) { model in
+            model.confirmOrdinaryImageSend = true
             model.computerEnabled = true
             model.send("Выдели четыре здания на фото")
             await waitForShare(model) { !model.isBusy }
@@ -938,6 +934,7 @@ final class ScreenRequestIntegrationTests: XCTestCase {
         let guessed = toolCall("prepare_images",["items":[["object":1]],"messenger":"Telegram","recipient":"Test Contact"])
         let paste = toolCall("attach_images",["box":LocalImageChat.header,"composer":LocalImageChat.composer])
         try await withModel(replies:[select,guessed,paste],capture:{ _ in frame },sharingMessenger:{ _ in chat.host }) { model in
+            model.confirmOrdinaryImageSend = true
             model.computerEnabled = true
             model.send("Select four objects on the screen")
             await waitForShare(model) { !model.isBusy }
@@ -967,6 +964,7 @@ final class ScreenRequestIntegrationTests: XCTestCase {
             toolCall("submit_images",["box":LocalImageChat.send,"boxes":chat.previewRegions,"caption_box":LocalImageChat.captionBox]),
             toolCall("verify_images",["box":LocalImageChat.header,"composer":LocalImageChat.composer,"boxes":chat.outgoingRegions,"caption_box":LocalImageChat.captionBox])]
         try await withModel(replies:replies,capture:{ _ in source },sharingMessenger:{ _ in chat.host }) { model in
+            model.confirmOrdinaryImageSend = true
             model.computerEnabled = true
             model.send("Отправь эти три изображения Test Contact с подписью «Hello skyline»")
             await waitForShare(model) { !model.isBusy }
@@ -992,6 +990,7 @@ final class ScreenRequestIntegrationTests: XCTestCase {
         let messenger = toolCall("share_destination",["messenger":"Telegram"])
         let paste = toolCall("attach_images",["box":LocalImageChat.header,"composer":LocalImageChat.composer])
         try await withModel(replies:[draft,refresh,messenger,paste],capture:{ _ in source },sharingMessenger:{ _ in chat.host }) { model in
+            model.confirmOrdinaryImageSend = true
             model.computerEnabled = true
             model.send("Отправь эти три изображения Test Contact")
             await waitForShare(model) { !model.isBusy }
@@ -1017,6 +1016,7 @@ final class ScreenRequestIntegrationTests: XCTestCase {
                        toolCall("share_destination",["recipient":"Test Contact"]),
                        toolCall("attach_images",["box":LocalImageChat.header,"composer":LocalImageChat.composer])]
         try await withModel(replies:replies,capture:{ _ in source },sharingMessenger:{ _ in chat.host }) { model in
+            model.confirmOrdinaryImageSend = true
             model.computerEnabled = true
             let started = expectation(description:"Selection request started")
             ScreenFixtureProtocol.holdNextResponse { started.fulfill() }
@@ -1047,6 +1047,7 @@ final class ScreenRequestIntegrationTests: XCTestCase {
                        toolCall("share_destination",["recipient":"Test Contact"]),
                        toolCall("attach_images",["box":LocalImageChat.header,"composer":LocalImageChat.composer])]
         try await withModel(replies:replies,capture:{ _ in screen },sharingMessenger:{ _ in chat.host }) { model in
+            model.confirmOrdinaryImageSend = true
             model.computerEnabled = true
             model.send("Отправь снимки выделенных зданий человеку в Telegram.")
             await waitForShare(model) { !model.isBusy }
@@ -1075,6 +1076,7 @@ final class ScreenRequestIntegrationTests: XCTestCase {
                        toolCall("search_contact",["box":LocalImageChat.search]),
                        toolCall("choose_contact",["box":LocalImageChat.result])]
         try await withModel(replies:replies,capture:{ _ in source },sharingMessenger:{ _ in chat.host }) { model in
+            model.confirmOrdinaryImageSend = true
             model.computerEnabled = true
             model.send("Send these images to Test Contact in Telegram")
             await waitForShare(model) { !model.isBusy }
@@ -1121,7 +1123,8 @@ final class ScreenRequestIntegrationTests: XCTestCase {
                 } else { try await underlying.perform(command,frame) }
             },afterApproval:underlying.afterApproval,pasteboard:underlying.pasteboard)
             try await withModel(replies:[prepare] + recovery + [stale,replace,discard,attach,submit,verify],capture:{ _ in source },sharingMessenger:{ _ in host }) { model in
-                model.computerEnabled = true
+                model.confirmOrdinaryImageSend = true
+            model.computerEnabled = true
                 model.send("Send these five images to Test Contact in Telegram")
                 await waitForShare(model) { model.pendingApproval != nil }
                 XCTAssertEqual(model.shareApprovalImages.count,5)
@@ -1152,7 +1155,8 @@ final class ScreenRequestIntegrationTests: XCTestCase {
             let submit = toolCall("submit_images",["box":LocalImageChat.send,"boxes":padded])
             let verify = toolCall("verify_images",["box":LocalImageChat.header,"composer":LocalImageChat.composer,"boxes":LocalImageChat.outgoing])
             try await withModel(replies:[prepare,attach,blocked,submit,changed ? blocked : verify],capture:{ _ in source },sharingMessenger:{ _ in chat.host }) { model in
-                model.computerEnabled = true
+                model.confirmOrdinaryImageSend = true
+            model.computerEnabled = true
                 model.send("Send these images to Test Contact in Telegram")
                 await waitForShare(model) { model.pendingApproval != nil }
                 model.approvePendingAction()
@@ -1178,7 +1182,8 @@ final class ScreenRequestIntegrationTests: XCTestCase {
             let stop = toolCall("cannot_verify",["reason":"The attachment preview is still open."])
             let source = try chat.source()
             try await withModel(replies:[prepare,attach,send,bogus,stop],capture:{ _ in source },sharingMessenger:{ _ in chat.host }) { model in
-                model.computerEnabled = true
+                model.confirmOrdinaryImageSend = true
+            model.computerEnabled = true
                 model.send("Send these two images to Test Contact in Telegram")
                 await waitForShare(model) { model.pendingApproval != nil }
                 if switchChat { chat.recipient = "Wrong Person" }

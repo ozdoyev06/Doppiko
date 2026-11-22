@@ -195,7 +195,7 @@ struct SelectedImageDelivery {
         let pasteboard: NSPasteboard
     }
 
-    func deliver(_ draft: ImageShareDraft, in app: Messenger, beforeSubmit forgetDraft: @MainActor () throws -> Void = {}, confirm: @MainActor (String, SelectedImageBatch) async throws -> Bool) async throws -> String {
+    func deliver(_ draft: ImageShareDraft, in app: Messenger, confirmOrdinarySend: Bool = false, beforeSubmit forgetDraft: @MainActor () throws -> Void = {}, confirm: @MainActor (String, SelectedImageBatch) async throws -> Bool) async throws -> String {
         guard let recipient = draft.recipient, let messenger = draft.messenger else { throw DesktopError.invalidAction("Missing recipient or messenger.") }
         let batch = draft.batch
         let box = ["box":Self.rectangle]
@@ -419,7 +419,7 @@ struct SelectedImageDelivery {
                     _ = try await current.emptyComposer(composer, below:rect)
                     let identity = headerName == recipient ? recipient : headerName + " (" + recipient + ")"
                     let prompt = language.text("Send \(batch.images.count) selected image(s) to \(identity) in \(messenger)?","Отправить выбранные снимки (\(batch.images.count)) получателю «\(identity)» в \(messenger)?")
-                    if !replacing {
+                    if confirmOrdinarySend && !replacing {
                         guard try await confirm(prompt + (draft.caption.map { "\n«" + $0 + "»" } ?? ""),batch) else { return language.text("Sending cancelled.", "Отправка отменена.") }
                     }
                     try Task.checkCancellation()
