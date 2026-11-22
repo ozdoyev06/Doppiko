@@ -78,7 +78,10 @@ struct ShareScreenEvidence {
                   window.bounds.width < 650 || p.x > window.bounds.minX + window.bounds.width * 0.18 else { return false }
         }
         let accepted = Self.normalized(name)
-        return try await Self.lines(in: frame.croppedImage(box)).contains { Self.normalized($0) == accepted }
+        let crop = try frame.croppedImage(box)
+        if try await Self.lines(in:crop).contains(where:{ Self.normalized($0) == accepted }) { return true }
+        guard header, let enhanced = await ShareRecipientEvidence.legibleHeader(crop) else { return false }
+        return try await Self.lines(in:enhanced).contains { Self.normalized($0) == accepted }
     }
 
     func containsDuplicateName(_ name: String, at row: CGRect) async throws -> Bool {

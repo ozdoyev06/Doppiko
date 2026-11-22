@@ -341,11 +341,13 @@ struct SelectedImageDelivery {
                     guard let fields = call.arguments["header"] as? [String:Any] else { throw DesktopError.invalidAction("Locate the conversation header.") }
                     let header = try current.region(fields)
                     let labels = try await ShareScreenEvidence.lines(in:live.croppedImage(rect)).map(ShareScreenEvidence.normalized)
-                    let marker = labels.contains { text in
-                        ["caption","add a caption","подпись","добавить подпись","добавьте подпись"].contains(text)
-                            || text.range(of:#"^(send|отправить)\s+[0-9]+\s+(photos?|images?|files?|media|фото|медиа|файла?|файлов|изображени[яй]|фотографии|фотографий)$"#,options:.regularExpression) != nil
+                    let marker = labels.contains { line in
+                        let text = line.trimmingCharacters(in:.punctuationCharacters.union(.whitespaces))
+                        return ["caption","add a caption","подпись","добавить подпись","добавьте подпись"].contains(text)
+                            || text.range(of:#"^(?:(?:send|отправить)\s+)?[0-9]+\s+(photos?|images?|files?|media|фото|медиа|файла?|файлов|изображени[яй]|фотографии|фотографий)$"#,options:.regularExpression) != nil
                     }
-                    guard marker, try await current.matchesName(headerName,in:header,header:true) else {
+                    guard marker else { throw DesktopError.invalidAction("Locate the media count title or caption placeholder.") }
+                    guard try await current.matchesName(headerName,in:header,header:true) else {
                         throw DesktopError.invalidAction("Identify the existing attachment preview and the exact chat header.")
                     }
                     let prompt = language.text("Discard the open media draft and send \(batch.images.count) selected images to \(recipient)?","Закрыть старый черновик без отправки и отправить выбранные снимки (\(batch.images.count)) получателю «\(recipient)»?")

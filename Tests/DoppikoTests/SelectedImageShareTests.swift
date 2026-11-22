@@ -3,6 +3,22 @@ import XCTest
 @testable import Doppiko
 
 final class SelectedImageShareTests: XCTestCase {
+    @MainActor func testSuppliedRussianTelegramPreview() async throws {
+        guard let path = ProcessInfo.processInfo.environment["DOPPIKO_TELEGRAM_PREVIEW_FIXTURE"] else { throw XCTSkip("Requires the local Telegram screenshot") }
+        let data = try Data(contentsOf:URL(fileURLWithPath:path))
+        let image = try XCTUnwrap(NSBitmapImageRep(data:data))
+        let w = image.pixelsWide, h = image.pixelsHigh
+        let frame = DesktopSnapshot(jpegData:data,width:w,height:h,displayBounds:CGRect(x:0,y:0,width:w,height:h),displayID:1,cursor:.zero,trail:[],capturedAt:Date())
+        let evidence = ShareScreenEvidence(frame:frame,pid:42)
+        func box(_ x:CGFloat,_ y:CGFloat,_ width:CGFloat,_ height:CGFloat) -> CGRect {
+            CGRect(x:x*CGFloat(w)/2024,y:y*CGFloat(h)/1312,width:width*CGFloat(w)/2024,height:height*CGFloat(h)/1312)
+        }
+        let recipient = try await evidence.matchesName("Ануар",in:box(695,29,110,42),header:true)
+        XCTAssertTrue(recipient)
+        let titles = try await ShareScreenEvidence.lines(in:frame.croppedImage(box(945,249,140,52)))
+        XCTAssertTrue(titles.map(ShareScreenEvidence.normalized).contains("4 медиа"),"Title OCR: " + titles.joined())
+    }
+
     @MainActor func testDescribingASelectionDoesNotTurnSendingIntoDrawing() {
         for text in ["Отправь снимки выделенных зданий человеку","Отправь эти картинки Анне","Share these two images in Telegram"] {
             XCTAssertTrue(SelectedImageShareIntent.matches(text),text)
@@ -257,7 +273,7 @@ final class SelectedImageShareTests: XCTestCase {
                     label(searchTerm,Self.result)
                     if duplicateSearchResult { label(searchTerm,["x":14,"y":145,"width":170,"height":36]) }
                 }
-                if !preview.isEmpty { label(attachmentCaption ?? "Caption",Self.captionBox) } else if let sentCaption { label(sentCaption,Self.captionBox) }
+                if !preview.isEmpty { label(attachmentCaption ?? (requiresDiscard ? "4 медиа" : "Caption"),Self.captionBox) } else if let sentCaption { label(sentCaption,Self.captionBox) }
                 label(recipient,Self.header)
                 if preview.isEmpty { label("Message",Self.composer) } else { label(awaitingDiscard ? "Discard" : "Send",Self.send) }
             }

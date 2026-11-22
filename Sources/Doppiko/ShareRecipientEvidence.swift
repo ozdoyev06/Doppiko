@@ -70,7 +70,7 @@ struct ShareRecipientEvidence {
         return try await ShareScreenEvidence.lines(in:enhanced).contains { ShareScreenEvidence.normalized($0) == ShareScreenEvidence.normalized(name) }
     }
 
-    private static func legibleHeader(_ image: CGImage) -> CGImage? {
+    static func legibleHeader(_ image: CGImage) -> CGImage? {
         let w = image.width, h = image.height
         guard w > 1, h > 1, w <= 4096, h <= 512,
               let context = CGContext(data:nil,width:w,height:h,bitsPerComponent:8,bytesPerRow:w,space:CGColorSpaceCreateDeviceGray(),bitmapInfo:CGImageAlphaInfo.none.rawValue),
