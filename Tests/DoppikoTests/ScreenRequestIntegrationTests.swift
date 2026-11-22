@@ -1100,7 +1100,27 @@ final class ScreenRequestIntegrationTests: XCTestCase {
             let verify = toolCall("verify_images",["box":LocalImageChat.header,"composer":LocalImageChat.composer,"boxes":chat.outgoingRegions])
             let stale = toolCall("cannot_verify",["reason":"A draft with 4 media covers the chat."])
             let discard = toolCall("confirm_discard_draft",["box":LocalImageChat.send])
-            try await withModel(replies:[prepare,stale,replace,discard,attach,submit,verify],capture:{ _ in source },sharingMessenger:{ _ in chat.host }) { model in
+            var warning: DesktopSnapshot?
+            var recovery: [[String:Any]] = []
+            if approved, let path = ProcessInfo.processInfo.environment["DOPPIKO_STORAGE_FIXTURE"] {
+                let data = try Data(contentsOf:URL(fileURLWithPath:path))
+                let image = try XCTUnwrap(NSBitmapImageRep(data:data))
+                warning = DesktopSnapshot(jpegData:data,width:image.pixelsWide,height:image.pixelsHigh,displayBounds:CGRect(x:0,y:0,width:image.pixelsWide,height:image.pixelsHigh),displayID:1,cursor:.zero,trail:[],capturedAt:Date())
+                recovery.append(toolCall("acknowledge_storage_notice",["box":["x":986,"y":824,"width":76,"height":48],"body":["x":765,"y":602,"width":515,"height":195]]))
+            }
+            let underlying = chat.host
+            let host = SelectedImageDelivery.Messenger(pid:underlying.pid,capture:{
+                if let warning { return warning }
+                return try underlying.capture()
+            },perform:{ command,frame in
+                if warning != nil {
+                    XCTAssertEqual(command["action"] as? String,"click")
+                    XCTAssertEqual(command["x"] as? CGFloat,1024)
+                    XCTAssertEqual(command["y"] as? CGFloat,848)
+                    warning = nil
+                } else { try await underlying.perform(command,frame) }
+            },afterApproval:underlying.afterApproval,pasteboard:underlying.pasteboard)
+            try await withModel(replies:[prepare] + recovery + [stale,replace,discard,attach,submit,verify],capture:{ _ in source },sharingMessenger:{ _ in host }) { model in
                 model.computerEnabled = true
                 model.send("Send these five images to Test Contact in Telegram")
                 await waitForShare(model) { model.pendingApproval != nil }

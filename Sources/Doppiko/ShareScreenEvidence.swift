@@ -72,6 +72,17 @@ struct ShareScreenEvidence {
             .split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
     }
 
+    /// Acknowledge a storage warning only when its body and literal OK control
+    /// are visible together. Other dialogs can use OK for destructive actions.
+    func storageNotice(button: CGRect, body: CGRect) async throws -> Bool {
+        guard button.minY >= body.maxY - 4, abs(body.midX-button.midX) < max(button.width,body.width)*0.5,
+              button.minY-body.maxY < max(button.height*6,body.height) else { return false }
+        let labels = try await Self.lines(in:frame.croppedImage(button)).map(Self.normalized)
+        guard labels == ["ok"] || labels == ["ок"] else { return false }
+        let message = try await Self.lines(in:frame.croppedImage(body)).map(Self.normalized).joined(separator:" ")
+        return ["мало свободного места","свободное место:","low disk space","low on disk space","free disk space","running out of disk space"].contains(where:message.contains)
+    }
+
     func matchesName(_ name: String, in box: CGRect, header: Bool = false) async throws -> Bool {
         if header, let p = try? frame.globalPoint(x:box.midX,y:box.midY), let window = frame.guideWindows?.first(where: { $0.layer == 0 && $0.pid == pid && $0.bounds.contains(p) }) {
             guard p.y <= window.bounds.minY + window.bounds.height * 0.30,

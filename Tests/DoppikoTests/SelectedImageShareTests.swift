@@ -21,6 +21,18 @@ final class SelectedImageShareTests: XCTestCase {
         XCTAssertNil(PointingMemory(root:fixture.root).pendingShare(thread))
     }
 
+    @MainActor func testSuppliedStorageNotice() async throws {
+        guard let path = ProcessInfo.processInfo.environment["DOPPIKO_STORAGE_FIXTURE"] else { throw XCTSkip("Requires local screenshot") }
+        let data = try Data(contentsOf:URL(fileURLWithPath:path))
+        let image = try XCTUnwrap(NSBitmapImageRep(data:data))
+        let frame = DesktopSnapshot(jpegData:data,width:image.pixelsWide,height:image.pixelsHigh,displayBounds:CGRect(x:0,y:0,width:image.pixelsWide,height:image.pixelsHigh),displayID:1,cursor:.zero,trail:[],capturedAt:Date())
+        let evidence = ShareScreenEvidence(frame:frame,pid:42)
+        let valid = try await evidence.storageNotice(button:CGRect(x:986,y:824,width:76,height:48),body:CGRect(x:765,y:602,width:515,height:195))
+        XCTAssertTrue(valid)
+        let settings = try await evidence.storageNotice(button:CGRect(x:830,y:891,width:385,height:51),body:CGRect(x:765,y:602,width:515,height:195))
+        XCTAssertFalse(settings)
+    }
+
     @MainActor func testSuppliedRussianTelegramPreview() async throws {
         guard let path = ProcessInfo.processInfo.environment["DOPPIKO_TELEGRAM_PREVIEW_FIXTURE"] else { throw XCTSkip("Requires the local Telegram screenshot") }
         let data = try Data(contentsOf:URL(fileURLWithPath:path))
