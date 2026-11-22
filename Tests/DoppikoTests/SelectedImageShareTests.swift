@@ -3,6 +3,24 @@ import XCTest
 @testable import Doppiko
 
 final class SelectedImageShareTests: XCTestCase {
+    @MainActor func testPendingDeliverySurvivesReopenOnlyInItsOriginalChat() throws {
+        let fixture = try LocalImageChat()
+        defer { fixture.cleanUp() }
+        let thread = UUID()
+        let batch = try SelectedImageBatch(items:[["object":1],["object":2]],source:nil) { fixture.originals[$0-1] }
+        let draft = ImageShareDraft(thread:thread,batch:batch,messenger:"Telegram",recipient:"Ануар",caption:"Два здания")
+        try PointingMemory(root:fixture.root).savePendingShare(draft,thread:thread)
+        let reopened = PointingMemory(root:fixture.root)
+        let restored = try XCTUnwrap(reopened.pendingShare(thread))
+        XCTAssertEqual(restored.recipient,draft.recipient)
+        XCTAssertEqual(restored.messenger,draft.messenger)
+        XCTAssertEqual(restored.caption,draft.caption)
+        XCTAssertEqual(restored.batch.images.map(\.bytes),fixture.originals)
+        XCTAssertNil(reopened.pendingShare(UUID()))
+        try reopened.savePendingShare(nil,thread:thread)
+        XCTAssertNil(PointingMemory(root:fixture.root).pendingShare(thread))
+    }
+
     @MainActor func testSuppliedRussianTelegramPreview() async throws {
         guard let path = ProcessInfo.processInfo.environment["DOPPIKO_TELEGRAM_PREVIEW_FIXTURE"] else { throw XCTSkip("Requires the local Telegram screenshot") }
         let data = try Data(contentsOf:URL(fileURLWithPath:path))

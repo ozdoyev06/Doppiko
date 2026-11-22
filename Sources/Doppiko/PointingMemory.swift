@@ -61,6 +61,29 @@ final class PointingMemory {
     private func directory(_ thread: UUID) -> URL? { root?.appendingPathComponent(thread.uuidString, isDirectory: true) }
     private func url(_ thread: UUID, _ number: Int) -> URL? { directory(thread)?.appendingPathComponent(String(number) + ".plist") }
 
+    private var pendingShares: [UUID:ImageShareDraft] = [:]
+
+    func pendingShare(_ thread: UUID) -> ImageShareDraft? {
+        if let draft = pendingShares[thread] { return draft }
+        guard let file = directory(thread)?.appendingPathComponent("pending-share.plist"),
+              let data = try? Data(contentsOf:file),
+              let draft = try? PropertyListDecoder().decode(ImageShareDraft.self,from:data), draft.thread == thread else { return nil }
+        return draft
+    }
+
+    func savePendingShare(_ draft: ImageShareDraft?, thread: UUID) throws {
+        if let dir = directory(thread) {
+            let file = dir.appendingPathComponent("pending-share.plist")
+            if let draft {
+                try FileManager.default.createDirectory(at:dir,withIntermediateDirectories:true,attributes:[.posixPermissions:0o700])
+                let encoder = PropertyListEncoder()
+                encoder.outputFormat = .binary
+                try encoder.encode(draft).write(to:file,options:.atomic)
+            } else if FileManager.default.fileExists(atPath:file.path) { try FileManager.default.removeItem(at:file) }
+        }
+        pendingShares[thread] = draft
+    }
+
     func count(_ thread: UUID) -> Int {
         if let count = counts[thread] { return count }
         let entries = directory(thread).flatMap { try? FileManager.default.contentsOfDirectory(atPath: $0.path) } ?? []
@@ -122,12 +145,14 @@ final class PointingMemory {
     }
 
     func remove(_ thread: UUID) {
+        pendingShares[thread] = nil
         if let dir = directory(thread) { try? FileManager.default.removeItem(at: dir) }
         unsaved.removeValue(forKey: thread)
         counts.removeValue(forKey: thread)
         selections.removeValue(forKey: thread)
     }
     func clear() {
+        pendingShares.removeAll()
         if let root { try? FileManager.default.removeItem(at: root) }
         counts.removeAll()
         selections.removeAll()

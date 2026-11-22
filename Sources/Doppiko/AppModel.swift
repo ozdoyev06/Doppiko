@@ -226,7 +226,9 @@ final class AppModel: ObservableObject {
     @Published var pendingApproval: String?
     @Published private(set) var shareApprovalImages: [ShareImage] = []
     private var pendingShareDirection: (thread: UUID, text: String)?
-    private var pendingImageShare: ImageShareDraft?
+    private func clearPendingShare() {
+        do { try pointingMemory.savePendingShare(nil,thread:pointingThread) } catch { reportSelectionStorageError() }
+    }
     private let sharingMessenger: (@MainActor (String) async throws -> SelectedImageDelivery.Messenger)?
     @Published var permissionStatus = "Checking permissions"
     @Published var microphoneGranted = false
@@ -378,7 +380,7 @@ final class AppModel: ObservableObject {
     private func storeSelection(_ numbers: [Int]) {
         if !pointingMemory.setSelection(numbers,thread:pointingThread) { reportSelectionStorageError() }
         selectedObjectIDs = numbers
-        if !isBusy { pendingImageShare = nil; pendingShareDirection = nil }
+        if !isBusy { clearPendingShare(); pendingShareDirection = nil }
     }
 
     private func reportSelectionStorageError() {
@@ -753,8 +755,8 @@ final class AppModel: ObservableObject {
             storeSelection(ids)
             draft.preparedObjects = []
         }
+        try pointingMemory.savePendingShare(draft,thread:draft.thread)
         guard let app = draft.messenger, draft.recipient != nil else {
-            pendingImageShare = draft
             let count = draft.batch.images.count
             if let app = draft.messenger { return ui("I have the selected images (\(count)). Who should receive them in \(app)?", "Снимки готовы (\(count)). Кому отправить их в \(app)?") }
             if let recipient = draft.recipient { return ui("Which messaging app should I use for \(recipient)? The \(count) selected images are ready.", "В каком мессенджере отправить снимки получателю «\(recipient)»? Подборка готова (\(count)).") }
@@ -804,7 +806,6 @@ final class AppModel: ObservableObject {
                 }
             }
             guard try visibleWindow() != nil else {
-                pendingImageShare = draft
                 throw ImageShareIssue(ui("The images are ready. Open a chat window in " + app + " and say ‘send them’ to retry.", "Снимки сохранены. Откройте окно чата в " + app + " и скажите «отправь их»."))
             }
             messenger = .init(pid:pid,capture:{
@@ -827,7 +828,7 @@ final class AppModel: ObservableObject {
             },pasteboard:.general)
         }
         do {
-            return try await task.deliver(draft, in:messenger) { prompt, batch in
+            let result = try await task.deliver(draft, in:messenger, beforeSubmit:{ try self.pointingMemory.savePendingShare(nil,thread:draft.thread) }) { prompt, batch in
                 try self.check(token)
                 self.shareApprovalImages = batch.images
                 defer { if self.operationID == token { self.shareApprovalImages = [] } }
@@ -836,9 +837,11 @@ final class AppModel: ObservableObject {
                 try self.check(token)
                 return approved
             }
+            try pointingMemory.savePendingShare(nil,thread:draft.thread)
+            return result
         } catch is AmbiguousShareContact {
             draft.recipient = nil
-            pendingImageShare = draft
+            try pointingMemory.savePendingShare(draft,thread:draft.thread)
             return ui("Several contacts have that name. What is the recipient’s exact username? Your images are ready.",
                       "Есть несколько контактов с этим именем. Укажите точный @username получателя. Снимки уже готовы.")
         }
@@ -855,7 +858,7 @@ final class AppModel: ObservableObject {
         return true
     }
 
-    private func runRequest(_ text: String, snapshot: DesktopSnapshot?, target: NSRunningApplication?, token: UUID, origin: ScreenInputPolicy.Origin) {
+    private func runRequest(_ text: String, snapshot: DesktopSnapshot?, target: NSRunningApplication?, token: UUID, origin: ScreenInputPolicy.Origin, ignorePendingShare: Bool = false) {
         let latest = text.components(separatedBy: "The user interrupted. Inspect the current state before continuing and follow their latest direction: ").last ?? text
         let selectionMode = ScreenObjectSelection.mode(latest)
         let currentGesture = pointingMemory.count(pointingThread) >= firstPointInTurn || snapshot?.gestureRegions.isEmpty == false
@@ -863,8 +866,7 @@ final class AppModel: ObservableObject {
         let pointingReply = (currentGesture || !selectedObjectIDs.isEmpty) && direction != nil && SelectedImageShareIntent.isPointingReply(latest)
         let deliveryRequest = pointingReply ? (direction ?? latest) : latest
         let share = pointingReply || SelectedImageShareIntent.matches(latest,hasPointerSelection:!selectedObjectIDs.isEmpty)
-        let existingDraft = pendingImageShare
-        pendingImageShare = nil
+        let existingDraft = ignorePendingShare ? nil : pointingMemory.pendingShare(pointingThread)
         let resumingShare = !pointingReply && selectionMode == nil && existingDraft?.thread == pointingThread && (!share || !currentGesture)
             && (!share || SelectedImageShareIntent.usesSavedSelection(latest) && !SelectedImageShareIntent.requestsSubset(latest,count:selectedObjectIDs.count)) && SelectedImageShareIntent.canAnswerDestination(latest)
         if share { pendingShareDirection = (pointingThread,deliveryRequest) }
@@ -919,7 +921,7 @@ final class AppModel: ObservableObject {
                     if self.soundEnabled { await self.finishAnswerSpeech(answer,token:token,voice:self.profile.normalized.voice) }
                 } catch is UnrelatedShareFollowup {
                     guard self.operationID == token else { return }
-                    self.runRequest(latest,snapshot:snapshot,target:target,token:token,origin:origin)
+                    self.runRequest(latest,snapshot:snapshot,target:target,token:token,origin:origin,ignorePendingShare:true)
                     return
                 } catch is CancellationError { return }
                 catch {
@@ -2322,7 +2324,7 @@ final class AppModel: ObservableObject {
         finishOperation(token)
     }
 
-    func stop() { pendingShareDirection = nil; pendingImageShare = nil; invalidateOperation(); taskDetail = ui("Stopped", "Остановлено") }
+    func stop() { pendingShareDirection = nil; clearPendingShare(); invalidateOperation(); taskDetail = ui("Stopped", "Остановлено") }
     func cancel() { stop() }
     func finishSpeaking() { if mode == .speaking { invalidateOperation() } }
     func runAgentDemo() { send(draft.isEmpty ? "Что находится рядом с моим курсором?" : draft) }
@@ -2882,7 +2884,6 @@ final class AppModel: ObservableObject {
     func openSession(_ session: Conversation, showCompanion: Bool = true) {
         guard sessions.contains(where: { $0.id == session.id }) else { return }
         pendingShareDirection = nil
-        pendingImageShare = nil
         invalidateOperation()
         guard let stored = sessions.first(where: { $0.id == session.id }) else { return }
         if activeConversationID == nil { pointingMemory.remove(draftPointingThread) }

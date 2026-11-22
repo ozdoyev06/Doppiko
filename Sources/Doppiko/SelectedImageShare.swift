@@ -119,7 +119,7 @@ enum SelectedImageShareIntent {
     }
 }
 
-struct ShareImage {
+struct ShareImage: Codable {
     let bytes: Data
     let fileExtension: String
 
@@ -135,14 +135,13 @@ struct ShareImage {
     }
 }
 
-@MainActor
-struct SelectedImageBatch {
+struct SelectedImageBatch: Codable {
     let images: [ShareImage]
-    private let identifier = String(UUID().uuidString.prefix(6))
+    private var identifier = String(UUID().uuidString.prefix(6))
 
     func filename(_ index: Int) -> String { "Doppiko-\(identifier)-\(index + 1).\(images[index].fileExtension)" }
 
-    init(items: [[String: Any]], source: DesktopSnapshot?, wholeScreen: Bool = false, original: (Int) -> Data?) throws {
+    @MainActor init(items: [[String: Any]], source: DesktopSnapshot?, wholeScreen: Bool = false, original: (Int) -> Data?) throws {
         guard !items.isEmpty else { throw DesktopError.invalidAction("Choose the actual indicated images first.") }
         var seen = Set<String>(), usedMarks = Set<Int>()
         var crops: [CGRect] = []
@@ -183,7 +182,7 @@ struct SelectedImageBatch {
     }
 
     /// Paste file URLs so apps receive independent attachments, including in a multi-selection.
-    func copyFiles(to board: NSPasteboard, root: URL = FileManager.default.temporaryDirectory.appendingPathComponent("Doppiko-Selected-Images", isDirectory: true)) throws -> [URL] {
+    @MainActor func copyFiles(to board: NSPasteboard, root: URL = FileManager.default.temporaryDirectory.appendingPathComponent("Doppiko-Selected-Images", isDirectory: true)) throws -> [URL] {
         let fm = FileManager.default
         let dir = root.appendingPathComponent(UUID().uuidString, isDirectory: true)
         try fm.createDirectory(at: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])

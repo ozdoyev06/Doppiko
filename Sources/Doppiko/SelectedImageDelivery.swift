@@ -1,6 +1,7 @@
 import AppKit
 
-struct ImageShareDraft {
+struct ImageShareDraft: Codable {
+    enum CodingKeys: String, CodingKey { case thread, batch, messenger, recipient, caption }
     let thread: UUID
     let batch: SelectedImageBatch
     var messenger: String?
@@ -194,7 +195,7 @@ struct SelectedImageDelivery {
         let pasteboard: NSPasteboard
     }
 
-    func deliver(_ draft: ImageShareDraft, in app: Messenger, confirm: @MainActor (String, SelectedImageBatch) async throws -> Bool) async throws -> String {
+    func deliver(_ draft: ImageShareDraft, in app: Messenger, beforeSubmit forgetDraft: @MainActor () throws -> Void = {}, confirm: @MainActor (String, SelectedImageBatch) async throws -> Bool) async throws -> String {
         guard let recipient = draft.recipient, let messenger = draft.messenger else { throw DesktopError.invalidAction("Missing recipient or messenger.") }
         let batch = draft.batch
         let box = ["box":Self.rectangle]
@@ -456,6 +457,7 @@ struct SelectedImageDelivery {
                     }
                     beforeSubmit = final
                     previewBoxes = seen
+                    try forgetDraft()
                     phase = .dispatched // never repeat a submission after an uncertain native result
                     attempts = 0
                     try await app.perform(submitAction,final)
