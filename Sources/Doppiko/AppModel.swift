@@ -779,11 +779,39 @@ final class AppModel: ObservableObject {
                     throw ImageShareIssue(self.ui("The messaging app lost focus. Check its current draft before continuing.", "Мессенджер потерял фокус. Проверьте открытый в нём черновик."))
                 }
             }
+            func visibleWindow() throws -> GuideWindow? {
+                try GuideWindow.list(excluding: GuideWindow.excludedPanels()).first {
+                    $0.layer == 0 && $0.pid == pid && $0.bounds.width >= 160 && $0.bounds.height >= 100
+                }
+            }
+            if try visibleWindow() == nil, let url = process.bundleURL {
+                try check(token)
+                let config = NSWorkspace.OpenConfiguration()
+                config.activates = true
+                _ = try await NSWorkspace.shared.openApplication(at:url, configuration:config)
+                let axApp = AXUIElementCreateApplication(pid)
+                AXUIElementSetMessagingTimeout(axApp, 0.3)
+                var value: CFTypeRef?
+                if AXUIElementCopyAttributeValue(axApp,kAXWindowsAttribute as CFString,&value) == .success,
+                   let windows = value as? [AXUIElement], let window = windows.first {
+                    AXUIElementSetAttributeValue(window,kAXMinimizedAttribute as CFString,kCFBooleanFalse)
+                    AXUIElementPerformAction(window,kAXRaiseAction as CFString)
+                }
+                for _ in 0..<24 {
+                    try check(token)
+                    if try visibleWindow() != nil { break }
+                    try await Task.sleep(for:.milliseconds(125))
+                }
+            }
+            guard try visibleWindow() != nil else {
+                pendingImageShare = draft
+                throw ImageShareIssue(ui("The images are ready. Open a chat window in " + app + " and say ‘send them’ to retry.", "Снимки сохранены. Откройте окно чата в " + app + " и скажите «отправь их»."))
+            }
             messenger = .init(pid:pid,capture:{
                 try requireTarget()
-                let window = try GuideWindow.list(excluding: GuideWindow.excludedPanels()).first { $0.layer == 0 && $0.pid == pid }
+                guard let window = try visibleWindow() else { throw ImageShareIssue(self.ui("The chat window closed.", "Окно чата закрылось.")) }
                 var display = CGDirectDisplayID(), matches: UInt32 = 0
-                if let window { CGGetDisplaysWithPoint(CGPoint(x:window.bounds.midX,y:window.bounds.midY), 1, &display, &matches) }
+                CGGetDisplaysWithPoint(CGPoint(x:window.bounds.midX,y:window.bounds.midY), 1, &display, &matches)
                 return try self.cleanScreenCapture(pointing:false,display:matches > 0 ? display : nil)
             },perform:{ args, screen in
                 try requireTarget()

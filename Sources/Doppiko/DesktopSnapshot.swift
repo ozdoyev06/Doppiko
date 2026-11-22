@@ -29,6 +29,7 @@ struct DesktopSnapshot {
     var gestureLoopBounds: CGRect? = nil
     var gestureDetailSamples: [PointerSample]? = nil
     var gestureRegions: [PointerGestureRegion] = []
+    var holdPath: [PointerSample] = []
     var focusImages: [DesktopFocusImage] = []
     var allFocusImages: [DesktopFocusImage] {
         if !focusImages.isEmpty { return focusImages }
@@ -52,11 +53,19 @@ struct DesktopSnapshot {
         }
         let points = samples.map { "(\(Int($0.x.rounded())),\(Int($0.y.rounded())))@\(String(format: "%.2f", $0.elapsed))s" }.joined(separator: "; ")
         var description = "FULL screenshot \(width)x\(height) pixels. All desktop actions must use this full-image coordinate system. Release cursor=(\(Int(cursor.x.rounded())),\(Int(cursor.y.rounded()))). The images contain clean screen pixels; the gesture is supplied only as coordinates, not painted over the target. "
+        if holdPath.count > 1 {
+            let timeline = holdPath.map { String(Int($0.x.rounded())) + "," + String(Int($0.y.rounded())) + "@" + String(Int(($0.elapsed * 1000).rounded())) }.joined(separator:" ")
+            description += "Physical pointer journey during speech (x,y@milliseconds, chronological): [" + timeline + "]. Use its timing and the separate object contours to resolve repeated references such as this, then that. "
+        }
         if let bounds = PointerGestureGeometry.boundingBox(recent.map { CGPoint(x: $0.x, y: $0.y) }) { description += "Selected gesture bounds: \(rectText(bounds)). " }
         if regions.count > 1 {
             description += "The user ALREADY indicated \(regions.count) distinct objects in this utterance, in chronological order. For a comparison use ALL these regions, rather than asking which second object they mean. Approach/travel strokes are not object boundaries. "
             for (index, region) in regions.prefix(32).enumerated() {
                 description += "Object \(index + 1): \(region.kind == .loop ? "CLOSED LOOP" : region.kind.rawValue.uppercased()) [\(rectText(region.bounds))], indicated at \(String(format: "%.2f", region.startedAt))–\(String(format: "%.2f", region.endedAt))s. "
+                if region.kind == .loop {
+                    let path = region.samples.map { String(Int($0.x.rounded())) + "," + String(Int($0.y.rounded())) }.joined(separator:" ")
+                    description += "Pointer contour in travel order (full-frame pixels): [" + path + "]. "
+                }
             }
             if regions.count > 32 { description += "Use read_pointing to inspect all remaining indicated objects in order. " }
         } else if let region = regions.first, region.kind != .loop {

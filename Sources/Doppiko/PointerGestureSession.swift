@@ -6,6 +6,7 @@ struct PointerGestureRegion: Equatable {
     var samples: [PointerSample]
     var startedAt: Double
     var endedAt: Double
+    var denseContour: [PointerSample]? = nil
     var kind: Kind = .loop
     enum Kind: String, Codable { case loop, hover, click, point, rectangle }
 }
@@ -102,7 +103,7 @@ struct PointerGestureSession {
             return nil
         }
         let region = PointerGestureRegion(bounds: bounds, samples: Self.compact(contour, maximum: 24),
-            startedAt: contour.first?.elapsed ?? sample.elapsed, endedAt: sample.elapsed)
+            startedAt: contour.first?.elapsed ?? sample.elapsed, endedAt: sample.elapsed, denseContour: contour)
         lastLoopEnd = sample.elapsed
         if let index = regions[sceneStart...].lastIndex(where: { $0.kind == .loop && Self.sameObject($0.bounds, bounds) }) {
             let start = regions[index].startedAt

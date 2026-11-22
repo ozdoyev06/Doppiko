@@ -73,6 +73,18 @@ final class MultiGestureTests: XCTestCase {
         XCTAssertEqual(try XCTUnwrap(loops.regions.first).bounds.midX, 35, accuracy: 4)
     }
 
+    func testSpeechIncludesBothContourShapesAndApproachTiming() throws {
+        let held = session(twoObjects())
+        var frame = snapshot(trail:held.samples)
+        frame.holdPath = held.samples
+        frame.gestureRegions = held.regions
+        XCTAssertEqual(held.regions.count,2)
+        XCTAssertGreaterThan(try XCTUnwrap(held.regions.first?.denseContour).count,24)
+        let description = frame.gestureDescription
+        XCTAssertTrue(description.contains("210,190@3000"))
+        XCTAssertEqual(description.components(separatedBy:"Pointer contour in travel order").count-1,2)
+    }
+
     private func twoObjects() -> [PointerSample] {
         circle(x: 110, y: 140, start: 0)
             + [PointerSample(x: 210, y: 190, elapsed: 3)]

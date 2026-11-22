@@ -429,6 +429,7 @@ final class DesktopController: ObservableObject {
         pointerTrail = trail
         var snapshot = DesktopSnapshot(jpegData: bytes as Data, width: width, height: height, displayBounds: displayBounds,
                                        displayID: displayID, cursor: cursor, trail: trail, capturedAt: Date())
+        snapshot.holdPath = PointerGestureSession.compact(denseTrail, maximum:96)
         snapshot.guideWindows = windows
         let globalRegions = includePointing ? gestureSession.visibleRegions.filter { $0.bounds.intersects(displayBounds) } : []
         let mappedRegions = globalRegions.map { region -> PointerGestureRegion in
@@ -1032,15 +1033,15 @@ final class DesktopController: ObservableObject {
         let sample = PointerSample(x: point.x, y: point.y, elapsed: max(0, time - pointingStart))
         if heldMovement.movedTo(point) { rememberPoint(gestureSession.observeRest(sample)) }
         if !force, let last = globalTrail.last {
-            if hypot(point.x - last.point.x, point.y - last.point.y) < 2 || time - last.time < 0.04 {
+            if hypot(point.x - last.point.x, point.y - last.point.y) < 2 || time - last.time < 1.0 / 65 {
                 // Visual samples follow the hand at 60 Hz independently;
-                // the bounded model record stays below 25 Hz.
+                // the gesture record retains meaningful movement between frames.
                 return
             }
         }
         globalTrail.append((point, time))
         rememberPoint(gestureSession.append(sample))
-        if globalTrail.count > 768 { globalTrail.removeFirst(globalTrail.count - 768) }
+        if globalTrail.count >= 4096 { globalTrail = downsample(globalTrail, maximum:2048) }
     }
     private func downsample<T>(_ points: [T], maximum: Int) -> [T] {
         guard points.count > maximum else { return points }
