@@ -22,6 +22,116 @@ final class SelectedImageShareTests: XCTestCase {
         XCTAssertEqual(SelectedImageShareIntent.minimumCount("Отправь четыре здания Тиму"),4)
     }
 
+    @MainActor func testBareFollowupsAndNewPayloadsCannotBorrowAnUnrelatedSelection() {
+        for t in ["отправить","Ну давай, отправь","скинь их","Please send them"] {
+            XCTAssertTrue(SelectedImageShareIntent.matches(t,hasPointerSelection:true),t)
+            XCTAssertTrue(SelectedImageShareIntent.bareDelivery(t),t)
+            XCTAssertFalse(SelectedImageShareIntent.matches(t),t)
+        }
+        for t in ["Отправь файл в Telegram","Не отправляй их","Send a message to Alice in Telegram"] {
+            XCTAssertFalse(SelectedImageShareIntent.matches(t,hasPointerSelection:true),t)
+        }
+        for t in ["Отправь весь экран в Telegram","Отправь новый скриншот","Send the new screenshot"] {
+            XCTAssertFalse(SelectedImageShareIntent.usesSavedSelection(t),t)
+        }
+        XCTAssertTrue(SelectedImageShareIntent.requestsSubset("Отправь только второе и четвертое",count:4))
+        XCTAssertEqual(SelectedImageShareIntent.positionalSelection("Отправь только второе и четвёртое из них",from:[8,2,6,5]),[2,5])
+        XCTAssertEqual(SelectedImageShareIntent.positionalSelection("send the last and the first to Sam",from:[8,6]),[6,8])
+        XCTAssertEqual(SelectedImageShareIntent.positionalSelection("отправь четвертое",from:[9,5]),[])
+        XCTAssertNil(SelectedImageShareIntent.positionalSelection("send the first two red pictures",from:[1,2,3]))
+        XCTAssertTrue(SelectedImageShareIntent.usesSavedSelection("Отправь фото"))
+        XCTAssertEqual(ScreenObjectSelection.mode("Выдели четыре самолёта"),.replace)
+        XCTAssertEqual(ScreenObjectSelection.mode("Добавь еще один объект на фото"), .append)
+        XCTAssertNil(ScreenObjectSelection.mode("Выдели все файлы на экране в Finder"))
+    }
+
+    @MainActor func testSelectionOrderPersistsBeyondAPageAndAcrossRestartPerChat() throws {
+        let fixture = try LocalImageChat()
+        defer { fixture.cleanUp() }
+        let thread = UUID(), other = UUID()
+        let store = PointingMemory(root:fixture.root)
+        for n in 0..<9 {
+            store.append(.init(kind:.rectangle,time:Date(),displayID:1,area:.zero,label:String(n),jpeg:fixture.originals[n%2]),thread:thread)
+        }
+        XCTAssertTrue(store.setSelection([9,1,7,5,3,6,2,4],thread:thread))
+        let reopened = PointingMemory(root:fixture.root)
+        XCTAssertEqual(reopened.selection(thread),[9,1,7,5,3,6,2,4])
+        XCTAssertEqual(reopened.count(thread),9)
+        XCTAssertTrue(reopened.selection(other).isEmpty)
+        XCTAssertNotNil(reopened.thumbnail(thread:thread,number:9))
+        XCTAssertNotNil(reopened.page(thread:thread,numbers:[9,1,7])?.sheet)
+        reopened.setSelection([],thread:thread)
+        XCTAssertTrue(PointingMemory(root:fixture.root).selection(thread).isEmpty)
+        XCTAssertNotNil(reopened.observation(thread:thread,number:9))
+    }
+
+    func testParkedShortcutAndMinorHandJitterDoNotReplaceTheSelection() {
+        var hold = HeldPointerMovement()
+        for x in [90.0,90.5,92,89,88,91,93,90.0] { XCTAssertFalse(hold.movedTo(CGPoint(x:x,y:22))) }
+        XCTAssertTrue(hold.movedTo(CGPoint(x:101,y:22)))
+        XCTAssertTrue(hold.movedTo(CGPoint(x:90,y:22)))
+        hold = HeldPointerMovement()
+        XCTAssertFalse(hold.movedTo(CGPoint(x:101,y:22)))
+    }
+
+    @MainActor func testManualPickerAddsMultipleOriginalsAndCancelDiscardsTheNewFrames() throws {
+        _ = NSApplication.shared
+        let screen = try XCTUnwrap(NSScreen.main ?? NSScreen.screens.first)
+        let chat = try LocalImageChat(count:4)
+        defer { chat.cleanUp() }
+        let source = try chat.source()
+        for cancel in [false,true] {
+            var completed = false
+            var result: Result<[PointingObservation],Error>?
+            let picker = ScreenRegionPicker(language:.english) { result = $0; completed = true }
+            try picker.present(screens:[(screen,source)])
+            defer { if !completed { picker.cancel() } }
+            let panel = try XCTUnwrap(NSApp.windows.first { $0.isVisible && $0.identifier?.rawValue == "DoppikoRegionPicker" })
+            let view = try XCTUnwrap(panel.contentView)
+            for b in chat.sourceRegions {
+                let x = try XCTUnwrap(b["x"]), y = try XCTUnwrap(b["y"])
+                let w = try XCTUnwrap(b["width"]), h = try XCTUnwrap(b["height"])
+                for (type,px,py) in [(NSEvent.EventType.leftMouseDown,x,y),(.leftMouseUp,x+w,y+h)] {
+                    let point = CGPoint(x:CGFloat(px)*view.bounds.width/CGFloat(source.width),y:CGFloat(py)*view.bounds.height/CGFloat(source.height))
+                    let event = try XCTUnwrap(NSEvent.mouseEvent(with:type,location:view.convert(point,to:nil),modifierFlags:[],timestamp:0,windowNumber:panel.windowNumber,context:nil,eventNumber:1,clickCount:1,pressure:1))
+                    if type == .leftMouseDown { view.mouseDown(with:event) } else { view.mouseUp(with:event) }
+                }
+            }
+            let bar = try XCTUnwrap(view.subviews.compactMap { $0 as? NSStackView }.first)
+            let button = try XCTUnwrap(bar.arrangedSubviews.compactMap { $0 as? NSButton }.first { $0.title == (cancel ? "Cancel":"Done") })
+            XCTAssertTrue(button.isEnabled)
+            button.performClick(nil)
+            XCTAssertTrue(completed)
+            if cancel { XCTAssertNil(result); continue }
+            let selected = try XCTUnwrap(result).get()
+            XCTAssertEqual(selected.count,chat.sourceRegions.count)
+            for (item,b) in zip(selected,chat.sourceRegions) {
+                let expected = try source.imageRect(b)
+                XCTAssertEqual(item.area.midX,expected.midX,accuracy:1)
+                XCTAssertEqual(item.area.midY,expected.midY,accuracy:1)
+                let bytes = try XCTUnwrap(item.jpeg)
+                let decoder = try XCTUnwrap(CGImageSourceCreateWithData(bytes as CFData,nil))
+                let cropped = try XCTUnwrap(CGImageSourceCreateImageAtIndex(decoder,0,nil))
+                XCTAssertFalse(try GuidePatch(cropped).differs(from:GuidePatch(source.croppedImage(expected))))
+            }
+        }
+    }
+
+    @MainActor func testInvalidOrRepeatedObjectRectanglesCannotPartiallyReplaceASet() throws {
+        let fixture = try LocalImageChat()
+        defer { fixture.cleanUp() }
+        let source = try fixture.source()
+        let box = LocalImageChat.sourceBoxes[0]
+        var near = box; near["x"] = (box["x"] ?? 0) + 3
+        XCTAssertThrowsError(try ScreenObjectSelection.observations(from:[box,near],on:source,minimum:2))
+        XCTAssertThrowsError(try ScreenObjectSelection.observations(from:[box],on:source,minimum:2))
+        var marked = source
+        marked.gestureRegions = LocalImageChat.sourceBoxes.map { b in
+            .init(bounds:CGRect(x:b["x"]!,y:b["y"]!,width:b["width"]!,height:b["height"]!), samples:[], startedAt:0, endedAt:1)
+        }
+        XCTAssertThrowsError(try SelectedImageBatch(items:[box,near],source:marked) { _ in nil })
+    }
+
     @MainActor func testOriginalFilesRoundTripInOrderAndInvalidSelectionHasNoPartialEffects() throws {
         let fixture = try LocalImageChat()
         defer { fixture.cleanUp() }
@@ -70,8 +180,12 @@ final class SelectedImageShareTests: XCTestCase {
     var preview: [Data] = []
     var outgoing: [Data] = []
     var sendClicks = 0, pasteCount = 0
-    init() throws {
-        originals = try [NSColor.systemOrange,NSColor.systemBlue].enumerated().map { index, color in
+    var sourceRegions: [[String:Int]] { Self.sourceBoxes + [["x":470,"y":70,"width":96,"height":72],["x":460,"y":190,"width":96,"height":72]].prefix(max(0,originals.count-2)) }
+    var previewRegions: [[String:Int]] { Self.preview + [["x":424,"y":135,"width":96,"height":72],["x":536,"y":135,"width":96,"height":72]].prefix(max(0,originals.count-2)) }
+    var outgoingRegions: [[String:Int]] { Self.outgoing + [["x":193,"y":216,"width":96,"height":72],["x":299,"y":216,"width":96,"height":72]].prefix(max(0,originals.count-2)) }
+    var reverseGallery = false
+    init(count: Int = 2) throws {
+        originals = try [NSColor.systemOrange,NSColor.systemBlue,NSColor.systemGreen,NSColor.systemPurple].prefix(count).enumerated().map { index, color in
             try Self.bitmap(96,72) { _, fill in
                 fill(NSRect(x:0,y:0,width:96,height:72),color)
                 for n in 0..<3 { fill(NSRect(x:CGFloat(n*26+9),y:CGFloat(5+(index+1)*n*5),width:17,height:60),.darkGray) }
@@ -101,7 +215,7 @@ final class SelectedImageShareTests: XCTestCase {
         let w = 680, h = 420
         let png = try Self.bitmap(w,h) { _, fill in
             fill(CGRect(x:0,y:0,width:w,height:h),.white)
-            let content: [([String:Int],Data)] = source ? Array(zip(Self.sourceBoxes,originals)) : Array(zip(Self.preview,preview)) + Array(zip(Self.outgoing,outgoing))
+            let content: [([String:Int],Data)] = source ? Array(zip(sourceRegions,originals)) : Array(zip(previewRegions,reverseGallery ? Array(preview.reversed()) : preview)) + Array(zip(outgoingRegions,outgoing))
             func cocoa(_ b: [String:Int]) -> CGRect { CGRect(x:b["x"]!,y:h-b["y"]!-b["height"]!,width:b["width"]!,height:b["height"]!) }
             for (bounds,data) in content { NSImage(data:data)?.draw(in:cocoa(bounds)) }
             func label(_ s: String, _ b: [String:Int]) {

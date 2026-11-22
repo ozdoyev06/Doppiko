@@ -888,6 +888,73 @@ final class ScreenRequestIntegrationTests: XCTestCase {
     }
 
     @MainActor
+    func testFourScreenObjectsSurviveANewFrameAndBareSendThroughVerifiedDelivery() async throws {
+        let chat = try LocalImageChat(count:4)
+        defer { chat.cleanUp() }
+        chat.reverseGallery = true
+        let source = try chat.source()
+        var frame = source
+        let selected = toolCall("select_screen_objects",["objects":chat.sourceRegions])
+        let who = toolCall("share_destination",["recipient":"Test Contact","messenger":"Telegram"])
+        let paste = toolCall("attach_images",["box":LocalImageChat.header,"composer":LocalImageChat.composer])
+        let submit = toolCall("submit_images",["box":LocalImageChat.send,"boxes":chat.previewRegions])
+        let verified = toolCall("verify_images",["box":LocalImageChat.header,"composer":LocalImageChat.composer,"boxes":chat.outgoingRegions])
+        try await withModel(replies:[selected,who,paste,submit,verified],capture:{ _ in frame },
+                            sharingMessenger:{ _ in chat.host }) { model in
+            model.computerEnabled = true
+            model.send("Выдели четыре здания на фото")
+            await waitForShare(model) { !model.isBusy }
+            XCTAssertNil(model.lastError)
+            XCTAssertEqual(model.selectedObjectIDs,[1,2,3,4])
+            let originals = try ScreenObjectSelection.observations(from:chat.sourceRegions,on:source,minimum:4).map { try XCTUnwrap($0.jpeg) }
+            frame = try chat.frame()
+            model.send("Ну давай, отправь")
+            await waitForShare(model) { !model.isBusy }
+            XCTAssertTrue(model.messages.last?.text.contains("4") == true)
+            XCTAssertEqual(ScreenFixtureProtocol.requests.count,1,"The local selection is already complete")
+            model.send("Test Contact в Telegram")
+            await waitForShare(model) { model.pendingApproval != nil }
+            XCTAssertEqual(model.shareApprovalImages.map(\.bytes),originals)
+            XCTAssertEqual(chat.pasteCount,0)
+            model.approvePendingAction()
+            await waitForShare(model) { !model.isBusy }
+            XCTAssertNil(model.lastError)
+            XCTAssertEqual(chat.outgoing,originals)
+            XCTAssertEqual(chat.sendClicks,1)
+            model.newConversation()
+            XCTAssertTrue(model.selectedObjectIDs.isEmpty)
+        }
+    }
+
+    @MainActor
+    func testEditingTheBasketUsesItsOrderAndNeverReselectsTheChangedDesktop() async throws {
+        let chat = try LocalImageChat(count:4)
+        defer { chat.cleanUp() }
+        let source = try chat.source()
+        let objects = try ScreenObjectSelection.observations(from:chat.sourceRegions,on:source,minimum:4)
+        let expected = try [objects[2],objects[3]].map { try XCTUnwrap($0.jpeg) }
+        var frame = source
+        let select = toolCall("select_screen_objects",["objects":chat.sourceRegions])
+        let guessed = toolCall("prepare_images",["items":[["object":1]],"messenger":"Telegram","recipient":"Test Contact"])
+        let paste = toolCall("attach_images",["box":LocalImageChat.header,"composer":LocalImageChat.composer])
+        try await withModel(replies:[select,guessed,paste],capture:{ _ in frame },sharingMessenger:{ _ in chat.host }) { model in
+            model.computerEnabled = true
+            model.send("Select four objects on the screen")
+            await waitForShare(model) { !model.isBusy }
+            model.toggleSelectedObject(2)
+            XCTAssertEqual(model.selectedObjectIDs,[1,3,4])
+            frame = try chat.frame()
+            model.send("Send the second and the last to Test Contact in Telegram")
+            await waitForShare(model) { model.pendingApproval != nil }
+            XCTAssertEqual(model.shareApprovalImages.map(\.bytes),expected)
+            XCTAssertTrue(imageURLs(ScreenFixtureProtocol.requests[1]).isEmpty)
+            model.rejectPendingAction()
+            await waitForShare(model) { !model.isBusy }
+            XCTAssertTrue(chat.outgoing.isEmpty)
+        }
+    }
+
+    @MainActor
     func testAdditionalPointerSelectionsArrivingDuringPlanningAreKeptAsOriginalAttachments() async throws {
         let chat = try LocalImageChat()
         defer { chat.cleanUp() }

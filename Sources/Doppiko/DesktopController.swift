@@ -73,6 +73,7 @@ final class DesktopController: ObservableObject {
     private var pointResultLease = AICursorPointResultLease()
     private var stopped = false
     private var pointerModifiers: CGEventFlags = []
+    private var heldMovement = HeldPointerMovement()
     private var pointingStart: TimeInterval = 0
     private var globalTrail: [(point: CGPoint, time: TimeInterval)] = []
     private var gestureSession = PointerGestureSession()
@@ -287,6 +288,7 @@ final class DesktopController: ObservableObject {
     private func newPointerScene() {
         conversationDwell?.invalidate()
         gestureSession.beginScene()
+        heldMovement = HeldPointerMovement()
         globalTrail.removeAll(keepingCapacity: true)
     }
     private func physicalPoint(_ point: CGPoint, type: NSEvent.EventType, time: TimeInterval) {
@@ -330,6 +332,7 @@ final class DesktopController: ObservableObject {
         gestureSession.reset()
         pointerTrail = []
         frozenPointer = nil
+        heldMovement = HeldPointerMovement()
         isPointing = true
         aiPointer.setUserPointing(true)
         gestureFeedback.begin(reducedMotion: reducedMotion)
@@ -1027,7 +1030,7 @@ final class DesktopController: ObservableObject {
         let time = ProcessInfo.processInfo.systemUptime
         gestureFeedback.update(point: point, at: time)
         let sample = PointerSample(x: point.x, y: point.y, elapsed: max(0, time - pointingStart))
-        rememberPoint(gestureSession.observeRest(sample))
+        if heldMovement.movedTo(point) { rememberPoint(gestureSession.observeRest(sample)) }
         if !force, let last = globalTrail.last {
             if hypot(point.x - last.point.x, point.y - last.point.y) < 2 || time - last.time < 0.04 {
                 // Visual samples follow the hand at 60 Hz independently;

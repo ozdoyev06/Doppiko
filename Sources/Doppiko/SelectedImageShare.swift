@@ -5,26 +5,85 @@ enum SelectedImageShareIntent {
     static func matches(_ request: String, hasPointerSelection: Bool = false) -> Bool {
         let text = request.lowercased().replacingOccurrences(of: "ё", with: "е")
         func contains(_ pattern: String) -> Bool { text.range(of: pattern, options: .regularExpression) != nil }
-        let send = #"(?:отправ(?:ь(?:те)?|ить|им|ляй(?:те)?)|пришли(?:те)?|ски(?:нь(?:те)?|нуть)|пере(?:шли(?:те)?|слать)|пошли(?:те)?|поделись|поделитесь|send|share|forward|dm|email)"#
+        let send = #"(?:отправ(?:ь(?:те)?|ить|им|ляй(?:те)?)|пришли(?:те)?|ски(?:нь(?:те)?|нуть)|пере(?:шли(?:те)?|слать)|пошли(?:те)?|кинь(?:те)?|вышли(?:те)?|поделись|поделитесь|send|share|forward|dm|email)"#
         guard contains(#"\b"# + send + #"\b"#),
               !contains(#"\b(?:не\s+(?:(?:нужно|надо|стоит)\s+)?|do not\s+|don['’]?t\s+|never\s+)"# + send + #"\b"#),
               !contains(#"^\s*(?:как (?:мне |можно )?|how (?:can i|do i|to)\s+)"# + send + #"\b"#) else { return false }
         // Creating new artwork and forwarding text or links have different payloads.
         let art = #"(?:нарисуй(?:те)?|нарисовать|изобрази(?:те)?|сгенерируй(?:те)?|draw|paint|sketch|generate)"#
         if contains(#"\b"# + art + #"\b"#) && !contains(#"(?:не\s+|don't\s+|do not\s+)"# + art + #"\b"#) { return false }
-        if contains(#"\b"# + send + #"\s+(?:(?:мне|ему|ей|me|them|the|a)\s+)*(?:текст|названи\p{L}*|адрес\p{L}*|список|ссылк\p{L}*|описани\p{L}*|text|names?|addresses|list|links?|description)\b"#) { return false }
+        if contains(#"\b"# + send + #"\s+(?:(?:мне|ему|ей|me|them|the|a)\s+)*(?:сообщени\p{L}*|файл\p{L}*|письмо|message|files?|email|текст|названи\p{L}*|адрес\p{L}*|список|ссылк\p{L}*|описани\p{L}*|text|names?|addresses|list|links?|description)\b"#) { return false }
         if contains(#"\b(?:из (?:папки|загрузок)|from (?:the |my )?(?:folder|downloads)|в finder|in finder|selected files|выделенные файлы)\b"#) { return false }
         let pixels = #"\b(?:скрин\p{L}*|сфот\p{L}*|сним(?:ок|к\p{L}*)|снимай|фот(?:о\p{L}*|к\p{L}*)|screenshots?|screen ?shots?|screen ?captures?)\b"#
         let indicated = #"\b(?:выдел\p{L}*|отме[тч]\p{L}*|обве[лд]\p{L}*|обво[дж]\p{L}*|показыва\p{L}*|показал\p{L}*|указа\p{L}*|курсором|selected|highlighted|circled|pointed|marked|onscreen)\b"#
         let deictic = #"\b(?:вот|эти|этот|эту|этих|those|these|this)\b"#
         let visible = #"\b(?:объект\p{L}*|здани\p{L}*|башн\p{L}*|дом\p{L}*|картин\p{L}*|изображени\p{L}*|на экране|building\p{L}*|objects?|towers?|pictures?|images?|on (?:my |the )?screen)\b"#
+        let destination = contains(#"\b(?:в|через|via|in|on)\s+(?:telegram|телеграм\p{L}*|whatsapp|ватсап\p{L}*|signal|slack|discord|messages)\b"#)
         return contains(pixels) || contains(indicated) || (contains(deictic) && contains(visible))
-            || (hasPointerSelection && contains(#"\b(?:их|это|ему|ей|them|it|these|those)\b"#))
+            || (hasPointerSelection && (bareDelivery(text) || destination || contains(#"\b(?:их|это|ему|ей|them|it|these|those|перв\p{L}*|втор\p{L}*|трет\p{L}*|четверт\p{L}*|first|second|third|fourth)\b"#)))
+    }
+
+    static func bareDelivery(_ request: String) -> Bool {
+        let text = request.lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
+        return text.range(of: #"^(?:(?:ну|да|тогда|давай(?:те)?|пожалуйста|все|можешь|please|yes|okay|ok|just|go ahead and)\b[\s,.]*)*(?:отправ(?:ь(?:те)?|ить|им|ляй(?:те)?)|скинь(?:те)?|перешли(?:те)?|пришли(?:те)?|вышли(?:те)?|кинь(?:те)?|пошли(?:те)?|send|share|forward)(?:\s+(?:их|это|все|всё|уже|пожалуйста|please|them|these|those|it|all|now))*[\s.!?,]*$"#, options: .regularExpression) != nil
+    }
+
+    static func refersToSet(_ text: String) -> Bool {
+        bareDelivery(text) || text.lowercased().replacingOccurrences(of:"ё",with:"е").range(of:
+            #"\b(?:выделенн\p{L}*|выбранн\p{L}*|отмеченн\p{L}*|обведенн\p{L}*|показанн\p{L}*|показал\p{L}*|обвел\p{L}*|обвёл\p{L}*|подборк\p{L}*|их|ними|них|эти|этих|selected|selection|circled|pointed|marked|them|these|those)\b"#,
+            options:.regularExpression) != nil
+    }
+
+    static func wantsFreshImage(_ text: String) -> Bool {
+        text.lowercased().range(of:#"\b(?:нов(?:ый|ое|ую)|свеж\p{L}*|весь экран|всего экрана|текущ\p{L}* экран\p{L}*|скриншот экрана|whole screen|entire (?:desktop|screen)|full screenshot|new screenshot|current screen)\b"#,options:.regularExpression) != nil
+    }
+
+    static func usesSavedSelection(_ text: String) -> Bool {
+        if wantsFreshImage(text) { return false }
+        if refersToSet(text) || requestsSubset(text,count:0) { return true }
+        if text.lowercased().range(of:#"\b(?:отправь(?:те)?|скинь(?:те)?|send|share)\s+(?:(?:все|the|all)\s+)?(?:фото|снимки|изображения|photos|images|pictures)(?:\s+(?:в|через|to|via|in)\s+[^.!?]+)?[.!?\s]*$"#,options:.regularExpression) != nil { return true }
+        if matches(text) { return false } // A newly named image is a fresh source request.
+        return matches(text,hasPointerSelection:true)
+    }
+
+    /// An unqualified send uses the whole visible basket. Descriptive filters must select from its IDs.
+    static func requestsSubset(_ text: String, count: Int) -> Bool {
+        let minimum = minimumCount(text)
+        return (minimum > 1 && minimum < count) || text.lowercased().range(of:
+            #"\b(?:только|кроме|лишь|один|одно|одну|перв\p{L}*|втор\p{L}*|трет\p{L}*|четв[её]рт\p{L}*|последн\p{L}*|из (?:них|выбранн\p{L}*|выделенн\p{L}*)|котор\p{L}*\s+(?:слева|справа|выше|ниже)|only|except|just the|first|second|third|fourth|last|one of|leftmost|rightmost)\b|(?:№|#)\s*\d+"#,
+            options: .regularExpression) != nil
+    }
+
+    /// Resolve unambiguous positional lists against the basket order, not the archive numbers.
+    /// The language model handles qualified subjects, ranges and other constructions.
+    static func positionalSelection(_ request: String, from ids: [Int]) -> [Int]? {
+        let text = request.lowercased().replacingOccurrences(of:"ё",with:"е")
+        let ordinal = #"(?:перв(?:ое|ую|ый)|втор(?:ое|ую|ой)|трет(?:ье|ью|ий)|четверт(?:ое|ую|ый)|последн(?:ее|юю|ий)|first|second|third|fourth|last)"#
+        let expression = #"\b(?:отправь(?:те)?|скинь(?:те)?|перешли(?:те)?|send|share|forward)\s+(?:(?:только|лишь|only|the)\s+)*("# + ordinal + #"(?:\s*(?:,|и|and)\s*(?:the\s+)?"# + ordinal + #")*)(?:\s+(?:фото|снимки?|изображения|объекты?|objects?|photos?|images?|ones?))?(?:\s+(?:из них|of them))?(?:\s+(?:в|через|to|in|via)\s+[^.!?]+)?[.!?\s]*$"#
+        guard let regex = try? NSRegularExpression(pattern:expression),
+              let match = regex.firstMatch(in:text,range:NSRange(text.startIndex...,in:text)),
+              let range = Range(match.range(at:1),in:text) else { return nil }
+        let words = text[range].components(separatedBy:CharacterSet.letters.inverted).filter { !$0.isEmpty }
+        var result: [Int] = []
+        for word in words {
+            let index: Int
+            switch word {
+            case "и","and","the": continue
+            case _ where word.hasPrefix("перв") || word == "first": index = 0
+            case _ where word.hasPrefix("втор") || word == "second": index = 1
+            case _ where word.hasPrefix("трет") || word == "third": index = 2
+            case _ where word.hasPrefix("четверт") || word == "fourth": index = 3
+            default: index = ids.count - 1
+            }
+            guard ids.indices.contains(index) else { return [] }
+            if !result.contains(ids[index]) { result.append(ids[index]) }
+        }
+        return result
     }
 
     static func minimumCount(_ request: String) -> Int {
         let text = request.lowercased()
-        let subject = #"(?:здани\p{L}*|объект\p{L}*|башн\p{L}*|дом(?:а|ов)?|снимк\p{L}*|скриншот\p{L}*|buildings?|objects?|pictures?|images?|screenshots?)"#
+        let subject = #"(?:здани\p{L}*|объект\p{L}*|башн\p{L}*|дом(?:а|ов)?|снимк\p{L}*|фото\p{L}*|картин\p{L}*|изображени\p{L}*|скриншот\p{L}*|buildings?|objects?|pictures?|photos?|images?|screenshots?)"#
         let words = text.components(separatedBy: CharacterSet.alphanumerics.inverted).filter { !$0.isEmpty }
         let numerals = ["два":2,"две":2,"оба":2,"обе":2,"two":2,"both":2,"три":3,"three":3,"четыре":4,"four":4,"пять":5,"five":5]
         var count = 1
@@ -45,7 +104,7 @@ enum SelectedImageShareIntent {
     static func canAnswerDestination(_ text: String) -> Bool {
         let answer = text.lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
         return !answer.isEmpty && answer.count <= 200 && !answer.contains("?")
-            && answer.range(of: #"\b(?:отмена|отмени|стоп|cancel|stop|forget|забудь|нарисуй|открой|покажи|объясни|расскажи|напиши|создай|draw|open|show|explain|write|create|instead)\b"#, options: .regularExpression) == nil
+            && answer.range(of: #"\b(?:не (?:отправ\p{L}*|посылай)|do not send|don[’']t send|отмена|отмени|стоп|cancel|stop|forget|забудь|нарисуй|открой|покажи|объясни|расскажи|напиши|создай|draw|open|show|explain|write|create|instead)\b"#, options: .regularExpression) == nil
     }
 }
 
@@ -74,7 +133,8 @@ struct SelectedImageBatch {
 
     init(items: [[String: Any]], source: DesktopSnapshot?, wholeScreen: Bool = false, original: (Int) -> Data?) throws {
         guard !items.isEmpty else { throw DesktopError.invalidAction("Choose the actual indicated images first.") }
-        var seen = Set<String>()
+        var seen = Set<String>(), usedMarks = Set<Int>()
+        var crops: [CGRect] = []
         images = try items.map { item in
             if Set(item.keys) == ["object"], let n = Self.integer(item["object"]), n > 0,
                seen.insert("object \(n)").inserted, let bytes = original(n) {
@@ -83,16 +143,21 @@ struct SelectedImageBatch {
             if Set(item.keys) == ["x","y","width","height"], let source {
                 let rect = try source.imageRect(item, minimumSize: 3)
                 if !wholeScreen {
-                    let marks = source.gestureRegions.map(\.bounds) + (source.gestureLoopBounds.map { [$0] } ?? [])
+                    let marks = source.gestureRegions.isEmpty ? (source.gestureLoopBounds.map { [$0] } ?? []) : source.gestureRegions.map(\.bounds)
                     if !marks.isEmpty {
                         let full = CGRect(x:0,y:0,width:source.width,height:source.height)
-                        guard marks.contains(where: { rect.contains(CGPoint(x:$0.midX,y:$0.midY)) }),
+                        let matches = marks.indices.filter { rect.contains(CGPoint(x:marks[$0].midX,y:marks[$0].midY)) }
+                        let nearest = matches.min { a,b in
+                            hypot(marks[a].midX-rect.midX,marks[a].midY-rect.midY) < hypot(marks[b].midX-rect.midX,marks[b].midY-rect.midY)
+                        }
+                        guard matches.count == 1, let nearest, usedMarks.insert(nearest).inserted,
                               rect != full || marks.contains(where: { $0.width * $0.height >= full.width * full.height * 0.9 }) else {
                             throw DesktopError.invalidAction("Crop the indicated subject on its source frame. If it was on an earlier screen use its saved object number.")
                         }
                     }
                 }
-                guard seen.insert(NSStringFromRect(rect)).inserted else { throw DesktopError.invalidAction("Repeated source rectangle.") }
+                guard !crops.contains(where:{ PointerGestureSession.sameObject($0,rect) }) else { throw DesktopError.invalidAction("Repeated source rectangle.") }
+                crops.append(rect)
                 let bitmap = NSBitmapImageRep(cgImage: try source.croppedImage(rect))
                 if let png = bitmap.representation(using: .png, properties: [:]) { return try ShareImage(png) }
             }

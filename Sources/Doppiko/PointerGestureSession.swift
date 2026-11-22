@@ -7,7 +7,7 @@ struct PointerGestureRegion: Equatable {
     var startedAt: Double
     var endedAt: Double
     var kind: Kind = .loop
-    enum Kind: String, Codable { case loop, hover, click, point }
+    enum Kind: String, Codable { case loop, hover, click, point, rectangle }
 }
 
 struct DesktopFocusImage {
@@ -15,6 +15,19 @@ struct DesktopFocusImage {
     let region: CGRect
     let objectIndices: [Int]
     var dataURL: String { "data:image/jpeg;base64," + data.base64EncodedString() }
+}
+
+/// A voice shortcut alone is not a pointing gesture. A click still selects a parked target.
+struct HeldPointerMovement {
+    private var origin: CGPoint?
+    private var moved = false
+
+    mutating func movedTo(_ point: CGPoint) -> Bool {
+        if let origin {
+            if hypot(point.x - origin.x, point.y - origin.y) > 7 { moved = true }
+        } else { origin = point }
+        return moved
+    }
 }
 
 /// Dense movement stays bounded while completed objects survive long speech.

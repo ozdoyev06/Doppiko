@@ -87,7 +87,7 @@ enum DoppikoCommandLine {
     --game-input-check (actual held keys only in an owned fixture; close normal Doppiko first; no games or API),
     --independent-input-check (AX and virtual-cursor checks in an isolated fixture; no API or hardware mouse input),
     --independent-input-fixture MARKER (private disposable child for the preceding check),
-    --multi-gesture-check (two synthetic objects and crop pixel checks; no API or hardware input),
+    --multi-gesture-check (three synthetic objects and original-pixel checks; no API or hardware input),
     --gesture-capture-smoke, --driver-smoke, --gesture-smoke,
     --desktop-smoke, --model-smoke, --api-smoke, --snapshot DIRECTORY,
     --screen-preview, --wallpaper-preview, --wallpaper-smoke, --canvas-smoke,

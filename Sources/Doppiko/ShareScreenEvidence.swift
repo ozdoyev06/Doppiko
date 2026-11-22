@@ -102,28 +102,51 @@ struct ShareScreenEvidence {
 
     @MainActor func attachments(_ fields: Any?, batch: SelectedImageBatch) async throws -> [CGRect] {
         guard let fields = fields as? [[String: Any]], fields.count == batch.images.count else {
-            throw DesktopError.invalidAction("Locate one distinct thumbnail or exact filename for every prepared image, in its original order.")
+            throw DesktopError.invalidAction("Locate one distinct thumbnail or exact filename for every prepared image.")
         }
-        var boxes = [CGRect]()
-        for (i, item) in fields.enumerated() {
-            let box = try region(item)
+        let originals = try batch.images.map { image -> (CGImage,GuidePatch) in
+            guard let src = CGImageSourceCreateWithData(image.bytes as CFData,nil),
+                  let original = CGImageSourceCreateImageAtIndex(src,0,nil) else { throw DesktopError.captureFailed }
+            return (original,try GuidePatch(original))
+        }
+        var boxes: [CGRect] = [], candidates: [[Int]] = []
+        for field in fields {
+            try Task.checkCancellation()
+            let box = try region(field)
             guard !boxes.contains(where: { $0.intersection(box).width * $0.intersection(box).height > min($0.width * $0.height, box.width * box.height) * 0.5 }) else {
                 throw DesktopError.invalidAction("Two attachments refer to the same visible item.")
             }
-            let displayed = try frame.croppedImage(box)
-            guard let src = CGImageSourceCreateWithData(batch.images[i].bytes as CFData, nil),
-                  let original = CGImageSourceCreateImageAtIndex(src, 0, nil) else { throw DesktopError.captureFailed }
-            // Clients may scale the whole image or center-crop it to its tile.
-            let scale = min(CGFloat(original.width) / CGFloat(displayed.width), CGFloat(original.height) / CGFloat(displayed.height))
-            let w = min(CGFloat(original.width), CGFloat(displayed.width) * scale)
-            let h = min(CGFloat(original.height), CGFloat(displayed.height) * scale)
-            let centered = original.cropping(to: CGRect(x: (CGFloat(original.width)-w)/2, y: (CGFloat(original.height)-h)/2, width: w, height: h))
-            let target = try GuidePatch(displayed)
-            var matches = try !target.differs(from: GuidePatch(original))
-            if !matches, let centered { matches = try !target.differs(from: GuidePatch(centered)) }
-            if !matches { matches = try await Self.lines(in: displayed).contains { Self.normalized($0) == Self.normalized(batch.filename(i)) } }
-            guard matches else { throw DesktopError.invalidAction("Image " + String(i + 1) + " does not match its original pixels or exact staged filename. Inspect the latest frame.") }
+            let displayed = try frame.croppedImage(box), target = try GuidePatch(displayed)
+            var matches: [Int] = []
+            for (i, (original,patch)) in originals.enumerated() {
+                if !target.differs(from:patch) { matches.append(i); continue }
+                // Clients can crop tile edges to fit a different aspect ratio.
+                let scale = min(CGFloat(original.width)/CGFloat(displayed.width),CGFloat(original.height)/CGFloat(displayed.height))
+                let w = CGFloat(displayed.width)*scale, h = CGFloat(displayed.height)*scale
+                if (CGFloat(original.width)-w > 1 || CGFloat(original.height)-h > 1),
+                   let center = original.cropping(to:CGRect(x:(CGFloat(original.width)-w)/2,y:(CGFloat(original.height)-h)/2,width:w,height:h)),
+                   try !target.differs(from:GuidePatch(center)) { matches.append(i) }
+            }
+            if matches.isEmpty {
+                let labels = Set(try await Self.lines(in:displayed).map(Self.normalized))
+                matches = batch.images.indices.filter { labels.contains(Self.normalized(batch.filename($0))) }
+            }
+            guard !matches.isEmpty else { throw DesktopError.invalidAction("A thumbnail does not match any prepared original or staged filename.") }
+            candidates.append(matches)
             boxes.append(box)
+        }
+        // Gallery layouts may reorder tiles. Each original must still have its own visible tile.
+        var owner = [Int](repeating:-1,count:originals.count)
+        func assign(_ tile: Int, seen: inout Set<Int>) -> Bool {
+            for original in candidates[tile] where seen.insert(original).inserted {
+                let previous = owner[original]
+                if previous < 0 || assign(previous,seen:&seen) { owner[original] = tile; return true }
+            }
+            return false
+        }
+        for tile in candidates.indices {
+            var seen = Set<Int>()
+            guard assign(tile,seen:&seen) else { throw DesktopError.invalidAction("The gallery contains a duplicate or a missing original.") }
         }
         return boxes
     }

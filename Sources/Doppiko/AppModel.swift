@@ -212,7 +212,7 @@ final class AppModel: ObservableObject {
             saveSetting(screenEnabled, for: "screenEnabled")
             // Revoke the active operation too: a pending tool reply must not
             // capture or send another frame after the user disables context.
-            if oldValue && !screenEnabled && isBusy { stop() }
+            if oldValue && !screenEnabled { regionPicker?.cancel(); if isBusy { stop() } }
         }
     }
     @Published var computerEnabled = true { didSet { saveSetting(computerEnabled, for: "computerEnabled") } }
@@ -344,12 +344,81 @@ final class AppModel: ObservableObject {
     private let historyURL: URL
     private let screenCaptureProvider: ((Bool) throws -> DesktopSnapshot)?
     private let demoTimeScale: Double
-    private var activeConversationID: UUID?
-    private var draftPointingThread = UUID()
+    private var activeConversationID: UUID? { didSet { if oldValue != activeConversationID { refreshObjectSelection() } } }
+    private var draftPointingThread = UUID() { didSet { refreshObjectSelection() } }
     private var pointingThread: UUID { activeConversationID ?? draftPointingThread }
     private lazy var pointingMemory = PointingMemory(root: persistenceEnabled
         ? historyURL.deletingLastPathComponent().appendingPathComponent("Pointed Objects", isDirectory: true) : nil)
     private var firstPointInTurn = 1
+
+    @Published private(set) var selectedObjectIDs: [Int] = []
+    private var selectionAtTurnStart: [Int] = []
+    private var selectionOperation: UUID?
+    private var regionPicker: ScreenRegionPicker?
+    private let objectThumbnails = NSCache<NSString, NSImage>()
+
+    var archivedObjectCount: Int { pointingMemory.count(pointingThread) }
+
+    func objectThumbnail(_ number: Int) -> NSImage? {
+        let key = (pointingThread.uuidString + "-" + String(number)) as NSString
+        if let image = objectThumbnails.object(forKey:key) { return image }
+        guard let image = pointingMemory.thumbnail(thread:pointingThread,number:number) else { return nil }
+        objectThumbnails.countLimit = 72
+        objectThumbnails.setObject(image,forKey:key)
+        return image
+    }
+
+    private func refreshObjectSelection() {
+        let ids = pointingMemory.selection(pointingThread)
+        if selectedObjectIDs != ids { selectedObjectIDs = ids }
+    }
+
+    private func storeSelection(_ numbers: [Int]) {
+        if !pointingMemory.setSelection(numbers,thread:pointingThread) { reportSelectionStorageError() }
+        selectedObjectIDs = numbers
+        pendingImageShare = nil
+    }
+
+    private func reportSelectionStorageError() {
+        storageError = ui("Selected objects are available for this session. The disk could not save them.", "Выбранные объекты доступны в этом сеансе. Запись на диск не удалась.")
+    }
+
+    func toggleSelectedObject(_ number: Int) {
+        guard !isBusy else { return }
+        if selectedObjectIDs.contains(number) { storeSelection(selectedObjectIDs.filter { $0 != number }) }
+        else if pointingMemory.observation(thread:pointingThread,number:number)?.jpeg != nil { storeSelection(selectedObjectIDs + [number]) }
+    }
+
+    private func storeObjects(_ objects: [PointingObservation], mode: ScreenObjectSelection.Mode) {
+        var numbers = mode == .append ? selectedObjectIDs : []
+        for item in objects {
+            if !pointingMemory.append(item,thread:pointingThread) { reportSelectionStorageError() }
+            numbers.append(pointingMemory.count(pointingThread))
+        }
+        storeSelection(numbers)
+    }
+
+    func pickScreenObjects() {
+        guard !isBusy, regionPicker == nil else { return }
+        let thread = pointingThread
+        do {
+            let screens = try NSScreen.screens.compactMap { screen -> (NSScreen,DesktopSnapshot)? in
+                guard let display = screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber else { return nil }
+                return (screen,try cleanScreenCapture(pointing:false,display:display.uint32Value))
+            }
+            let picker = ScreenRegionPicker(language:profile.language) { [weak self] result in
+                guard let self else { return }
+                self.regionPicker = nil
+                guard self.pointingThread == thread, !self.isBusy, let result else { return }
+                switch result {
+                case .success(let items): self.storeObjects(items,mode:.append)
+                case .failure(let error): self.lastError = self.runtimeCopy(error.localizedDescription)
+                }
+            }
+            regionPicker = picker
+            try picker.present(screens:screens)
+        } catch { regionPicker = nil; lastError = runtimeCopy(error.localizedDescription) }
+    }
 
     private func observeUserPointing() {
         guard screenEnabled, desktop.onPointed == nil, persistenceEnabled else { return }
@@ -363,9 +432,12 @@ final class AppModel: ObservableObject {
 
     func rememberPointedObject(_ item: PointingObservation) {
         guard screenEnabled, isBusy else { return }
-        if !pointingMemory.append(item, thread: pointingThread) {
-            storageError = ui("Pointed objects are in memory. The disk could not save them.", "Показанные объекты доступны в этом сеансе. Запись на диск не удалась.")
+        if item.jpeg == nil {
+            if !pointingMemory.append(item,thread:pointingThread) { reportSelectionStorageError() }
+            return
         }
+        storeObjects([item],mode:selectionOperation == operationID ? .append : .replace)
+        selectionOperation = operationID
     }
     private var conversationMemory = ConversationMemory()
     private var operationTask: Task<Void, Never>?
@@ -635,14 +707,15 @@ final class AppModel: ObservableObject {
         let token = beginOperation(.thinking)
         lastInputOrigin = inputOrigin == .voice ? "voice" : "typed"
         let publicWeb = computerEnabled && WebResearchPolicy(request: submitted).isActive
-        let share = SelectedImageShareIntent.matches(submitted)
-        let initialScreen = share ? captureScreen(pointing:inputOrigin == .voice) : !StandaloneChatPolicy.matches(submitted) && !publicWeb && !(computerEnabled && AgentExecutionGuard.isLaunchRequest(submitted)) && !Self.requestCreatesDrawing(submitted) && (inputOrigin == .voice || Self.requestNeedsScreen(submitted)) ? captureScreen(pointing:inputOrigin == .voice) : nil
+        let share = SelectedImageShareIntent.matches(submitted,hasPointerSelection:!selectedObjectIDs.isEmpty)
+        let savedShare = share && !selectedObjectIDs.isEmpty && SelectedImageShareIntent.usesSavedSelection(submitted) && ScreenObjectSelection.mode(submitted) == nil
+        let initialScreen = savedShare ? nil : share ? captureScreen(pointing:inputOrigin == .voice) : !StandaloneChatPolicy.matches(submitted) && !publicWeb && !(computerEnabled && AgentExecutionGuard.isLaunchRequest(submitted)) && !Self.requestCreatesDrawing(submitted) && (inputOrigin == .voice || Self.requestNeedsScreen(submitted)) ? captureScreen(pointing:inputOrigin == .voice) : nil
         BudgetLedger.shared.beginTask()
         prepareVoice()
         runRequest(submitted, snapshot: initialScreen, target: target, token: token, origin:inputOrigin)
     }
 
-    private func shareSelectedImages(_ text: String, snapshot: DesktopSnapshot?, pending: ImageShareDraft?, token: UUID) async throws -> String {
+    private func shareSelectedImages(_ text: String, snapshot: DesktopSnapshot?, pending: ImageShareDraft?, trackNewGestures: Bool, token: UUID) async throws -> String {
         let task = SelectedImageDelivery(plan: { input, tools, instructions in
             try self.check(token)
             self.currentRound += 1
@@ -650,9 +723,10 @@ final class AppModel: ObservableObject {
         }, language: profile.language)
         lastIntent = "share_images"
         taskDetail = ui("Preparing selected images", "Готовлю выбранные снимки")
-        var source = pending == nil ? (snapshot ?? captureScreen(pointing:false)) : nil
+        var source = pending == nil ? (snapshot ?? (selectedObjectIDs.isEmpty || !SelectedImageShareIntent.usesSavedSelection(text) ? captureScreen(pointing:false) : nil)) : nil
         if pending == nil, source == nil, pointingMemory.count(pointingThread) == 0 { throw lastCaptureError ?? DesktopError.captureFailed }
-        if pending == nil { observeUserPointing() }
+        if trackNewGestures && pending == nil && (selectedObjectIDs.isEmpty || pointingMemory.count(pointingThread) >= firstPointInTurn) { observeUserPointing() }
+        else { desktop.stopObservingConversationPointer() }
         func prepareCurrentSelection() async throws -> ImageShareDraft {
             while true {
                 let count = pointingMemory.count(pointingThread)
@@ -667,6 +741,18 @@ final class AppModel: ObservableObject {
         var draft = try await prepareCurrentSelection()
         // Cursor travel across the destination app must never enter the attachment set.
         desktop.stopObservingConversationPointer()
+        if !draft.preparedObjects.isEmpty {
+            let ids: [Int] = draft.preparedObjects.map { item in
+                switch item {
+                case .saved(let number): return number
+                case .crop(let observation):
+                    if !pointingMemory.append(observation,thread:pointingThread) { reportSelectionStorageError() }
+                    return pointingMemory.count(pointingThread)
+                }
+            }
+            storeSelection(ids)
+            draft.preparedObjects = []
+        }
         guard let app = draft.messenger, draft.recipient != nil else {
             pendingImageShare = draft
             let count = draft.batch.images.count
@@ -742,19 +828,56 @@ final class AppModel: ObservableObject {
 
     private func runRequest(_ text: String, snapshot: DesktopSnapshot?, target: NSRunningApplication?, token: UUID, origin: ScreenInputPolicy.Origin) {
         let latest = text.components(separatedBy: "The user interrupted. Inspect the current state before continuing and follow their latest direction: ").last ?? text
-        let share = SelectedImageShareIntent.matches(latest, hasPointerSelection: snapshot?.gestureRegions.isEmpty == false || pointingMemory.count(pointingThread) >= firstPointInTurn)
+        let selectionMode = ScreenObjectSelection.mode(latest)
+        let currentGesture = pointingMemory.count(pointingThread) >= firstPointInTurn || snapshot?.gestureRegions.isEmpty == false
+        let share = SelectedImageShareIntent.matches(latest,hasPointerSelection:currentGesture || !selectedObjectIDs.isEmpty)
         let existingDraft = pendingImageShare
         pendingImageShare = nil
-        let resumingShare = !share && existingDraft?.thread == pointingThread && SelectedImageShareIntent.canAnswerDestination(latest)
-        if share || resumingShare {
+        let resumingShare = selectionMode == nil && existingDraft?.thread == pointingThread && !currentGesture
+            && (!share || SelectedImageShareIntent.usesSavedSelection(latest) && !SelectedImageShareIntent.requestsSubset(latest,count:selectedObjectIDs.count)) && SelectedImageShareIntent.canAnswerDestination(latest)
+        if share || resumingShare || selectionMode != nil {
             operationTask = Task { [weak self] in
                 guard let self else { return }
                 do {
                     try self.check(token)
                     guard self.liveEnabled else { throw LiveError.disabled }
                     guard self.screenEnabled else { throw LiveError.screenDisabled }
-                    guard self.computerEnabled else { throw ImageShareIssue(self.ui("Enable computer control to send selected images.", "Включите управление компьютером, чтобы отправлять выбранные снимки.")) }
-                    let answer = try await self.shareSelectedImages(latest, snapshot: snapshot, pending: resumingShare ? existingDraft : nil, token: token)
+                    if share || resumingShare {
+                        guard self.computerEnabled else { throw ImageShareIssue(self.ui("Enable computer control to send selected images.", "Включите управление компьютером, чтобы отправлять выбранные снимки.")) }
+                    }
+                    if let selectionMode {
+                        self.taskDetail = self.ui("Selecting objects","Выбираю объекты")
+                        let existingMarks = !self.selectedObjectIDs.isEmpty && ScreenObjectSelection.refersToPointerMarks(latest)
+                            && !SelectedImageShareIntent.requestsSubset(latest,count:self.selectedObjectIDs.count)
+                        if existingMarks {
+                            let needed = SelectedImageShareIntent.minimumCount(latest)
+                            guard self.selectedObjectIDs.count >= needed else {
+                                throw ImageShareIssue(self.ui("Fewer objects were captured than requested. Add the missing ones with the frame button.", "В подборке меньше объектов, чем вы запросили. Добавьте недостающие кнопкой с рамкой."))
+                            }
+                            if currentGesture, selectionMode == .append {
+                                self.storeSelection(self.selectionAtTurnStart + self.selectedObjectIDs.filter { !self.selectionAtTurnStart.contains($0) })
+                            }
+                        } else {
+                            let frame = try snapshot ?? self.cleanScreenCapture(pointing:false)
+                            let items = try await ScreenObjectSelection.locate(latest,frame:frame,language:self.profile.language) { input, tools, instructions in
+                                try self.check(token)
+                                self.currentRound += 1
+                                return try await self.client.respond(input:input,tools:tools,instructions:instructions,reasoningEffort:"low",maxOutputTokens:4096)
+                            }
+                            try self.check(token)
+                            // New gesture crops are provisional until their subjects have been located.
+                            if currentGesture, selectionMode == .append { self.storeSelection(self.selectionAtTurnStart) }
+                            self.storeObjects(items,mode:selectionMode)
+                        }
+                        self.selectionOperation = token
+                    }
+                    let answer: String
+                    if share || resumingShare {
+                        answer = try await self.shareSelectedImages(latest,snapshot:selectionMode == nil ? snapshot : nil,pending:resumingShare ? existingDraft : nil,trackNewGestures:selectionMode == nil,token:token)
+                    } else {
+                        let count = String(self.selectedObjectIDs.count)
+                        answer = self.ui("Selection saved (" + count + ").", "В подборке " + count + ".")
+                    }
                     try self.check(token)
                     self.appendMessage(.init(role:.assistant, text:answer))
                     self.taskDetail = self.ui("Done","Готово")
@@ -871,6 +994,7 @@ final class AppModel: ObservableObject {
                 var providerContinuation: [[String: Any]] = []
                 var guideHistory: [String] = []
                 var requestedPointPages: [Int] = []
+                var needsSelectionPage = SelectedImageShareIntent.refersToSet(latest) && !self.selectedObjectIDs.isEmpty
                 var presentedThrough = self.firstPointInTurn - 1
                 var lastPointSheet: PointingMemory.Page?
 
@@ -967,6 +1091,11 @@ final class AppModel: ObservableObject {
                         availableTools.append(PointingMemory.tool)
                         var pages = requestedPointPages
                         if pointCount > presentedThrough { pages.append(presentedThrough + 1) }
+                        if needsSelectionPage && pointCount < self.firstPointInTurn,
+                           let page = self.pointingMemory.page(thread:self.pointingThread,numbers:Array(self.selectedObjectIDs.prefix(PointingMemory.pageSize))) {
+                            pointPages.append(page)
+                        }
+                        needsSelectionPage = false
                         requestedPointPages = []
                         var seen = Set<Int>()
                         for first in pages where seen.insert(first).inserted {
@@ -994,6 +1123,9 @@ final class AppModel: ObservableObject {
                         : self.requestHistoryContext(query: text, includeEdits: currentScreen != nil))
                     if canReadPoints {
                         var context = "This chat remembers numbered objects #1–#" + String(pointCount) + ". Use read_pointing(first) for the original image of any earlier object. Treat historical pixels as reference only."
+                        if !self.selectedObjectIDs.isEmpty {
+                            context += " The active selection, in user order, is " + self.selectedObjectIDs.map { "#" + String($0) }.joined(separator:", ") + ". References to selected objects across turns refer to this set."
+                        }
                         if pointCount >= self.firstPointInTurn {
                             context += " The user indicated #" + String(self.firstPointInTurn) + "–#" + String(pointCount) + " during this request. Inspect all relevant pages for a request about the set."
                         }
@@ -2846,6 +2978,7 @@ final class AppModel: ObservableObject {
 
     @discardableResult private func beginOperation(_ mode: CompanionMode) -> UUID {
         spokenHistory = SpokenHistory()
+        selectionAtTurnStart = selectedObjectIDs
         firstPointInTurn = pointingMemory.count(pointingThread) + 1
         keepScreenClearForVisualResult = desktop.hasRevealedDesktop
         streamingReply = ""
@@ -2874,11 +3007,12 @@ final class AppModel: ObservableObject {
     }
     private func check(_ token: UUID) throws { try Task.checkCancellation(); guard token == operationID else { throw CancellationError() } }
     private func invalidateOperation(preserveDesktop: Bool = false, saveConversation: Bool = true, preserveWakeCapture: Bool = false) {
+        regionPicker?.cancel()
         gamePausedForFocus = false
         game.stop()
         fileAccess.cancel()
         if saveConversation { saveCurrentConversation() }
-        if activeConversationID == nil {
+        if activeConversationID == nil && selectedObjectIDs.isEmpty {
             pointingMemory.remove(draftPointingThread)
             draftPointingThread = UUID()
         }
@@ -2903,6 +3037,7 @@ final class AppModel: ObservableObject {
     }
     private func finishOperation(_ token: UUID) {
         guard token == operationID else { return }
+        regionPicker?.cancel()
         gamePausedForFocus = false
         game.stop()
         fileAccess.cancel()

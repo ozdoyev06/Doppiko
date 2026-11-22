@@ -9,7 +9,7 @@ struct GuideWindow: Equatable, Sendable {
     let layer: Int
 
     @MainActor static func excludedPanels() -> Set<CGWindowID> {
-        let excluded = ["DoppikoFeedback", "DoppikoGuideCard", "DoppikoCompanion"]
+        let excluded = ["DoppikoFeedback", "DoppikoGuideCard", "DoppikoCompanion", "DoppikoRegionPicker"]
         return Set(NSApp.windows.compactMap {
             guard $0.windowNumber > 0, excluded.contains($0.identifier?.rawValue ?? "") else { return nil }
             return CGWindowID($0.windowNumber)
