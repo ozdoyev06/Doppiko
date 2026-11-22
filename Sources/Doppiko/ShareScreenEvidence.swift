@@ -42,8 +42,7 @@ struct ShareScreenEvidence {
     }
 
     func matchesName(_ name: String, in box: CGRect, header: Bool = false) async throws -> Bool {
-        if header, let window = frame.guideWindows?.first(where: { $0.layer == 0 && $0.pid == pid }) {
-            let p = try frame.globalPoint(x: box.midX, y: box.midY)
+        if header, let p = try? frame.globalPoint(x:box.midX,y:box.midY), let window = frame.guideWindows?.first(where: { $0.layer == 0 && $0.pid == pid && $0.bounds.contains(p) }) {
             guard p.y <= window.bounds.minY + window.bounds.height * 0.30,
                   window.bounds.width < 650 || p.x > window.bounds.minX + window.bounds.width * 0.18 else { return false }
         }

@@ -227,7 +227,8 @@ struct SelectedImageDelivery {
         enum Phase { case navigate, attached, dispatched }
         var captionEntered = false
         var phase = Phase.navigate
-        var approvedHeader: [String:Any]?
+        var approvedRecipient: ShareRecipientEvidence?
+        var retriedPreview = false
         var beforePaste: DesktopSnapshot?
         var beforeSubmit: DesktopSnapshot?
         var previewBoxes: [CGRect] = []
@@ -244,7 +245,14 @@ struct SelectedImageDelivery {
             case .attached: tools = [draft.caption != nil && !captionEntered ? captionEntry : submit,wait,stuck]
             case .dispatched: tools = [verify,wait,stuck]
             }
-            let content: [[String:Any]] = [["type":"input_text","text":"Messenger: \(messenger). Recipient: \(recipient). Original images: \(batch.images.count). File names: \(files). Current stage: \(phase). \(hint)"],
+            var previewInstruction = ""
+            if phase == .attached, let approvedRecipient {
+                let verified = try await approvedRecipient.matches(ShareScreenEvidence(frame:screen,pid:app.pid))
+                previewInstruction = verified
+                    ? " The runtime independently verified the approved recipient on this frame. Locate the attachment thumbnails and caption field or Send control now. The contact name need not appear on the preview."
+                    : " The attachment preview may cover the chat header. Locate the thumbnails and caption field or Send control. The runtime independently checks the bound conversation before any action."
+            }
+            let content: [[String:Any]] = [["type":"input_text","text":"Messenger: \(messenger). Recipient: \(recipient). Original images: \(batch.images.count). File names: \(files). Current stage: \(phase). \(hint)" + previewInstruction],
                                           ["type":"input_image","image_url":screen.dataURL,"detail":"original"]]
             let reply = try await plan([["role":"user","content":content]],tools,instructions)
             try Task.checkCancellation()
@@ -258,7 +266,14 @@ struct SelectedImageDelivery {
                     let reason = Self.name(call.arguments["reason"]) ?? language.text("The destination could not be verified.", "Не удалось проверить получателя.")
                     switch phase {
                     case .navigate: throw ImageShareIssue(language.text("Images were not sent. ", "Снимки не отправлены. ") + reason)
-                    case .attached: throw ImageShareIssue(language.text("The images were pasted. Sending could not be verified. ", "Снимки вставлены. Подтвердить отправку не удалось. ") + reason)
+                    case .attached:
+                        if !retriedPreview {
+                            retriedPreview = true
+                            hint = "Inspect the settled media preview. Contact verification is performed locally; identify the actual attachment controls."
+                            try await Task.sleep(for:.milliseconds(400))
+                            continue
+                        }
+                        throw ImageShareIssue(language.text("The images are in the draft. Send was not pressed. ", "Снимки в черновике. Кнопка отправки не нажата. ") + reason)
                     case .dispatched: throw ImageShareIssue(unconfirmed)
                     }
                 }
@@ -291,7 +306,7 @@ struct SelectedImageDelivery {
                 }
                 switch call.name {
                 case "fill_caption":
-                    guard let caption = draft.caption, let header = approvedHeader, try await current.matchesName(headerName,in:current.region(header),header:true) else { throw DesktopError.invalidAction("Verify the recipient before entering the caption.") }
+                    guard let caption = draft.caption, let approvedRecipient, try await approvedRecipient.matches(current) else { throw DesktopError.invalidAction("Verify the recipient before entering the caption.") }
                     _ = try await current.attachments(call.arguments["boxes"],batch:batch)
                     let labels = try await ShareScreenEvidence.lines(in:live.croppedImage(rect)).map { ShareScreenEvidence.normalized($0).trimmingCharacters(in:.punctuationCharacters) }
                     let placeholders = ["caption","add a caption","подпись","добавить подпись","добавьте подпись","комментарий","write a caption"]
@@ -338,14 +353,14 @@ struct SelectedImageDelivery {
                     do { _ = try batch.copyFiles(to:app.pasteboard) }
                     catch is CancellationError { throw CancellationError() }
                     catch { throw ImageShareIssue(language.text("Couldn’t prepare the original files for pasting. ", "Не удалось подготовить исходные файлы для вставки. ") + error.localizedDescription) }
-                    approvedHeader = fields
+                    approvedRecipient = ShareRecipientEvidence(name:headerName,header:rect,original:focused,pid:app.pid)
                     beforePaste = ready
                     phase = .attached
                     attempts = 0
                     try await performOnUnchangedRegion(["action":"key","keys":["cmd","v"]],rect,observed:focused)
                 case "submit_images":
-                    guard let beforePaste, let header = approvedHeader,
-                          try await current.matchesName(headerName,in:current.region(header),header:true) else {
+                    guard let beforePaste, let approvedRecipient,
+                          try await approvedRecipient.matches(current) else {
                         throw DesktopError.invalidAction("The approved recipient is no longer visible behind the attachment preview. No Send click will be issued.")
                     }
                     let seen = try await current.attachments(call.arguments["boxes"],batch:batch)
@@ -363,11 +378,18 @@ struct SelectedImageDelivery {
                     } else {
                         throw DesktopError.invalidAction("Locate the actual Send button by label or accessibility name.")
                     }
-                    beforeSubmit = live
+                    let final = try app.capture()
+                    let checked = ShareScreenEvidence(frame:final,pid:app.pid)
+                    guard try await approvedRecipient.matches(checked),
+                          try !checked.changed(rect,from:live),
+                          try seen.allSatisfy({ try !checked.changed($0,from:live) }) else {
+                        throw DesktopError.invalidAction("The recipient or attachment preview changed before submission.")
+                    }
+                    beforeSubmit = final
                     previewBoxes = seen
                     phase = .dispatched // never repeat a submission after an uncertain native result
                     attempts = 0
-                    try await performOnUnchangedRegion(submitAction,rect,observed:live)
+                    try await app.perform(submitAction,final)
                 case "verify_images":
                     guard let beforePaste, let beforeSubmit,
                           try await current.matchesName(headerName,in:rect,header:true),

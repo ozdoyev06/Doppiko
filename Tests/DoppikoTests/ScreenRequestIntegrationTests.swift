@@ -1086,6 +1086,32 @@ final class ScreenRequestIntegrationTests: XCTestCase {
     }
 
     @MainActor
+    func testPreviewRecipientRecoveryAndChangedChatAfterPaste() async throws {
+        for changed in [false,true] {
+            let chat = try LocalImageChat()
+            defer { chat.cleanUp() }
+            if changed { chat.recipientAfterPaste = "Other Contact" }
+            let source = try chat.source()
+            let prepare = toolCall("prepare_images",["items":LocalImageChat.sourceBoxes,"recipient":"Test Contact","messenger":"Telegram"])
+            let attach = toolCall("attach_images",["box":LocalImageChat.header,"composer":LocalImageChat.composer])
+            let blocked = toolCall("cannot_verify",["reason":"Cannot see the recipient in the media preview."])
+            let submit = toolCall("submit_images",["box":LocalImageChat.send,"boxes":LocalImageChat.preview])
+            let verify = toolCall("verify_images",["box":LocalImageChat.header,"composer":LocalImageChat.composer,"boxes":LocalImageChat.outgoing])
+            try await withModel(replies:[prepare,attach,blocked,submit,changed ? blocked : verify],capture:{ _ in source },sharingMessenger:{ _ in chat.host }) { model in
+                model.computerEnabled = true
+                model.send("Send these buildings to Test Contact in Telegram")
+                await waitForShare(model) { model.pendingApproval != nil }
+                model.approvePendingAction()
+                await waitForShare(model) { !model.isBusy }
+                XCTAssertEqual(chat.pasteCount,1)
+                XCTAssertEqual(chat.sendClicks,changed ? 0 : 1)
+                XCTAssertEqual(chat.outgoing.count,changed ? 0 : 2)
+                XCTAssertEqual(model.lastError == nil,!changed)
+            }
+        }
+    }
+
+    @MainActor
     func testChangedRecipientAfterPermissionAndUnchangedPreviewCannotReportDelivery() async throws {
         for switchChat in [true,false] {
             let chat = try LocalImageChat()

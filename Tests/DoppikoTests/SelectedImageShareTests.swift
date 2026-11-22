@@ -132,6 +132,27 @@ final class SelectedImageShareTests: XCTestCase {
         XCTAssertThrowsError(try SelectedImageBatch(items:[box,near],source:marked) { _ in nil })
     }
 
+    @MainActor func testPreviewRechecksMovedDimmedHeaderAndRejectsReplacementWindow() async throws {
+        let box = CGRect(x:275,y:23,width:170,height:36)
+        func frame(name: String, offset: Int, dim: Bool, windowID: CGWindowID) throws -> DesktopSnapshot {
+            let data = try LocalImageChat.bitmap(720,420) { _,fill in
+                fill(CGRect(x:0,y:0,width:720,height:420),dim ? NSColor(white:0.20,alpha:1) : .white)
+                (name as NSString).draw(at:CGPoint(x:box.minX+3+CGFloat(offset),y:420-box.maxY+3),
+                    withAttributes:[.font:NSFont.systemFont(ofSize:21),.foregroundColor:dim ? NSColor(white:0.31,alpha:1) : NSColor.black])
+            }
+            var f = DesktopSnapshot(jpegData:data,width:720,height:420,displayBounds:CGRect(x:0,y:0,width:720,height:420),displayID:1,cursor:.zero,trail:[],capturedAt:Date())
+            f.guideWindows = [.init(id:windowID,pid:42,bounds:CGRect(x:offset,y:0,width:680,height:420),layer:0)]
+            return f
+        }
+        let approved = try frame(name:"Test Contact",offset:0,dim:false,windowID:731)
+        let evidence = ShareRecipientEvidence(name:"Test Contact",header:box,original:approved,pid:42)
+        for (title,id,expected) in [("Test Contact",731,true),("Other Contact",731,false),("Test Contact",752,false)] {
+            let current = try frame(name:title,offset:32,dim:true,windowID:CGWindowID(id))
+            let verified = try await evidence.matches(ShareScreenEvidence(frame:current,pid:42))
+            XCTAssertEqual(verified,expected)
+        }
+    }
+
     func testDictatedWallpaperAndPointingReply() {
         XCTAssertTrue(SelectedImageShareIntent.matches("Можешь отправить это изображение Марии"))
         XCTAssertTrue(SelectedImageShareIntent.isPointingReply("Ну вот, я показываю. Вот этот, вот этот и вот этот."))
@@ -179,6 +200,7 @@ final class SelectedImageShareTests: XCTestCase {
     static let sourceBoxes = [["x":40,"y":70,"width":96,"height":72],["x":270,"y":130,"width":96,"height":72]]
     static let preview = [["x":188,"y":135,"width":96,"height":72],["x":306,"y":135,"width":96,"height":72]]
     static let outgoing = [["x":405,"y":216,"width":96,"height":72],["x":511,"y":216,"width":96,"height":72]]
+    var recipientAfterPaste: String?
     var recipient = "Test Contact"
     var searchTerm = ""
     var navigation: [String] = []
@@ -255,6 +277,7 @@ final class SelectedImageShareTests: XCTestCase {
                 self.recipient = self.searchTerm; self.searchTerm = ""
                 self.navigation.append("open " + self.recipient)
             } else if command["keys"] as? [String] == ["cmd","v"] {
+                if let next = self.recipientAfterPaste { self.recipient = next }
                 self.pasteCount += 1
                 let urls = try XCTUnwrap(self.board.readObjects(forClasses:[NSURL.self],options:[.urlReadingFileURLsOnly:true]) as? [URL])
                 self.preview = try urls.map { try Data(contentsOf:$0) }
