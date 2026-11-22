@@ -21,6 +21,10 @@ struct ShareScreenEvidence {
 
     /// Vision can load its recognition model on first use. Keep that work off the UI thread.
     static func lines(in image: CGImage) async throws -> [String] {
+        try await textLocations(in:image).map(\.text)
+    }
+
+    private static func textLocations(in image: CGImage) async throws -> [(text:String, box:CGRect)] {
         try await Task.detached(priority: .userInitiated) {
             let request = VNRecognizeTextRequest()
             request.recognitionLevel = .accurate
@@ -32,8 +36,35 @@ struct ShareScreenEvidence {
             }
             if !languages.isEmpty { request.recognitionLanguages = languages }
             try VNImageRequestHandler(cgImage: image).perform([request])
-            return (request.results ?? []).compactMap { $0.topCandidates(1).first?.string }
+            return (request.results ?? []).compactMap { observation in
+                guard let text = observation.topCandidates(1).first?.string else { return nil }
+                let b = observation.boundingBox
+                return (text, CGRect(x:b.minX * CGFloat(image.width),y:(1-b.maxY) * CGFloat(image.height),
+                                     width:b.width * CGFloat(image.width),height:b.height * CGFloat(image.height)))
+            }
         }.value
+    }
+
+    /// Only locate an empty search field in the upper left of the active messenger.
+    /// Navigation still rechecks the live pixels before entering a name.
+    func contactSearchField() async throws -> [String:Any]? {
+        let bounds: CGRect
+        if let windows = frame.guideWindows {
+            guard let window = windows.first(where:{ $0.pid == pid && $0.layer == 0 }) else { return nil }
+            bounds = window.bounds
+        } else { bounds = frame.displayBounds }
+        let display = frame.displayBounds
+        let sx = CGFloat(frame.width)/display.width, sy = CGFloat(frame.height)/display.height
+        let area = CGRect(x:(bounds.minX-display.minX)*sx,y:(bounds.minY-display.minY)*sy,
+                          width:min(420,bounds.width*0.65)*sx,height:min(160,bounds.height*0.35)*sy)
+            .integral.intersection(CGRect(x:0,y:0,width:frame.width,height:frame.height))
+        guard !area.isEmpty else { return nil }
+        let labels = ["search","поиск","искать","найти","suchen","buscar","rechercher","cerca","пошук","іздеу"]
+        let matches = try await Self.textLocations(in:frame.croppedImage(area)).filter { labels.contains(Self.normalized($0.text)) }
+        guard matches.count == 1, let match = matches.first else { return nil }
+        let box = match.box.offsetBy(dx:area.minX,dy:area.minY).insetBy(dx:-4,dy:-4).intersection(area).integral
+        let fields: [String:Any] = ["x":box.minX,"y":box.minY,"width":box.width,"height":box.height]
+        return (try? region(fields)) == nil ? nil : fields
     }
 
     static func normalized(_ text: String) -> String {

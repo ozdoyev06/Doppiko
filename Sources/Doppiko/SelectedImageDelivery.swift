@@ -235,6 +235,8 @@ struct SelectedImageDelivery {
         var hint = "", attempts = 0
         var lastBlocker: String?
         var usedSearchShortcut = false
+        var searched = false
+        var retriedNavigation = false
         var headerName = recipient
         let files = batch.images.indices.map { batch.filename($0) }.joined(separator: ", ")
         while attempts < 10 {
@@ -259,14 +261,31 @@ struct SelectedImageDelivery {
             try Task.checkCancellation()
             attempts += 1
             do {
-                guard reply.calls.count == 1, let call = reply.calls.first,
+                guard reply.calls.count == 1, var call = reply.calls.first,
                       tools.contains(where: { $0["name"] as? String == call.name }) else {
                     throw DesktopError.invalidAction("This action is unavailable for the current delivery stage.")
                 }
+                if phase == .navigate, call.name == "cannot_verify", !retriedNavigation {
+                    retriedNavigation = true
+                    if !searched, let field = try await ShareScreenEvidence(frame:screen,pid:app.pid).contactSearchField() {
+                        call = AIToolCall(name:"search_contact",arguments:["box":field],callID:call.callID)
+                    } else {
+                        hint = searched
+                            ? "Search for the requested name was already performed. Inspect settled results and the active chat. Only choose a unique exact identity; report duplicates or no result explicitly."
+                            : "Inspect the active chat header. If it is another chat, locate contact search or open it using the offered shortcut. Report what specifically blocks navigation."
+                        try await Task.sleep(for:.milliseconds(350))
+                        continue
+                    }
+                }
                 if call.name == "cannot_verify" {
-                    let reason = Self.name(call.arguments["reason"]) ?? language.text("The destination could not be verified.", "Не удалось проверить получателя.")
+                    let explanation = (call.arguments["reason"] as? String)?.split(whereSeparator: { $0.isWhitespace }).joined(separator:" ") ?? ""
+                    let reason = explanation.isEmpty
+                        ? language.text("The messenger did not show enough information to verify this step.", "В окне мессенджера недостаточно данных для проверки этого шага.")
+                        : String(explanation.prefix(480))
                     switch phase {
-                    case .navigate: throw ImageShareIssue(language.text("Images were not sent. ", "Снимки не отправлены. ") + reason)
+                    case .navigate:
+                        let next = language.text("Open the chat with \(recipient) or give its exact username.", "Откройте чат с «\(recipient)» или укажите точное имя пользователя.")
+                        throw ImageShareIssue(reason + " " + next)
                     case .attached:
                         if !retriedPreview {
                             retriedPreview = true
@@ -323,6 +342,7 @@ struct SelectedImageDelivery {
                     }
                     try await performOnUnchangedRegion(click,rect,observed:live)
                     try await app.perform(["action":"type","text":recipient],live)
+                    searched = true
                 case "choose_contact":
                     guard try await current.matchesName(recipient,in:rect) else { throw DesktopError.invalidAction("The visible contact name does not exactly match the requested recipient.") }
                     if !recipient.hasPrefix("@"), try await current.containsDuplicateName(recipient,at:rect) { throw AmbiguousShareContact() }

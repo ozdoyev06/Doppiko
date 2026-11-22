@@ -860,7 +860,7 @@ final class ScreenRequestIntegrationTests: XCTestCase {
         let attach = toolCall("attach_images",["box":LocalImageChat.header,"composer":LocalImageChat.composer])
         let send = toolCall("submit_images",["box":LocalImageChat.send,"boxes":LocalImageChat.preview])
         let verify = toolCall("verify_images",["box":LocalImageChat.header,"composer":LocalImageChat.composer,"boxes":LocalImageChat.outgoing])
-        let lookup = toolCall("search_contact",["box":LocalImageChat.search])
+        let lookup = toolCall("cannot_verify",["reason":"Unable to verify the recipient."])
         let choose = toolCall("choose_contact",["box":LocalImageChat.result])
         try await withModel(replies:[drawing,prepare,lookup,choose,attach,send,verify],capture:{ _ in source },
             desktopAction:{ _,_ in XCTFail("A selection share dispatched a generic desktop action"); return "" },
