@@ -202,6 +202,8 @@ final class SelectedImageShareTests: XCTestCase {
     static let outgoing = [["x":405,"y":216,"width":96,"height":72],["x":511,"y":216,"width":96,"height":72]]
     var recipientAfterPaste: String?
     var recipient = "Test Contact"
+    var requiresDiscard = false
+    var awaitingDiscard = false
     var searchTerm = ""
     var navigation: [String] = []
     var duplicateSearchResult = false
@@ -212,12 +214,12 @@ final class SelectedImageShareTests: XCTestCase {
     var preview: [Data] = []
     var outgoing: [Data] = []
     var sendClicks = 0, pasteCount = 0
-    var sourceRegions: [[String:Int]] { Self.sourceBoxes + [["x":470,"y":70,"width":96,"height":72],["x":460,"y":190,"width":96,"height":72]].prefix(max(0,originals.count-2)) }
-    var previewRegions: [[String:Int]] { Self.preview + [["x":424,"y":135,"width":96,"height":72],["x":536,"y":135,"width":96,"height":72]].prefix(max(0,originals.count-2)) }
-    var outgoingRegions: [[String:Int]] { Self.outgoing + [["x":193,"y":216,"width":96,"height":72],["x":299,"y":216,"width":96,"height":72]].prefix(max(0,originals.count-2)) }
+    var sourceRegions: [[String:Int]] { Self.sourceBoxes + [["x":470,"y":70,"width":96,"height":72],["x":460,"y":190,"width":96,"height":72], ["x":140,"y":255,"width":96,"height":72]].prefix(max(0,originals.count-2)) }
+    var previewRegions: [[String:Int]] { Self.preview + [["x":424,"y":135,"width":96,"height":72],["x":536,"y":135,"width":96,"height":72], ["x":65,"y":135,"width":96,"height":72]].prefix(max(0,originals.count-2)) }
+    var outgoingRegions: [[String:Int]] { Self.outgoing + [["x":193,"y":216,"width":96,"height":72],["x":299,"y":216,"width":96,"height":72], ["x":60,"y":216,"width":96,"height":72]].prefix(max(0,originals.count-2)) }
     var reverseGallery = false
     init(count: Int = 2) throws {
-        originals = try [NSColor.systemOrange,NSColor.systemBlue,NSColor.systemGreen,NSColor.systemPurple].prefix(count).enumerated().map { index, color in
+        originals = try [NSColor.systemOrange,NSColor.systemBlue,NSColor.systemGreen,NSColor.systemPurple,NSColor.systemPink].prefix(count).enumerated().map { index, color in
             try Self.bitmap(96,72) { _, fill in
                 fill(NSRect(x:0,y:0,width:96,height:72),color)
                 for n in 0..<3 { fill(NSRect(x:CGFloat(n*26+9),y:CGFloat(5+(index+1)*n*5),width:17,height:60),.darkGray) }
@@ -261,7 +263,7 @@ final class SelectedImageShareTests: XCTestCase {
                 }
                 if !preview.isEmpty { label(attachmentCaption ?? "Caption",Self.captionBox) } else if let sentCaption { label(sentCaption,Self.captionBox) }
                 label(recipient,Self.header)
-                if preview.isEmpty { label("Message",Self.composer) } else { label("Send",Self.send) }
+                if preview.isEmpty { label("Message",Self.composer) } else { label(awaitingDiscard ? "Discard" : "Send",Self.send) }
             }
         }
         return .init(jpegData:png,width:w,height:h,displayBounds:CGRect(x:0,y:0,width:w,height:h),displayID:1,cursor:.zero,trail:[],capturedAt:Date())
@@ -276,12 +278,16 @@ final class SelectedImageShareTests: XCTestCase {
                       x < 185, (85...121).contains(y), !self.searchTerm.isEmpty {
                 self.recipient = self.searchTerm; self.searchTerm = ""
                 self.navigation.append("open " + self.recipient)
+            } else if command["keys"] as? [String] == ["escape"] {
+                self.navigation.append("dismiss")
+                if self.requiresDiscard { self.awaitingDiscard = true } else { self.preview = []; self.attachmentCaption = nil }
             } else if command["keys"] as? [String] == ["cmd","v"] {
                 if let next = self.recipientAfterPaste { self.recipient = next }
                 self.pasteCount += 1
                 let urls = try XCTUnwrap(self.board.readObjects(forClasses:[NSURL.self],options:[.urlReadingFileURLsOnly:true]) as? [URL])
                 self.preview = try urls.map { try Data(contentsOf:$0) }
             } else if let x = command["x"] as? CGFloat, let y = command["y"] as? CGFloat, x > 515, y > 295 {
+                if self.awaitingDiscard { self.awaitingDiscard = false; self.preview = []; self.attachmentCaption = nil; return }
                 self.sendClicks += 1
                 if self.forwardsClicks { self.outgoing = self.preview; self.preview = []; self.sentCaption = self.attachmentCaption }
             }

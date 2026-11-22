@@ -436,7 +436,7 @@ struct LiveTaskStatus: View {
                     }
                 }.padding(.vertical, 8)
             }
-            if let error = model.lastError {
+            if let error = model.lastError, model.messages.last?.role != .assistant || model.messages.last?.text != model.runtimeCopy(error) {
                 Text(model.runtimeCopy(error)).font(DoppikoTheme.font(12)).foregroundStyle(DoppikoTheme.muted)
                     .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
             }

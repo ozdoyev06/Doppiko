@@ -1086,6 +1086,37 @@ final class ScreenRequestIntegrationTests: XCTestCase {
     }
 
     @MainActor
+    func testReplaceFourOldAttachmentsWithFiveRequestedImages() async throws {
+        for approved in [false,true] {
+            let chat = try LocalImageChat(count:5)
+            defer { chat.cleanUp() }
+            chat.preview = Array(chat.originals.prefix(4))
+            chat.requiresDiscard = true
+            let source = try chat.source()
+            let prepare = toolCall("prepare_images",["items":chat.sourceRegions,"recipient":"Test Contact","messenger":"Telegram"])
+            let replace = toolCall("replace_media_draft",["header":LocalImageChat.header,"box":LocalImageChat.captionBox])
+            let attach = toolCall("attach_images",["box":LocalImageChat.header,"composer":LocalImageChat.composer])
+            let submit = toolCall("submit_images",["box":LocalImageChat.send,"boxes":chat.previewRegions])
+            let verify = toolCall("verify_images",["box":LocalImageChat.header,"composer":LocalImageChat.composer,"boxes":chat.outgoingRegions])
+            let stale = toolCall("cannot_verify",["reason":"A draft with 4 media covers the chat."])
+            let discard = toolCall("confirm_discard_draft",["box":LocalImageChat.send])
+            try await withModel(replies:[prepare,stale,replace,discard,attach,submit,verify],capture:{ _ in source },sharingMessenger:{ _ in chat.host }) { model in
+                model.computerEnabled = true
+                model.send("Send these five buildings to Test Contact in Telegram")
+                await waitForShare(model) { model.pendingApproval != nil }
+                XCTAssertEqual(model.shareApprovalImages.count,5)
+                if approved { model.approvePendingAction() } else { model.rejectPendingAction() }
+                await waitForShare(model) { !model.isBusy }
+                XCTAssertNil(model.lastError)
+                XCTAssertEqual(chat.pasteCount,approved ? 1 : 0)
+                XCTAssertEqual(chat.sendClicks,approved ? 1 : 0)
+                XCTAssertEqual(chat.outgoing.count,approved ? 5 : 0)
+                XCTAssertEqual(chat.preview.count,approved ? 0 : 4)
+            }
+        }
+    }
+
+    @MainActor
     func testPreviewRecipientRecoveryAndChangedChatAfterPaste() async throws {
         for changed in [false,true] {
             let chat = try LocalImageChat()
