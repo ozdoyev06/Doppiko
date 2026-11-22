@@ -434,12 +434,9 @@ final class AppModel: ObservableObject {
 
     func rememberPointedObject(_ item: PointingObservation) {
         guard screenEnabled, isBusy else { return }
-        if item.jpeg == nil {
-            if !pointingMemory.append(item,thread:pointingThread) { reportSelectionStorageError() }
-            return
-        }
-        storeObjects([item],mode:selectionOperation == operationID ? .append : .replace)
-        selectionOperation = operationID
+        // A gesture identifies a subject for the agent. Only an explicit selection
+        // or attachment operation owns the user's persistent attachment basket.
+        if !pointingMemory.append(item,thread:pointingThread) { reportSelectionStorageError() }
     }
     private var conversationMemory = ConversationMemory()
     private var operationTask: Task<Void, Never>?
@@ -865,7 +862,7 @@ final class AppModel: ObservableObject {
         let direction = pendingShareDirection.flatMap { $0.thread == pointingThread ? $0.text : nil }
         let pointingReply = (currentGesture || !selectedObjectIDs.isEmpty) && direction != nil && SelectedImageShareIntent.isPointingReply(latest)
         let deliveryRequest = pointingReply ? (direction ?? latest) : latest
-        let share = pointingReply || SelectedImageShareIntent.matches(latest,hasPointerSelection:currentGesture || !selectedObjectIDs.isEmpty)
+        let share = pointingReply || SelectedImageShareIntent.matches(latest,hasPointerSelection:!selectedObjectIDs.isEmpty)
         let existingDraft = pendingImageShare
         pendingImageShare = nil
         let resumingShare = !pointingReply && selectionMode == nil && existingDraft?.thread == pointingThread && (!share || !currentGesture)
@@ -942,7 +939,7 @@ final class AppModel: ObservableObject {
         let cursorPolicy = "Both pointer appearances use the same full native macOS mouse and keyboard input, authorized by Accessibility. The Doppiko appearance is a custom visual cursor synchronized to real input; it is not a second hardware mouse. Click, double-click, right-click, hover, scroll and drag work in either appearance. Do not ask the user to switch cursor appearance to perform an action. Point and temporary draw annotations are visual-only, never mouse-down/drag on the app underneath. Verify the actual post-action screen; animation or dispatched input alone is not proof of success."
         let requestInstructions = Self.instructions + "\n\n" + requestProfile.systemInstructions + "\n" + cursorPolicy
             + (drawsOnScreen ? "\nThe user explicitly requests a temporary drawing directly ON the current Mac screen/desktop. Use desktop_action draw for that placement and verify the fresh screen; this task does not require a separate canvas document. Preserve existing artwork documents. Do not move the requested drawing into a new window." : "")
-            + "\nA held pointer, click or outline can identify any kind of object. Keep every indicated object in chronological order. Use the numbered pointing memory to resolve earlier references. Only the live frame may be used for current actions. Web search is for requested or necessary up-to-date information; local screen questions normally need no web search. Only use web search when the tool is supplied, and keep supported source citations."
+            + "\nA held pointer, click or outline identifies a subject in its screen context. Infer the intended operation from the request. Inspect the current screen, choose and execute the next useful action, then check its result. A gesture alone never requests an image attachment. Keep every indicated object in chronological order. Use the numbered pointing memory to resolve earlier references. Only the live frame may be used for current actions. Web search is for requested or necessary up-to-date information; local screen questions normally need no web search. Only use web search when the tool is supplied, and keep supported source citations."
             + "\nDEFAULT REPLY: 1–2 short sentences, usually under 40 words. Give the result or specific blocker directly. No greeting, repeated name, numbered option menu, coordinates, offers to proceed, or public step-by-step plan unless the user asks for that detail. For an authorized action, perform the tools now; do not ask for routine app identifiers, pixel coordinates, color or implementation choices you can resolve yourself. Use app_action to find and open an installed app by name, without inventing bundle IDs. Native launch receipts are factual process evidence, not proof of gameplay. Ask only about genuine ambiguity, missing user information or required approval. A failed method needs a supported recovery, not a prose promise. If the user explicitly requests a detailed explanation or complete content, supply it."
         operationTask = Task { [weak self] in
             guard let self else { return }

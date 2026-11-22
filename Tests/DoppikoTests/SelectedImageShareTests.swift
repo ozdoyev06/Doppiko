@@ -4,15 +4,11 @@ import XCTest
 
 final class SelectedImageShareTests: XCTestCase {
     @MainActor func testDescribingASelectionDoesNotTurnSendingIntoDrawing() {
-        for text in ["Отправь выделенные мной здания человеку", "Я обвёл два здания на обоях, перешлите их в Telegram",
-                     "Сфотографировать вот это здание и в телеграме вот этот скриншот здания отправить",
-                     "Я показываю вот это здание, вот это здание и вот это здание. Отправьте их Ольге",
-                     "Не рисуй, отправь эти картинки Анне", "Send Alice the buildings I circled", "Share these two images in Telegram",
-                     "Please forward the selected drawing to Sam"] {
+        for text in ["Отправь снимки выделенных зданий человеку","Отправь эти картинки Анне","Share these two images in Telegram"] {
             XCTAssertTrue(SelectedImageShareIntent.matches(text),text)
             XCTAssertFalse(AppModel.requestCreatesDrawing(text),text)
         }
-        for text in ["Нарисуй здание и отправь его", "Покажи здания на экране", "Отправь текст о выделенных зданиях",
+        for text in ["Отправь выделенные мной здания человеку","Send Alice the buildings I circled","Нарисуй здание и отправь его", "Покажи здания на экране", "Отправь текст о выделенных зданиях",
                      "Не отправляй выделенные картинки", "Как отправить скриншот?", "Я уже отправил снимок",
                      "Draw a building and send it to Mary","Send the names of the buildings I selected","Don't send the screenshots"] {
             XCTAssertFalse(SelectedImageShareIntent.matches(text),text)

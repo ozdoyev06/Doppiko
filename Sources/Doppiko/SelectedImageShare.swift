@@ -15,12 +15,8 @@ enum SelectedImageShareIntent {
         if contains(#"\b"# + send + #"\s+(?:(?:мне|ему|ей|me|them|the|a)\s+)*(?:сообщени\p{L}*|файл\p{L}*|письмо|message|files?|email|текст|названи\p{L}*|адрес\p{L}*|список|ссылк\p{L}*|описани\p{L}*|text|names?|addresses|list|links?|description)\b"#) { return false }
         if contains(#"\b(?:из (?:папки|загрузок)|from (?:the |my )?(?:folder|downloads)|в finder|in finder|selected files|выделенные файлы)\b"#) { return false }
         let pixels = #"\b(?:скрин\p{L}*|сфот\p{L}*|сним(?:ок|к\p{L}*)|снимай|фот(?:о\p{L}*|к\p{L}*)|screenshots?|screen ?shots?|screen ?captures?)\b"#
-        let indicated = #"\b(?:выдел\p{L}*|отме[тч]\p{L}*|обве[лд]\p{L}*|обво[дж]\p{L}*|показыва\p{L}*|показал\p{L}*|указа\p{L}*|курсором|selected|highlighted|circled|pointed|marked|onscreen)\b"#
-        let deictic = #"\b(?:вот|это|этим|эти|этот|эту|этих|those|these|this)\b"#
-        let visible = #"\b(?:объект\p{L}*|здани\p{L}*|башн\p{L}*|дом\p{L}*|картин\p{L}*|изображени\p{L}*|на экране|building\p{L}*|objects?|towers?|pictures?|images?|on (?:my |the )?screen)\b"#
-        let destination = contains(#"\b(?:в|через|via|in|on)\s+(?:telegram|телеграм\p{L}*|whatsapp|ватсап\p{L}*|signal|slack|discord|messages)\b"#)
-        return contains(pixels) || contains(indicated) || (contains(deictic) && contains(visible))
-            || (hasPointerSelection && (bareDelivery(text) || destination || contains(visible) || contains(#"\b(?:их|это|ему|ей|them|it|these|those|перв\p{L}*|втор\p{L}*|трет\p{L}*|четверт\p{L}*|first|second|third|fourth)\b"#)))
+        let imagePayload = contains(#"\b(?:изображени[яейю]+|картинк\p{L}*|images?|pictures?|photos?)\b"#)
+        return contains(pixels) || imagePayload || (hasPointerSelection && (bareDelivery(text) || refersToSet(text) || requestsSubset(text,count:0) || contains(#"\b(?:их|them|these|those)\b"#)))
     }
 
     static func isPointingReply(_ text: String) -> Bool {

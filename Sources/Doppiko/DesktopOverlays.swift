@@ -874,11 +874,13 @@ final class GestureTrailRenderer {
     let layer = CALayer()
     private final class Stroke {
         let container = CALayer()
+        let particles = CAShapeLayer()
         let contrast = CAShapeLayer()
         let core = CAShapeLayer()
         var curves: [GestureTrailCurve] = []
         var animated = false
         init() {
+            container.addSublayer(particles)
             container.addSublayer(contrast)
             container.addSublayer(core)
             for shape in [contrast, core] {
@@ -944,12 +946,28 @@ final class GestureTrailRenderer {
                 stroke.contrast.shadowOffset = CGSize(width: 0, height: 0.5)
                 stroke.contrast.shadowPath = localPath?.copy(strokingWithWidth: 2.9, lineCap: .round, lineJoin: .round, miterLimit: 1)
                 stroke.core.strokeColor = NSColor(white: 0.98, alpha: 1).cgColor
-                stroke.core.lineWidth = 1.8
+                let dust = CGMutablePath()
+                for (i,curve) in chunk.curves.enumerated() where i % 3 == 0 {
+                    let angle = Double(chunk.id % 97) * 2.4 + Double(i)
+                    let x = curve.end.x - box.minX + CGFloat(cos(angle)) * 4
+                    let y = curve.end.y - box.minY + CGFloat(sin(angle)) * 4
+                    dust.addEllipse(in:CGRect(x:x,y:y,width:1.65,height:1.65))
+                }
+                stroke.particles.frame = stroke.container.bounds
+                stroke.particles.path = dust
+                stroke.particles.fillColor = NSColor(white:0.98,alpha:0.62).cgColor
+                stroke.particles.shadowColor = NSColor.black.cgColor
+                stroke.particles.shadowOpacity = 0.44
+                stroke.particles.shadowRadius = 2
+                stroke.particles.shadowOffset = CGSize(width:0,height:-1)
+                stroke.particles.shadowPath = dust
+                stroke.core.lineWidth = 1.35
                 stroke.core.shadowColor = NSColor.white.cgColor
                 stroke.core.shadowRadius = 3.5
                 stroke.core.shadowOffset = .zero
                 stroke.core.shadowPath = localPath?.copy(strokingWithWidth: 1.8, lineCap: .round, lineJoin: .round, miterLimit: 1)
             }
+            stroke.particles.isHidden = reducedMotion
             let glowOpacity: Float = reducedMotion ? 0 : 0.30
             if stroke.core.shadowOpacity != glowOpacity { stroke.core.shadowOpacity = glowOpacity }
             if animated {
