@@ -16,11 +16,26 @@ enum SelectedImageShareIntent {
         if contains(#"\b(?:из (?:папки|загрузок)|from (?:the |my )?(?:folder|downloads)|в finder|in finder|selected files|выделенные файлы)\b"#) { return false }
         let pixels = #"\b(?:скрин\p{L}*|сфот\p{L}*|сним(?:ок|к\p{L}*)|снимай|фот(?:о\p{L}*|к\p{L}*)|screenshots?|screen ?shots?|screen ?captures?)\b"#
         let indicated = #"\b(?:выдел\p{L}*|отме[тч]\p{L}*|обве[лд]\p{L}*|обво[дж]\p{L}*|показыва\p{L}*|показал\p{L}*|указа\p{L}*|курсором|selected|highlighted|circled|pointed|marked|onscreen)\b"#
-        let deictic = #"\b(?:вот|эти|этот|эту|этих|those|these|this)\b"#
+        let deictic = #"\b(?:вот|это|этим|эти|этот|эту|этих|those|these|this)\b"#
         let visible = #"\b(?:объект\p{L}*|здани\p{L}*|башн\p{L}*|дом\p{L}*|картин\p{L}*|изображени\p{L}*|на экране|building\p{L}*|objects?|towers?|pictures?|images?|on (?:my |the )?screen)\b"#
         let destination = contains(#"\b(?:в|через|via|in|on)\s+(?:telegram|телеграм\p{L}*|whatsapp|ватсап\p{L}*|signal|slack|discord|messages)\b"#)
         return contains(pixels) || contains(indicated) || (contains(deictic) && contains(visible))
-            || (hasPointerSelection && (bareDelivery(text) || destination || contains(#"\b(?:их|это|ему|ей|them|it|these|those|перв\p{L}*|втор\p{L}*|трет\p{L}*|четверт\p{L}*|first|second|third|fourth)\b"#)))
+            || (hasPointerSelection && (bareDelivery(text) || destination || contains(visible) || contains(#"\b(?:их|это|ему|ей|them|it|these|those|перв\p{L}*|втор\p{L}*|трет\p{L}*|четверт\p{L}*|first|second|third|fourth)\b"#)))
+    }
+
+    static func isPointingReply(_ text: String) -> Bool {
+        let words = text.lowercased().components(separatedBy:CharacterSet.letters.inverted).filter { !$0.isEmpty }
+        let vocabulary: Set<String> = ["ну","да","я","сейчас","показываю","показал","показала","вот","это","этот","эта","эту","эти","и","еще","ещё","объект","объекты","здание","здания","изображение","фото","тут","здесь","смотри","this","that","these","those","one","ones","here","and","look"]
+        return words.contains(where:{ ["вот","показываю","этот","эту","эти","this","that","these","those"].contains($0) }) && words.allSatisfy(vocabulary.contains)
+    }
+
+    static func caption(_ text: String) -> String? {
+        let pattern = #"(?:с\s+подписью|with\s+(?:the\s+|a\s+)?caption)\s*[:—-]?\s*(?:[«“"]([^»”"]+)[»”"]|([^\n]+))"#
+        guard let match = (try? NSRegularExpression(pattern:pattern,options:.caseInsensitive))?.firstMatch(in:text,range:NSRange(text.startIndex...,in:text)) else { return nil }
+        for i in [1,2] {
+            if let range = Range(match.range(at:i),in:text) { return String(text[range]).trimmingCharacters(in:.whitespaces) }
+        }
+        return nil
     }
 
     static func bareDelivery(_ request: String) -> Bool {

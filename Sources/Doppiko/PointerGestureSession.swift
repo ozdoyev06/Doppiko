@@ -133,15 +133,17 @@ extension PointerGestureGeometry {
         guard endIndex >= 5, endIndex < points.count else { return nil }
         let end = points[endIndex]
         var minX = end.x, maxX = end.x, minY = end.y, maxY = end.y
-        var length = CGFloat.zero
+        var length = CGFloat.zero, twiceArea = CGFloat.zero
         for start in stride(from: endIndex - 1, through: 0, by: -1) {
             let first = points[start], next = points[start + 1]
             minX = min(minX, first.x); maxX = max(maxX, first.x)
             minY = min(minY, first.y); maxY = max(maxY, first.y)
+            twiceArea += (first.x-end.x)*(next.y-end.y) - (next.x-end.x)*(first.y-end.y)
             length += hypot(first.x - next.x, first.y - next.y)
             guard endIndex - start >= 5, maxX - minX >= 5, maxY - minY >= 5 else { continue }
             let diagonal = hypot(maxX - minX, maxY - minY)
-            if hypot(first.x - end.x, first.y - end.y) <= max(5, diagonal * 0.30),
+            if hypot(first.x - end.x, first.y - end.y) <= max(5, diagonal * 0.18),
+               abs(twiceArea) > 0.30 * (maxX-minX) * (maxY-minY),
                length >= max(20, diagonal * 2.1) { return start...endIndex }
         }
         return nil

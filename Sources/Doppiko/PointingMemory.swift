@@ -16,7 +16,8 @@ struct PointingObservation: Codable {
         guard DesktopPermissions.screenGranted, !DesktopPermissions.screenLocked else { return nil }
         let point = CGPoint(x: region.bounds.midX, y: region.bounds.midY)
         let bounds = CGDisplayBounds(display)
-        let width = max(region.bounds.width * 1.18, 184), height = max(region.bounds.height * 1.18, 116)
+        let width = region.kind == .loop ? region.bounds.width + 8 : max(region.bounds.width * 1.18, 184)
+        let height = region.kind == .loop ? region.bounds.height + 8 : max(region.bounds.height * 1.18, 116)
         let crop = CGRect(x: point.x - width / 2, y: point.y - height / 2, width: width, height: height).integral.intersection(bounds)
         guard !crop.isEmpty, let stack = try? GuideWindow.list(excluding: GuideWindow.excludedPanels()),
               let source = GuideWindow.image(in: crop, windows: stack) else { return nil }

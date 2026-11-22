@@ -3,6 +3,16 @@ import XCTest
 @testable import Doppiko
 
 final class GestureTrailTests: XCTestCase {
+    func testGapBetweenObjectsDoesNotDrawADiagonalThroughTheDesktop() {
+        var trail = GestureTrail()
+        for (x,t) in [(0.0,0.0),(6,0.02),(260,0.30),(266,0.32)] {
+            trail.append(point:CGPoint(x:x,y:30),at:t)
+        }
+        let curves = trail.chunks(at:0.33).flatMap(\.curves)
+        XCTAssertFalse(curves.isEmpty)
+        XCTAssertTrue(curves.allSatisfy { abs($0.end.x - $0.start.x) <= 6 })
+    }
+
     func testInkLingersThenFadesContinuouslyAndExpires() {
         XCTAssertEqual(GestureTrail.opacity(age: 0), 1)
         XCTAssertEqual(GestureTrail.opacity(age: GestureTrail.linger), 1)

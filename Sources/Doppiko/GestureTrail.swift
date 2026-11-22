@@ -99,23 +99,37 @@ struct GestureTrail {
         // Straight end pieces keep the exact first and current pointer
         // positions. Interior quadratics stay inside each control triangle;
         // a sharp corner cannot cause a spline to overshoot a small target.
-        let firstMid = Self.midpoint(visible[0].point, visible[1].point)
-        add(GestureTrailCurve(start: visible[0].point,
-                              control: Self.midpoint(visible[0].point, firstMid), end: firstMid),
-            bornAt: visible[0].time)
-        if visible.count > 2 {
-            for index in 1..<(visible.count - 1) {
-                add(GestureTrailCurve(start: Self.midpoint(visible[index - 1].point, visible[index].point),
-                                      control: visible[index].point,
-                                      end: Self.midpoint(visible[index].point, visible[index + 1].point)),
-                    bornAt: visible[index].time)
+        func drawRun(_ visible: ArraySlice<GestureTrailSample>) {
+            let visible = Array(visible)
+            guard visible.count >= 2 else { return }
+            let firstMid = Self.midpoint(visible[0].point, visible[1].point)
+            add(GestureTrailCurve(start: visible[0].point,
+                                  control: Self.midpoint(visible[0].point, firstMid), end: firstMid),
+                bornAt: visible[0].time)
+            if visible.count > 2 {
+                for index in 1..<(visible.count - 1) {
+                    add(GestureTrailCurve(start: Self.midpoint(visible[index - 1].point, visible[index].point),
+                                          control: visible[index].point,
+                                          end: Self.midpoint(visible[index].point, visible[index + 1].point)),
+                        bornAt: visible[index].time)
+                }
+            }
+            let last = visible.count - 1
+            let finalMid = Self.midpoint(visible[last - 1].point, visible[last].point)
+            add(GestureTrailCurve(start: finalMid,
+                                  control: Self.midpoint(finalMid, visible[last].point), end: visible[last].point),
+                bornAt: visible[last].time)
+        }
+        var start = 0
+        for index in 1..<visible.count {
+            let previous = visible[index-1], next = visible[index]
+            let distance = hypot(next.point.x-previous.point.x,next.point.y-previous.point.y)
+            if distance > 160 || (next.time-previous.time > 0.22 && distance > 48) {
+                drawRun(visible[start..<index])
+                start = index
             }
         }
-        let last = visible.count - 1
-        let finalMid = Self.midpoint(visible[last - 1].point, visible[last].point)
-        add(GestureTrailCurve(start: finalMid,
-                              control: Self.midpoint(finalMid, visible[last].point), end: visible[last].point),
-            bornAt: visible[last].time)
+        drawRun(visible[start...])
         return groups.map {
             GestureTrailChunk(id: $0.id, born: Double($0.id) * Self.chunkDuration, curves: $0.curves)
         }

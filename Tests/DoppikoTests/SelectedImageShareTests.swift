@@ -132,6 +132,13 @@ final class SelectedImageShareTests: XCTestCase {
         XCTAssertThrowsError(try SelectedImageBatch(items:[box,near],source:marked) { _ in nil })
     }
 
+    func testDictatedWallpaperAndPointingReply() {
+        XCTAssertTrue(SelectedImageShareIntent.matches("Можешь отправить это изображение Марии"))
+        XCTAssertTrue(SelectedImageShareIntent.isPointingReply("Ну вот, я показываю. Вот этот, вот этот и вот этот."))
+        XCTAssertFalse(SelectedImageShareIntent.isPointingReply("Нет, вот этот удали"))
+        XCTAssertEqual(SelectedImageShareIntent.caption("с подписью «Вид с набережной»."),"Вид с набережной")
+    }
+
     @MainActor func testOriginalFilesRoundTripInOrderAndInvalidSelectionHasNoPartialEffects() throws {
         let fixture = try LocalImageChat()
         defer { fixture.cleanUp() }
@@ -164,6 +171,9 @@ final class SelectedImageShareTests: XCTestCase {
     static let search = ["x":14,"y":20,"width":125,"height":36]
     static let result = ["x":14,"y":85,"width":170,"height":36]
     static let header = ["x":275,"y":23,"width":170,"height":36]
+    static let captionBox = ["x":192,"y":298,"width":290,"height":38]
+    var attachmentCaption: String?
+    var sentCaption: String?
     static let composer = ["x":235,"y":368,"width":160,"height":40]
     static let send = ["x":516,"y":296,"width":84,"height":38]
     static let sourceBoxes = [["x":40,"y":70,"width":96,"height":72],["x":270,"y":130,"width":96,"height":72]]
@@ -227,6 +237,7 @@ final class SelectedImageShareTests: XCTestCase {
                     label(searchTerm,Self.result)
                     if duplicateSearchResult { label(searchTerm,["x":14,"y":145,"width":170,"height":36]) }
                 }
+                if !preview.isEmpty { label(attachmentCaption ?? "Caption",Self.captionBox) } else if let sentCaption { label(sentCaption,Self.captionBox) }
                 label(recipient,Self.header)
                 if preview.isEmpty { label("Message",Self.composer) } else { label("Send",Self.send) }
             }
@@ -236,6 +247,7 @@ final class SelectedImageShareTests: XCTestCase {
     var host: SelectedImageDelivery.Messenger {
         .init(pid:42,capture:{ try self.frame() },perform:{ command,_ in
             if command["action"] as? String == "type", let name = command["text"] as? String {
+                if !self.preview.isEmpty { self.attachmentCaption = name; return }
                 self.searchTerm = name
                 self.navigation.append("search " + name)
             } else if let x = command["x"] as? CGFloat, let y = command["y"] as? CGFloat,
@@ -248,7 +260,7 @@ final class SelectedImageShareTests: XCTestCase {
                 self.preview = try urls.map { try Data(contentsOf:$0) }
             } else if let x = command["x"] as? CGFloat, let y = command["y"] as? CGFloat, x > 515, y > 295 {
                 self.sendClicks += 1
-                if self.forwardsClicks { self.outgoing = self.preview; self.preview = [] }
+                if self.forwardsClicks { self.outgoing = self.preview; self.preview = []; self.sentCaption = self.attachmentCaption }
             }
         },afterApproval:{},pasteboard:board)
     }

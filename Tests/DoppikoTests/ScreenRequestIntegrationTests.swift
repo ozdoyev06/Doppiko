@@ -955,6 +955,59 @@ final class ScreenRequestIntegrationTests: XCTestCase {
     }
 
     @MainActor
+    func testWallpaperAttachmentsKeepCaptionThroughDestinationFollowup() async throws {
+        let chat = try LocalImageChat(count:3)
+        defer { chat.cleanUp() }
+        let source = try chat.source()
+        let replies = [
+            toolCall("prepare_images",["items":chat.sourceRegions,"recipient":"Test Contact"]),
+            toolCall("share_destination",["messenger":"Telegram"]),
+            toolCall("attach_images",["box":LocalImageChat.header,"composer":LocalImageChat.composer]),
+            toolCall("fill_caption",["box":LocalImageChat.captionBox,"boxes":chat.previewRegions]),
+            toolCall("submit_images",["box":LocalImageChat.send,"boxes":chat.previewRegions,"caption_box":LocalImageChat.captionBox]),
+            toolCall("verify_images",["box":LocalImageChat.header,"composer":LocalImageChat.composer,"boxes":chat.outgoingRegions,"caption_box":LocalImageChat.captionBox])]
+        try await withModel(replies:replies,capture:{ _ in source },sharingMessenger:{ _ in chat.host }) { model in
+            model.computerEnabled = true
+            model.send("Отправь эти три здания Test Contact с подписью «Hello skyline»")
+            await waitForShare(model) { !model.isBusy }
+            model.send("Telegram")
+            await waitForShare(model) { model.pendingApproval != nil }
+            XCTAssertTrue(model.pendingApproval?.contains("Hello skyline") == true)
+            model.approvePendingAction()
+            await waitForShare(model) { !model.isBusy }
+            XCTAssertNil(model.lastError)
+            XCTAssertEqual(chat.outgoing.count,3)
+            XCTAssertEqual(chat.sendClicks,1)
+            XCTAssertEqual(chat.sentCaption,"Hello skyline")
+        }
+    }
+
+    @MainActor
+    func testRepeatedPointingContinuesPendingShareWithoutRepeatingTheSendVerb() async throws {
+        let chat = try LocalImageChat(count:3)
+        defer { chat.cleanUp() }
+        let source = try chat.source()
+        let draft = toolCall("prepare_images",["items":chat.sourceRegions,"recipient":"Test Contact"])
+        let refresh = toolCall("share_destination",["recipient":"Test Contact"])
+        let messenger = toolCall("share_destination",["messenger":"Telegram"])
+        let paste = toolCall("attach_images",["box":LocalImageChat.header,"composer":LocalImageChat.composer])
+        try await withModel(replies:[draft,refresh,messenger,paste],capture:{ _ in source },sharingMessenger:{ _ in chat.host }) { model in
+            model.computerEnabled = true
+            model.send("Отправь эти три изображения Test Contact")
+            await waitForShare(model) { !model.isBusy }
+            model.send("Ну вот, я показываю. Вот этот, вот этот и вот этот.")
+            await waitForShare(model) { !model.isBusy }
+            XCTAssertTrue(model.messages.last?.text.contains("Test Contact") == true)
+            model.send("Telegram")
+            await waitForShare(model) { model.pendingApproval != nil }
+            XCTAssertEqual(model.shareApprovalImages.count,3)
+            XCTAssertEqual(chat.sendClicks,0)
+            model.rejectPendingAction()
+            await waitForShare(model) { !model.isBusy }
+        }
+    }
+
+    @MainActor
     func testAdditionalPointerSelectionsArrivingDuringPlanningAreKeptAsOriginalAttachments() async throws {
         let chat = try LocalImageChat()
         defer { chat.cleanUp() }

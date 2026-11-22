@@ -225,6 +225,7 @@ final class AppModel: ObservableObject {
     }
     @Published var pendingApproval: String?
     @Published private(set) var shareApprovalImages: [ShareImage] = []
+    private var pendingShareDirection: (thread: UUID, text: String)?
     private var pendingImageShare: ImageShareDraft?
     private let sharingMessenger: (@MainActor (String) async throws -> SelectedImageDelivery.Messenger)?
     @Published var permissionStatus = "Checking permissions"
@@ -377,7 +378,7 @@ final class AppModel: ObservableObject {
     private func storeSelection(_ numbers: [Int]) {
         if !pointingMemory.setSelection(numbers,thread:pointingThread) { reportSelectionStorageError() }
         selectedObjectIDs = numbers
-        pendingImageShare = nil
+        if !isBusy { pendingImageShare = nil; pendingShareDirection = nil }
     }
 
     private func reportSelectionStorageError() {
@@ -740,6 +741,7 @@ final class AppModel: ObservableObject {
             }
         }
         var draft = try await prepareCurrentSelection()
+        draft.caption = SelectedImageShareIntent.caption(text) ?? pending?.caption
         // Cursor travel across the destination app must never enter the attachment set.
         desktop.stopObservingConversationPointer()
         if !draft.preparedObjects.isEmpty {
@@ -832,6 +834,7 @@ final class AppModel: ObservableObject {
                 try self.check(token)
                 self.shareApprovalImages = batch.images
                 defer { if self.operationID == token { self.shareApprovalImages = [] } }
+                self.pendingShareDirection = nil
                 let approved = await self.confirm(prompt)
                 try self.check(token)
                 return approved
@@ -859,11 +862,17 @@ final class AppModel: ObservableObject {
         let latest = text.components(separatedBy: "The user interrupted. Inspect the current state before continuing and follow their latest direction: ").last ?? text
         let selectionMode = ScreenObjectSelection.mode(latest)
         let currentGesture = pointingMemory.count(pointingThread) >= firstPointInTurn || snapshot?.gestureRegions.isEmpty == false
-        let share = SelectedImageShareIntent.matches(latest,hasPointerSelection:currentGesture || !selectedObjectIDs.isEmpty)
+        let direction = pendingShareDirection.flatMap { $0.thread == pointingThread ? $0.text : nil }
+        let pointingReply = (currentGesture || !selectedObjectIDs.isEmpty) && direction != nil && SelectedImageShareIntent.isPointingReply(latest)
+        let deliveryRequest = pointingReply ? (direction ?? latest) : latest
+        let share = pointingReply || SelectedImageShareIntent.matches(latest,hasPointerSelection:currentGesture || !selectedObjectIDs.isEmpty)
         let existingDraft = pendingImageShare
         pendingImageShare = nil
-        let resumingShare = selectionMode == nil && existingDraft?.thread == pointingThread && !currentGesture
+        let resumingShare = !pointingReply && selectionMode == nil && existingDraft?.thread == pointingThread && (!share || !currentGesture)
             && (!share || SelectedImageShareIntent.usesSavedSelection(latest) && !SelectedImageShareIntent.requestsSubset(latest,count:selectedObjectIDs.count)) && SelectedImageShareIntent.canAnswerDestination(latest)
+        if share { pendingShareDirection = (pointingThread,deliveryRequest) }
+        else if resumingShare, let direction { pendingShareDirection = (pointingThread,direction + "\n" + latest) }
+        else { pendingShareDirection = nil }
         if share || resumingShare || selectionMode != nil {
             operationTask = Task { [weak self] in
                 guard let self else { return }
@@ -902,7 +911,7 @@ final class AppModel: ObservableObject {
                     }
                     let answer: String
                     if share || resumingShare {
-                        answer = try await self.shareSelectedImages(latest,snapshot:selectionMode == nil ? snapshot : nil,pending:resumingShare ? existingDraft : nil,trackNewGestures:selectionMode == nil,token:token)
+                        answer = try await self.shareSelectedImages(deliveryRequest,snapshot:selectionMode == nil ? snapshot : nil,pending:resumingShare ? existingDraft : nil,trackNewGestures:selectionMode == nil,token:token)
                     } else {
                         let count = String(self.selectedObjectIDs.count)
                         answer = self.ui("Selection saved (" + count + ").", "В подборке " + count + ".")
@@ -2316,7 +2325,7 @@ final class AppModel: ObservableObject {
         finishOperation(token)
     }
 
-    func stop() { pendingImageShare = nil; invalidateOperation(); taskDetail = ui("Stopped", "Остановлено") }
+    func stop() { pendingShareDirection = nil; pendingImageShare = nil; invalidateOperation(); taskDetail = ui("Stopped", "Остановлено") }
     func cancel() { stop() }
     func finishSpeaking() { if mode == .speaking { invalidateOperation() } }
     func runAgentDemo() { send(draft.isEmpty ? "Что находится рядом с моим курсором?" : draft) }
@@ -2875,6 +2884,8 @@ final class AppModel: ObservableObject {
     }
     func openSession(_ session: Conversation, showCompanion: Bool = true) {
         guard sessions.contains(where: { $0.id == session.id }) else { return }
+        pendingShareDirection = nil
+        pendingImageShare = nil
         invalidateOperation()
         guard let stored = sessions.first(where: { $0.id == session.id }) else { return }
         if activeConversationID == nil { pointingMemory.remove(draftPointingThread) }
