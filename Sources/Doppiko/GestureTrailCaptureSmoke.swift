@@ -82,21 +82,10 @@ enum GestureTrailCaptureSmoke {
             try await Task.sleep(nanoseconds: 80_000_000)
             guard let cleared = CGDisplayCreateImage(displayID) else { throw SmokeError.capture }
             let pixelsCleared = try brightness(cleared, at: pointer, displayBounds: bounds) < 0.25
-            let memory = PointingMemory(root: nil), thread = UUID()
-            desktop.onPointed = { item in memory.append(item, thread: thread) }
-            desktop.beginPointing()
-            for target in [point(0.25, 0.45), point(0.50, 0.45), point(0.75, 0.45)] {
-                pointer = target
-                try await Task.sleep(for: .milliseconds(690))
-            }
-            desktop.endPointing()
-            let remembered = memory.count(thread)
-            let archived = memory.page(thread: thread, from: 1)
-            let keptHoverImages = remembered == 3 && archived?.sheet != nil && archived?.summary.contains("#3 hover") == true
-            let passed = keptHoverImages && alignedWithPointer && fadingAfterRelease && excludedFromModelImage && capturePreservedFade
+            let passed = alignedWithPointer && fadingAfterRelease && excludedFromModelImage && capturePreservedFade
                 && cursorGeometryMatches && visibleAgain && stoppedImmediately && pixelsCleared
             return report(passed, reason: passed ? "compositor_and_clean_capture_verified" : "pixel_verification_failed",
-                          fields: ["rememberedObjects": remembered, "keptHoverImages": keptHoverImages, "alignedWithPointer": alignedWithPointer, "endpointVisible": endpoint > 0.50,
+                          fields: ["alignedWithPointer": alignedWithPointer, "endpointVisible": endpoint > 0.50,
                                    "mirrorClear": mirrored < 0.25,
                                    "fadingAfterRelease": fadingAfterRelease, "excludedFromModelImage": excludedFromModelImage,
                                    "capturePreservedFade": capturePreservedFade, "cursorGeometryMatches": cursorGeometryMatches,
@@ -105,43 +94,6 @@ enum GestureTrailCaptureSmoke {
                                    "seconds": ProcessInfo.processInfo.systemUptime - started])
         } catch is CancellationError { return report(false, reason: "cancelled") }
         catch { return report(false, reason: "capture_or_pixel_read_failed") }
-    }
-
-    /// Opt-in live regression: every pixel is drawn in memory. The nonce never appears in text sent to the model.
-    static func verifyArchivedVision() async -> Int32 {
-        guard KeychainStore.containsKey() else { return report(false, reason: "missing_key") }
-        let ledger = BudgetLedger.shared, before = ledger.estimatedSpent
-        let previous = ledger.taskLimit, enabled = ledger.taskLimitEnabled
-        ledger.taskLimit = min(previous, 0.025); ledger.taskLimitEnabled = true
-        defer { ledger.taskLimit = previous; ledger.taskLimitEnabled = enabled }
-        ledger.beginTask()
-        let memory = PointingMemory(root: nil), thread = UUID()
-        var answer = ""
-        for index in 1...12 {
-            let code = String(Int.random(in: 100_000...999_999))
-            if index == 10 { answer = code }
-            let tile = NSImage(size: CGSize(width: 230, height: 110), flipped: false) { rect in
-                NSColor.white.setFill(); NSBezierPath(rect: rect).fill()
-                (code as NSString).draw(at: CGPoint(x: 18, y: 26),
-                    withAttributes: [.foregroundColor: NSColor.black, .font: NSFont.monospacedDigitSystemFont(ofSize: 43, weight: .medium)])
-                return true
-            }
-            let jpeg = tile.tiffRepresentation.flatMap(NSBitmapImageRep.init(data:))?.representation(using: .jpeg, properties: [:])
-            guard let jpeg else { return report(false, reason: "synthetic_tile_failed") }
-            memory.append(.init(kind: .hover, time: Date(), displayID: 1, area: .zero, label: "", jpeg: jpeg), thread: thread)
-        }
-        guard let page = memory.page(thread: thread, from: 7) else { return report(false, reason: "missing_page") }
-        do {
-            let response = try await OpenAIClient().respond(input: [page.message,
-                ["role": "user", "content": "Read the six digits in tile #10 of my earlier pointing memory. Reply with only those six digits."]],
-                reasoningEffort: "low", maxOutputTokens: 512, responseTimeout: 30)
-            let correct = response.text.trimmingCharacters(in: .whitespacesAndNewlines) == answer
-            return report(correct, reason: correct ? "archived_visual_object_verified" : "wrong_object_or_code",
-                          fields: ["rememberedObjects": memory.count(thread), "requestedObject": 10, "estimatedUSD": ledger.estimatedSpent - before,
-                                   "apiUsed": true, "userScreenUsed": false])
-        } catch {
-            return report(false, reason: "verification_request_failed", fields: ["errorCode": (error as NSError).code])
-        }
     }
 
     private enum SmokeError: Error { case capture, decode, pixels }

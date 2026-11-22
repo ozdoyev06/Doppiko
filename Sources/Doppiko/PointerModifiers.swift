@@ -7,8 +7,8 @@ enum PointerModifiers {
     static func parse(_ value: Any?) throws -> [String] {
         guard let value, !(value is NSNull) else { return [] }
         guard let values = value as? [String], values.count <= 4 else { throw ComputerUseError.invalidArguments }
-        let aliases = ["COMMAND": "CMD", "META": "CMD", "SUPER": "CMD", "CONTROL": "CTRL", "OPTION": "ALT", "⌘": "CMD", "⌥": "ALT", "⇧": "SHIFT", "⌃": "CTRL", "CTRL_L": "CTRL", "SHIFT_L": "SHIFT", "ALT_L": "ALT", "SUPER_L": "CMD"]
-        let normalized = values.map { $0.trimmingCharacters(in:.whitespacesAndNewlines).uppercased() }.map { aliases[$0] ?? $0 }
+        let aliases = ["COMMAND": "CMD", "META": "CMD", "SUPER": "CMD", "CONTROL": "CTRL", "OPTION": "ALT"]
+        let normalized = values.map { aliases[$0.uppercased()] ?? $0.uppercased() }
         guard normalized.allSatisfy({ ["CMD", "CTRL", "ALT", "SHIFT"].contains($0) }),
               Set(normalized).count == normalized.count else { throw ComputerUseError.unsupportedAction }
         return normalized

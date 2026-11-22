@@ -277,10 +277,9 @@ struct MainView: View {
                 HStack {
                     Text(String(format: "≈ $%.3f", model.spentUSD)).font(DoppikoTheme.font(17, weight: .medium))
                     Spacer()
-                    Text(model.spendingLimitsEnabled ? model.ui("Budget", "Бюджет") + String(format: " $%.2f", model.budgetLimitUSD) : model.ui("No local limit", "Без локального лимита"))
+                    Text(model.ui("Budget", "Бюджет") + String(format: " $%.2f", model.budgetLimitUSD))
                         .font(DoppikoTheme.font(11)).foregroundStyle(DoppikoTheme.muted)
                 }
-                Toggle(model.ui("Limit spending in Doppiko", "Ограничивать расходы в Doppiko"), isOn: Binding(get: { model.spendingLimitsEnabled }, set: model.setSpendingLimitsEnabled))
                 Text(model.ui("Local estimate, not your OpenAI balance.", "Локальная оценка, не баланс OpenAI."))
                     .font(DoppikoTheme.font(10)).foregroundStyle(DoppikoTheme.tertiary)
             }
@@ -416,19 +415,6 @@ struct LiveTaskStatus: View {
             }
             if let approval = model.pendingApproval {
                 VStack(alignment: .leading, spacing: 12) {
-                    if !model.shareApprovalImages.isEmpty {
-                        ScrollView(.horizontal) {
-                            LazyHStack(spacing: 6) {
-                                ForEach(model.shareApprovalImages.indices, id: \.self) { index in
-                                    if let image = NSImage(data: model.shareApprovalImages[index].bytes) {
-                                        Image(nsImage: image).resizable().scaledToFit().frame(height: 56)
-                                            .clipShape(RoundedRectangle(cornerRadius: 6))
-                                            .accessibilityLabel(model.ui("Image \(index + 1)", "Снимок \(index + 1)"))
-                                    }
-                                }
-                            }
-                        }
-                    }
                     Text(approval).font(DoppikoTheme.font(13)).fixedSize(horizontal: false, vertical: true)
                     HStack(spacing: 10) {
                         Button(model.ui("Allow", "Разрешить")) { model.approvePendingAction() }.buttonStyle(DoppikoButtonStyle(primary: true))
@@ -436,7 +422,7 @@ struct LiveTaskStatus: View {
                     }
                 }.padding(.vertical, 8)
             }
-            if let error = model.lastError, model.messages.last?.role != .assistant || model.messages.last?.text != model.runtimeCopy(error) {
+            if let error = model.lastError {
                 Text(model.runtimeCopy(error)).font(DoppikoTheme.font(12)).foregroundStyle(DoppikoTheme.muted)
                     .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
             }

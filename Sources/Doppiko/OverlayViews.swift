@@ -137,7 +137,6 @@ struct ChatComposer: View {
     var expandedInput = false
     var autofocus = true
     @FocusState private var inputFocused: Bool
-    @State private var showingObjects = false
     private var sendLabel: String {
         if model.mode == .listening { return model.ui("Send recording", "Отправить запись") }
         return stopAction ? model.ui("Stop", "Остановить") : model.ui("Send", "Отправить")
@@ -158,26 +157,6 @@ struct ChatComposer: View {
                            size: 30) {
                     if model.mode == .listening { model.stop() }
                     else { model.startListening(autoFinish: false) }
-                }
-                IconButton(symbol: "viewfinder", label: model.ui("Select screen objects", "Выбрать объекты на экране"), size: 30) {
-                    model.pickScreenObjects()
-                }
-                .disabled(model.isBusy)
-                if !model.selectedObjectIDs.isEmpty || model.archivedObjectCount > 0 {
-                    Button { showingObjects.toggle() } label: {
-                        HStack(spacing: 5) {
-                            if let number = model.selectedObjectIDs.first, let image = model.objectThumbnail(number) {
-                                Image(nsImage:image).resizable().scaledToFill().frame(width:25,height:20).clipShape(RoundedRectangle(cornerRadius:4))
-                            } else { Image(systemName:"rectangle.stack") }
-                            Text(String(model.selectedObjectIDs.count)).monospacedDigit()
-                        }
-                        .font(DoppikoTheme.font(12)).padding(.horizontal,7).frame(height:26)
-                        .background(DoppikoTheme.ink.opacity(0.07),in:Capsule())
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel(model.ui("Selected objects","Выбранные объекты") + " " + String(model.selectedObjectIDs.count))
-                    .help(model.ui("Review selected objects","Посмотреть выбранные объекты"))
-                    .popover(isPresented:$showingObjects) { ObjectSelectionList(model:model) }
                 }
                 if expandedInput { VoiceShortcutKeys(chord: model.activationChord) }
                 Spacer(minLength: 8)
@@ -204,61 +183,6 @@ struct ChatComposer: View {
         .onAppear { if autofocus { inputFocused = true } }
         .onChange(of: model.isConversationVisible) { _, visible in if visible && autofocus { inputFocused = true } }
         .onChange(of: autofocus) { _, focus in if focus { inputFocused = true } }
-    }
-}
-
-private struct ObjectSelectionList: View {
-    @ObservedObject var model: AppModel
-    @State private var archive = false
-    @State private var page = 0
-    private let pageSize = 12
-
-    private var numbers: [Int] {
-        if !archive { return model.selectedObjectIDs }
-        let last = model.archivedObjectCount - page * pageSize
-        return last > 0 ? Array((max(1,last-pageSize+1)...last).reversed()) : []
-    }
-
-    var body: some View {
-        VStack(alignment:.leading,spacing:10) {
-            Picker("",selection:$archive) {
-                Text(model.ui("Selected","Выбрано") + " (" + String(model.selectedObjectIDs.count) + ")").tag(false)
-                Text(model.ui("History","История")).tag(true)
-            }.labelsHidden().pickerStyle(.segmented)
-            if numbers.isEmpty {
-                Text(model.ui("Select objects with the frame button or point while speaking.","Выберите объекты кнопкой с рамкой или покажите курсором во время речи."))
-                    .font(.callout).foregroundStyle(.secondary)
-            } else {
-                ScrollView {
-                    LazyVGrid(columns:[GridItem(.adaptive(minimum:72),spacing:8)],spacing:8) {
-                        ForEach(numbers,id: \.self) { number in
-                            Button {
-                                model.toggleSelectedObject(number)
-                            } label: {
-                                ZStack(alignment:.bottomLeading) {
-                                    if let image = model.objectThumbnail(number) {
-                                        Image(nsImage:image).resizable().scaledToFit()
-                                    }
-                                    HStack(spacing:2) {
-                                        if model.selectedObjectIDs.contains(number) { Image(systemName:"checkmark") }
-                                        Text("#" + String(number)).monospacedDigit()
-                                    }.font(.caption2).padding(3).foregroundStyle(.white).background(.black.opacity(0.72),in:RoundedRectangle(cornerRadius:4))
-                                }.frame(maxWidth:.infinity).frame(height:58).background(.secondary.opacity(0.08),in:RoundedRectangle(cornerRadius:6))
-                            }.buttonStyle(.plain).disabled(model.isBusy)
-                             .accessibilityLabel((model.selectedObjectIDs.contains(number) ? model.ui("Remove object","Убрать объект") : model.ui("Add object","Добавить объект")) + " " + String(number))
-                        }
-                    }
-                }.frame(height:min(190,CGFloat((numbers.count+2)/3)*66))
-                if archive, model.archivedObjectCount > pageSize {
-                    HStack {
-                        Button { page -= 1 } label: { Image(systemName:"chevron.left") }.disabled(page == 0)
-                        Spacer()
-                        Button { page += 1 } label: { Image(systemName:"chevron.right") }.disabled((page+1) * pageSize >= model.archivedObjectCount)
-                    }
-                }
-            }
-        }.padding(14).frame(width:278)
-        .onAppear { archive = model.selectedObjectIDs.isEmpty }
     }
 }
 

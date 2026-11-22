@@ -14,21 +14,21 @@ enum MultiGestureCaptureSmoke {
         var buildings: [CGRect] {
             let margin: CGFloat = 38
             let gap: CGFloat = 44
-            let width = (bounds.width - margin * 2 - gap * 2) / 3
-            return (0..<3).map { CGRect(x:margin + CGFloat($0)*(width+gap),y:38,width:width,height:bounds.height-76) }
+            let width = (bounds.width - margin * 2 - gap) / 2
+            return [CGRect(x: margin, y: 38, width: width, height: bounds.height - 76),
+                    CGRect(x: margin + width + gap, y: 38, width: width, height: bounds.height - 76)]
         }
         override func draw(_ dirtyRect: NSRect) {
             NSColor(srgbRed: 0.055, green: 0.055, blue: 0.055, alpha: 1).setFill()
             bounds.fill()
             let colors = [NSColor(srgbRed: 0.90, green: 0.20, blue: 0.12, alpha: 1),
-                          NSColor(srgbRed: 0.08, green: 0.45, blue: 0.90, alpha: 1),
-                          NSColor(srgbRed: 0.10, green: 0.80, blue: 0.23, alpha: 1)]
+                          NSColor(srgbRed: 0.08, green: 0.45, blue: 0.90, alpha: 1)]
             for (index, rect) in buildings.enumerated() {
                 colors[index].setFill()
                 NSBezierPath(roundedRect: rect, xRadius: 20, yRadius: 20).fill()
                 let paragraph = NSMutableParagraphStyle()
                 paragraph.alignment = .center
-                let title = ["Building A","Building B","Building C"][index]
+                let title = index == 0 ? "Building A" : "Building B"
                 (title as NSString).draw(in: CGRect(x: rect.minX + 10, y: rect.midY - 20,
                     width: rect.width - 20, height: 48), withAttributes: [
                         .font: NSFont.systemFont(ofSize: 34, weight: .medium),
@@ -72,7 +72,7 @@ enum MultiGestureCaptureSmoke {
         let frame = CGRect(x: available.minX, y: available.minY,
                            width: available.width, height: max(260, available.height - 24))
         let window = NSWindow(contentRect: frame, styleMask: [.titled], backing: .buffered, defer: false)
-        window.title = "Doppiko · Three-object gesture check"
+        window.title = "Doppiko · Two-object gesture check"
         window.isReleasedWhenClosed = false
         window.level = .floating
         window.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
@@ -98,8 +98,6 @@ enum MultiGestureCaptureSmoke {
         }
         var fixturePoint = point(object: 0, index: 0)
         let desktop = DesktopController(pointerProvider: { fixturePoint })
-        let points = PointingMemory(root:nil), thread = UUID()
-        desktop.onPointed = { item in points.append(item,thread:thread) }
         desktop.failSafeEnabled = false
         desktop.reducedMotion = true
         defer {
@@ -128,8 +126,8 @@ enum MultiGestureCaptureSmoke {
             fixture.displayIfNeeded()
             try await Task.sleep(nanoseconds: 100_000_000)
             desktop.beginPointing()
-            stage = "three_circles"
-            for object in centers.indices {
+            stage = "two_circles"
+            for object in 0..<2 {
                 for index in 0...40 {
                     try Task.checkCancellation()
                     fixturePoint = point(object: object, index: index)
@@ -156,7 +154,7 @@ enum MultiGestureCaptureSmoke {
                         y: (global.y - snapshot.displayBounds.minY) / snapshot.displayBounds.height * CGFloat(snapshot.height))
             }
             let expected = centers.map(imagePoint)
-            let ordered = snapshot.gestureRegions.count == centers.count && centers.indices.allSatisfy { index in
+            let ordered = snapshot.gestureRegions.count >= 2 && (0..<2).allSatisfy { index in
                 let rect = snapshot.gestureRegions[index].bounds
                 return hypot(rect.midX - expected[index].x, rect.midY - expected[index].y)
                     < max(12, radius * 0.30 * CGFloat(snapshot.width) / snapshot.displayBounds.width)
@@ -166,8 +164,8 @@ enum MultiGestureCaptureSmoke {
                 ["x": $0.bounds.minX, "y": $0.bounds.minY, "width": $0.bounds.width, "height": $0.bounds.height]
             }
             let prompt = snapshot.gestureDescription
-            let allNamed = centers.indices.allSatisfy { prompt.contains("Object " + String($0+1) + ":") }
-            fields["promptIncludesAllObjects"] = allNamed
+            let bothNamed = prompt.contains("Object 1:") && prompt.contains("Object 2:")
+            fields["promptIncludesBothObjects"] = bothNamed
             stage = "actual_crop_pixels"
             let crops = Array(snapshot.allFocusImages.prefix(2))
             let colors = try crops.map { try colorCounts($0.data) }
@@ -176,19 +174,7 @@ enum MultiGestureCaptureSmoke {
             fields["cropColorCounts"] = colors.map { ["red": $0.red, "blue": $0.blue, "pixels": $0.total] }
             fields["actualDistinctPanelColors"] = distinct
             fields["cropObjectIndices"] = crops.map(\.objectIndices)
-            guard points.count(thread) == centers.count else { throw DesktopError.captureFailed }
-            let ids = centers.indices.map { $0+1 }
-            points.setSelection(ids,thread:thread)
-            let local = SelectedImageDelivery(plan:{ _,_,_ in throw DesktopError.captureFailed },language:.english)
-            let draft = try await local.prepare(request:"send them",thread:thread,source:nil,points:points,first:ids.count+1,pending:nil)
-            let originals = try draft.batch.images.map { try colorCounts($0.bytes) }
-            let verified = originals.count == 3 && originals[0].redFraction > 0.55 && originals[1].blueFraction > 0.55 && originals[2].green > originals[2].total/2
-            fields["independentSavedOriginals"] = draft.batch.images.count
-            fields["threeOriginalColorsVerified"] = verified
-            stage = "manual_selection"
-            let manual = try manualSelection(frame:snapshot,screen:screen,centers:expected)
-            fields["manualFramesVerified"] = manual
-            fields["passed"] = manual && ordered && allNamed && verified && crops.count == 2 && distinct
+            fields["passed"] = ordered && bothNamed && crops.count == 2 && distinct
                 && crops[0].objectIndices == [1] && crops[1].objectIndices == [2]
             fields["stage"] = "completed"
         } catch {
@@ -199,37 +185,9 @@ enum MultiGestureCaptureSmoke {
         return report(fields)
     }
 
-    /// Exercise the actual AppKit picker. Events are delivered only to our own test view.
-    private static func manualSelection(frame: DesktopSnapshot, screen: NSScreen, centers: [CGPoint]) throws -> Bool {
-        var result: Result<[PointingObservation],Error>?
-        let picker = ScreenRegionPicker(language:.english) { result = $0 }
-        try picker.present(screens:[(screen,frame)])
-        defer { if result == nil { picker.cancel() } }
-        guard let window = NSApp.windows.first(where:{ $0.identifier?.rawValue == "DoppikoRegionPicker" && $0.isVisible }),
-              let view = window.contentView else { return false }
-        for center in centers {
-            let scale = CGSize(width:view.bounds.width/CGFloat(frame.width),height:view.bounds.height/CGFloat(frame.height))
-            for (type,offset) in [(NSEvent.EventType.leftMouseDown,CGFloat(-32)),(.leftMouseDragged,32),(.leftMouseUp,32)] {
-                let point = view.convert(CGPoint(x:(center.x+offset)*scale.width,y:(center.y+offset)*scale.height),to:nil)
-                guard let event = NSEvent.mouseEvent(with:type,location:point,modifierFlags:[],timestamp:0,windowNumber:window.windowNumber,context:nil,eventNumber:1,clickCount:1,pressure:1) else { return false }
-                switch type {
-                case .leftMouseDown: view.mouseDown(with:event)
-                case .leftMouseDragged: view.mouseDragged(with:event)
-                default: view.mouseUp(with:event)
-                }
-            }
-        }
-        guard let enter = NSEvent.keyEvent(with:.keyDown,location:.zero,modifierFlags:[],timestamp:0,windowNumber:window.windowNumber,context:nil,characters:"\r",charactersIgnoringModifiers:"\r",isARepeat:false,keyCode:36) else { return false }
-        view.keyDown(with:enter)
-        let objects = try result?.get() ?? []
-        let colors = try objects.compactMap(\.jpeg).map(colorCounts)
-        return colors.count == 3 && colors[0].redFraction > 0.45 && colors[1].blueFraction > 0.45 && colors[2].green > colors[2].total/2
-    }
-
     private struct ColorCounts {
         let red: Int
         let blue: Int
-        let green: Int
         let total: Int
         var redFraction: Double { Double(red) / Double(max(1, total)) }
         var blueFraction: Double { Double(blue) / Double(max(1, total)) }
@@ -250,15 +208,14 @@ enum MultiGestureCaptureSmoke {
             return true
         }
         guard rendered else { throw NSError(domain: "Doppiko.MultiGestureCheck", code: 2) }
-        var red = 0, blue = 0, green = 0, total = 0
+        var red = 0, blue = 0, total = 0
         for offset in stride(from: 0, to: pixels.count, by: 4 * 3) {
             let r = Int(pixels[offset]), g = Int(pixels[offset + 1]), b = Int(pixels[offset + 2])
             if r > 110, r * 10 > g * 15, r * 10 > b * 18 { red += 1 }
             if b > 110, b * 10 > r * 15, b * 10 > g * 13 { blue += 1 }
-            if g > 110, g * 10 > r * 15, g * 10 > b * 15 { green += 1 }
             total += 1
         }
-        return .init(red:red,blue:blue,green:green,total:total)
+        return .init(red: red, blue: blue, total: total)
     }
 
     private static func report(_ original: [String: Any]) -> Int32 {

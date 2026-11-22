@@ -30,21 +30,15 @@ enum GuideCardLayout {
 @MainActor
 final class GuideCardPager: ObservableObject {
     @Published private(set) var images: [NSImage]
-    @Published private(set) var article: GuideArticle?
-    private(set) var references: [GuideReferencePhoto] = []
-    var currentPhoto: GuideReferencePhoto? { index < references.count ? references[index] : nil }
-    private var userPaged = false
-    func showArticle(_ value: GuideArticle) { article = value }
+    private(set) var reference: GuideReferencePhoto?
     @Published private(set) var index = 0
     init(images: [NSImage]) { self.images = images }
     func append(_ photo: GuideReferencePhoto) {
-        guard !references.contains(where: { $0.source == photo.source }), let image = NSImage(data: photo.data) else { return }
-        let slot = references.count
-        references.append(photo)
-        images.insert(image, at: slot)
-        if userPaged, index >= slot { index += 1 }
+        guard reference == nil, let image = NSImage(data: photo.data) else { return }
+        reference = photo
+        images.append(image)
     }
-    func move(_ delta: Int) { userPaged = true; index = min(max(0, index + delta), max(0, images.count - 1)) }
+    func move(_ delta: Int) { index = min(max(0, index + delta), max(0, images.count - 1)) }
 }
 
 private struct GuideCardView: View {
@@ -83,25 +77,20 @@ private struct GuideCardView: View {
             }
             ScrollView {
                 VStack(alignment: .leading, spacing: 5) {
-                    if pager.article != nil || !stop.title.isEmpty {
-                        Text(verbatim: pager.article?.title ?? stop.title).font(.system(size: 16, weight: .semibold))
+                    if !stop.title.isEmpty {
+                        Text(verbatim: stop.title).font(.system(size: 16, weight: .semibold))
                     }
-                    Text(verbatim: pager.article?.extract ?? stop.detail).font(.system(size: 13.5)).lineSpacing(2)
+                    Text(verbatim: stop.detail).font(.system(size: 13.5)).lineSpacing(2)
                         .foregroundStyle(.white.opacity(0.9))
-                    if let article = pager.article {
-                        HStack(spacing: 8) {
-                            Link(language.text("Wikipedia ↗", "Википедия ↗"), destination: article.source)
-                            Link("CC BY-SA 4.0", destination: GuideArticle.license)
-                        }
-                        .font(.system(size: 11, weight: .medium)).foregroundStyle(.secondary)
-                    }
-                    if let photo = pager.currentPhoto {
-                        HStack(spacing: 6) {
-                            Link(photo.artist, destination: photo.source).lineLimit(1)
-                            if let license = photo.licenseURL {
-                                Link(photo.license, destination: license)
-                            } else { Text(verbatim: photo.license) }
-                        }.font(.system(size: 10.5)).foregroundStyle(.secondary).help(photo.attribution)
+                    if pager.index == pager.images.count - 1, let photo = pager.reference {
+                        Button {
+                            NSPasteboard.general.clearContents()
+                            NSPasteboard.general.setString(photo.attribution, forType: .string)
+                        } label: {
+                            Label(photo.artist + " · " + photo.license, systemImage: "doc.on.doc")
+                                .font(.system(size: 11)).foregroundStyle(.secondary)
+                        }.buttonStyle(.plain)
+                            .help(language.text("Copy photo source and license", "Скопировать источник фото и лицензию"))
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading).padding(13)
@@ -141,7 +130,7 @@ final class GuideCard {
             throw DesktopError.invalidCoordinates
         }
         let target = CGRect(x: stop.subject.minX, y: height - stop.subject.maxY, width: stop.subject.width, height: stop.subject.height)
-        let rect = GuideCardLayout.frame(at: tip, avoiding: target, size: CGSize(width: 292, height: 300), visible: display.visibleFrame)
+        let rect = GuideCardLayout.frame(at: tip, avoiding: target, size: CGSize(width: 276, height: 258), visible: display.visibleFrame)
         let images = stop.imageRects.compactMap { source.cropping(to: $0) }.map { NSImage(cgImage: $0, size: .zero) }
         guard !images.isEmpty else { throw DesktopError.captureFailed }
         let pager = GuideCardPager(images: images)

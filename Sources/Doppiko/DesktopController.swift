@@ -73,15 +73,9 @@ final class DesktopController: ObservableObject {
     private var pointResultLease = AICursorPointResultLease()
     private var stopped = false
     private var pointerModifiers: CGEventFlags = []
-    private var heldMovement = HeldPointerMovement()
     private var pointingStart: TimeInterval = 0
     private var globalTrail: [(point: CGPoint, time: TimeInterval)] = []
     private var gestureSession = PointerGestureSession()
-    var onPointed: ((PointingObservation) -> Void)?
-    private var pointerMonitors: [Any] = []
-    private var pointWindowObserver: NSObjectProtocol?
-    private var conversationDwell: Timer?
-    private var lastPhysicalSample: TimeInterval = 0
     private var frozenPointer: CGPoint?
     /// Input target is distinct from the idle companion's offset position.
     private var lastInputPoint: CGPoint?
@@ -260,70 +254,6 @@ final class DesktopController: ObservableObject {
 
     func restoreDesktop() { desktopReveal.restore() }
 
-    private func rememberPoint(_ region: PointerGestureRegion?) {
-        guard let region, let onPointed else { return }
-        let point = CGPoint(x: region.bounds.midX, y: region.bounds.midY)
-        if let item = PointingObservation.capture(region, display: display(at: point).0) { onPointed(item) }
-    }
-
-    /// Outside the speaking hold only physical mouse events can start a selection.
-    /// A parked pointer, Doppiko's own animation and generated input do not create observations.
-    func observeConversationPointer() {
-        guard onPointed != nil, pointerMonitors.isEmpty else { return }
-        let mask: NSEvent.EventTypeMask = [.mouseMoved, .leftMouseDragged, .rightMouseDragged, .leftMouseDown, .scrollWheel]
-        let receive: (NSEvent) -> Void = { [weak self] event in
-            guard !DesktopInputOrigin.isOwnEvent(event), let cg = event.cgEvent else { return }
-            let point = cg.location, type = event.type, stamp = event.timestamp
-            MainActor.assumeIsolated { self?.physicalPoint(point, type: type, time: stamp) }
-        }
-        if let global = NSEvent.addGlobalMonitorForEvents(matching: mask, handler: receive) { pointerMonitors.append(global) }
-        if let local = NSEvent.addLocalMonitorForEvents(matching: mask, handler: { [weak self] event in
-            // Moving through the chat or its controls is not pointing at desktop content.
-            if self?.isPointing == true { receive(event) }
-            return event
-        }) { pointerMonitors.append(local) }
-        pointWindowObserver = NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didActivateApplicationNotification,
-            object: nil, queue: .main) { [weak self] _ in MainActor.assumeIsolated { self?.newPointerScene() } }
-    }
-    private func newPointerScene() {
-        conversationDwell?.invalidate()
-        gestureSession.beginScene()
-        heldMovement = HeldPointerMovement()
-        globalTrail.removeAll(keepingCapacity: true)
-    }
-    private func physicalPoint(_ point: CGPoint, type: NSEvent.EventType, time: TimeInterval) {
-        guard onPointed != nil, !DesktopPermissions.screenLocked else { return }
-        if type == .scrollWheel { newPointerScene(); return }
-        let sample = PointerSample(x: point.x, y: point.y, elapsed: max(0, time - pointingStart))
-        if type == .leftMouseDown {
-            rememberPoint(gestureSession.observeRest(sample, click: true))
-            return
-        }
-        guard !isPointing, time - lastPhysicalSample >= 0.04 else { return }
-        lastPhysicalSample = time
-        rememberPoint(gestureSession.observeRest(sample))
-        rememberPoint(gestureSession.append(sample))
-        conversationDwell?.invalidate()
-        conversationDwell = Timer.scheduledTimer(withTimeInterval: 0.52, repeats: false) { [weak self] _ in
-            MainActor.assumeIsolated {
-                guard let self, !self.isPointing, self.onPointed != nil, !DesktopPermissions.screenLocked,
-                      hypot(self.currentPointer().x - point.x, self.currentPointer().y - point.y) <= 8 else { return }
-                self.rememberPoint(self.gestureSession.observeRest(PointerSample(x: point.x, y: point.y,
-                    elapsed: max(0, ProcessInfo.processInfo.systemUptime - self.pointingStart))))
-            }
-        }
-        if let conversationDwell { RunLoop.main.add(conversationDwell, forMode: .common) }
-    }
-    func stopObservingConversationPointer() {
-        conversationDwell?.invalidate(); conversationDwell = nil
-        pointerMonitors.forEach(NSEvent.removeMonitor)
-        pointerMonitors.removeAll()
-        if let pointWindowObserver { NSWorkspace.shared.notificationCenter.removeObserver(pointWindowObserver) }
-        pointWindowObserver = nil
-        gestureSession.reset()
-        onPointed = nil
-    }
-
     func beginPointing() {
         beginTask()
         pointerTimer?.invalidate()
@@ -332,7 +262,6 @@ final class DesktopController: ObservableObject {
         gestureSession.reset()
         pointerTrail = []
         frozenPointer = nil
-        heldMovement = HeldPointerMovement()
         isPointing = true
         aiPointer.setUserPointing(true)
         gestureFeedback.begin(reducedMotion: reducedMotion)
@@ -344,10 +273,7 @@ final class DesktopController: ObservableObject {
     }
 
     func endPointing() {
-        if isPointing {
-            samplePointer(force: true)
-            rememberPoint(gestureSession.finishOpenPoint())
-        }
+        if isPointing { samplePointer(force: true) }
         frozenPointer = currentPointer()
         pointerTimer?.invalidate()
         pointerTimer = nil
@@ -357,7 +283,6 @@ final class DesktopController: ObservableObject {
     }
 
     func stop(restoreDesktop: Bool = true) {
-        stopObservingConversationPointer()
         guide?.cancel(); guide = nil
         cancelPointResult()
         stopped = true
@@ -429,9 +354,8 @@ final class DesktopController: ObservableObject {
         pointerTrail = trail
         var snapshot = DesktopSnapshot(jpegData: bytes as Data, width: width, height: height, displayBounds: displayBounds,
                                        displayID: displayID, cursor: cursor, trail: trail, capturedAt: Date())
-        snapshot.holdPath = PointerGestureSession.compact(denseTrail, maximum:96)
         snapshot.guideWindows = windows
-        let globalRegions = includePointing ? gestureSession.visibleRegions.filter { $0.bounds.intersects(displayBounds) } : []
+        let globalRegions = includePointing ? gestureSession.regions.filter { $0.bounds.intersects(displayBounds) } : []
         let mappedRegions = globalRegions.map { region -> PointerGestureRegion in
             let visible = region.bounds.intersection(displayBounds)
             let origin = imagePoint(visible.origin)
@@ -440,10 +364,10 @@ final class DesktopController: ObservableObject {
                 samples: region.samples.filter { displayBounds.contains(CGPoint(x: $0.x, y: $0.y)) }.map { sample in
                     let point = imagePoint(CGPoint(x: sample.x, y: sample.y))
                     return PointerSample(x: point.x, y: point.y, elapsed: sample.elapsed)
-                }, startedAt: region.startedAt, endedAt: region.endedAt, kind: region.kind)
+                }, startedAt: region.startedAt, endedAt: region.endedAt)
         }
         snapshot.gestureRegions = mappedRegions.isEmpty ? selection.regions : mappedRegions
-        snapshot.gestureLoopBounds = snapshot.gestureRegions.last(where: { $0.kind == .loop })?.bounds ?? selection.loopBounds
+        snapshot.gestureLoopBounds = snapshot.gestureRegions.last?.bounds ?? selection.loopBounds
         snapshot.gestureDetailSamples = snapshot.gestureRegions.last?.samples ?? detailSamples
         if hasPointing {
             if globalRegions.count > 1 {
@@ -476,8 +400,7 @@ final class DesktopController: ObservableObject {
         return snapshot
     }
 
-    func presentGuide(_ plan: GuidePlan, snapshot: DesktopSnapshot, render: GuideSession.Render?, speechHistory: SpokenHistory = .init(),
-                      didSpeak: @escaping @MainActor (String) -> Void = { _ in },
+    func presentGuide(_ plan: GuidePlan, snapshot: DesktopSnapshot, render: GuideSession.Render?,
                       validate: @escaping @MainActor () throws -> Void,
                       waitForPreviousSpeech: @MainActor () async throws -> Void = {},
                       speaking: @escaping @MainActor (Bool) -> Void, audioFailure: @MainActor (Error) -> Void,
@@ -495,7 +418,7 @@ final class DesktopController: ObservableObject {
             if guide === session { guide = nil; endPointerPresentation() }
         }
         var lastSafetyCheck: TimeInterval = 0
-        try await session.run(plan: plan, language: cursorLanguage, reducedMotion: reducedMotion, render: render, speechHistory: speechHistory, didSpeak: didSpeak,
+        try await session.run(plan: plan, language: cursorLanguage, reducedMotion: reducedMotion, render: render,
             inspect: { i in
                 let result = try await scenes[i].inspect(excluding: GuideWindow.excludedPanels())
                 didInspect?(i, result)
@@ -1030,18 +953,16 @@ final class DesktopController: ObservableObject {
         let point = currentPointer()
         let time = ProcessInfo.processInfo.systemUptime
         gestureFeedback.update(point: point, at: time)
-        let sample = PointerSample(x: point.x, y: point.y, elapsed: max(0, time - pointingStart))
-        if heldMovement.movedTo(point) { rememberPoint(gestureSession.observeRest(sample)) }
         if !force, let last = globalTrail.last {
-            if hypot(point.x - last.point.x, point.y - last.point.y) < 2 || time - last.time < 1.0 / 65 {
+            if hypot(point.x - last.point.x, point.y - last.point.y) < 2 || time - last.time < 0.04 {
                 // Visual samples follow the hand at 60 Hz independently;
-                // the gesture record retains meaningful movement between frames.
+                // the bounded model record stays below 25 Hz.
                 return
             }
         }
         globalTrail.append((point, time))
-        rememberPoint(gestureSession.append(sample))
-        if globalTrail.count >= 4096 { globalTrail = downsample(globalTrail, maximum:2048) }
+        gestureSession.append(PointerSample(x: point.x, y: point.y, elapsed: max(0, time - pointingStart)))
+        if globalTrail.count > 768 { globalTrail.removeFirst(globalTrail.count - 768) }
     }
     private func downsample<T>(_ points: [T], maximum: Int) -> [T] {
         guard points.count > maximum else { return points }

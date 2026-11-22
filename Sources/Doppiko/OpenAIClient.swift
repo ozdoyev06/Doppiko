@@ -427,7 +427,6 @@ final class BudgetLedger: ObservableObject {
     @Published private(set) var estimatedSpent: Double
     @Published private(set) var dailySpent: Double
     @Published private(set) var taskSpent: Double = 0
-    @Published var spendingLimitsEnabled: Bool { didSet { defaults.set(spendingLimitsEnabled, forKey: "doppiko.budget.limitsEnabled") } }
     @Published var totalLimit: Double { didSet { persistLimits() } }
     @Published var taskLimit: Double { didSet { persistLimits() } }
     /// Optional cap for explicitly bounded diagnostics. Ordinary user tasks
@@ -453,7 +452,6 @@ final class BudgetLedger: ObservableObject {
             let value = defaults.double(forKey: key)
             return value.isFinite ? min(10, max(0, value)) : fallback
         }
-        spendingLimitsEnabled = defaults.object(forKey: "doppiko.budget.limitsEnabled") as? Bool ?? true
         totalLimit = limit("doppiko.budget.totalLimit", 9)
         // Daily spending is informational. Old app versions stored a daily
         // cap; that setting must never block speech or model requests again.
@@ -461,9 +459,8 @@ final class BudgetLedger: ObservableObject {
         taskLimit = limit("doppiko.budget.taskLimit", 0.05)
         taskLimitEnabled = defaults.object(forKey: "doppiko.budget.taskLimitEnabled") as? Bool ?? false
     }
-    var remaining: Double { spendingLimitsEnabled ? max(0, totalLimit - estimatedSpent) : .infinity }
+    var remaining: Double { max(0, totalLimit - estimatedSpent) }
     private var effectiveTaskLimit: Double? {
-        guard spendingLimitsEnabled else { return taskCeiling }
         guard let taskCeiling else { return taskLimitEnabled ? taskLimit : nil }
         return taskLimitEnabled ? min(taskLimit, taskCeiling) : taskCeiling
     }
@@ -476,9 +473,9 @@ final class BudgetLedger: ObservableObject {
         rollover()
         ResponseTransportTrace.note("budget.rollover.ready")
         guard amount.isFinite, amount >= 0 else { throw OpenAIError.inputLimit }
-        let limits = (spendingLimitsEnabled ? [totalLimit] : []) + (effectiveTaskLimit.map { [$0] } ?? [])
+        let limits = [totalLimit] + (effectiveTaskLimit.map { [$0] } ?? [])
         guard limits.allSatisfy({ $0.isFinite && $0 >= 0 && $0 <= 10 }) else { throw OpenAIError.budget("Лимиты должны быть от $0 до $10. Проверьте настройки расходов.") }
-        guard !spendingLimitsEnabled || estimatedSpent + amount <= totalLimit + 0.0000001 else { throw OpenAIError.budget("Достигнут общий лимит расходов Doppiko. Проверьте бюджет в настройках.") }
+        guard estimatedSpent + amount <= totalLimit + 0.0000001 else { throw OpenAIError.budget("Достигнут общий лимит расходов Doppiko. Проверьте бюджет в настройках.") }
         if let effectiveTaskLimit {
             guard taskSpent + amount <= effectiveTaskLimit + 0.0000001 else { throw OpenAIError.budget("Достигнут явно включённый лимит этой задачи.") }
         }

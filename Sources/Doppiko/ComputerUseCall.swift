@@ -230,7 +230,7 @@ struct ComputerUseCall {
         if value == " " { return "SPACE" }
         guard !value.isEmpty, value.utf8.count <= 32 else { throw ComputerUseError.unsupportedAction }
         let upper = value.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
-        let aliases: [String: String] = ["⌘":"CMD","⌥":"ALT","⇧":"SHIFT","⌃":"CTRL","CTRL_L":"CTRL","SHIFT_L":"SHIFT","ALT_L":"ALT","SUPER_L":"CMD","KPENTER":"ENTER","COMMAND": "CMD", "META": "CMD", "SUPER": "CMD", "OS": "CMD", "WIN": "CMD",
+        let aliases: [String: String] = ["COMMAND": "CMD", "META": "CMD", "SUPER": "CMD", "OS": "CMD", "WIN": "CMD",
             "CONTROL": "CTRL", "OPTION": "ALT", "RETURN": "ENTER", "ESCAPE": "ESC", "SPACEBAR": "SPACE",
             "ARROWLEFT": "LEFT", "ARROWRIGHT": "RIGHT", "ARROWUP": "UP", "ARROWDOWN": "DOWN",
             "PAGE_UP": "PAGEUP", "PAGE_DOWN": "PAGEDOWN", "DEL": "DELETE", "NUMPADENTER": "NUMPAD_ENTER"]

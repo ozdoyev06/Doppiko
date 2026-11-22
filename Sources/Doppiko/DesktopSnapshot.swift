@@ -29,7 +29,6 @@ struct DesktopSnapshot {
     var gestureLoopBounds: CGRect? = nil
     var gestureDetailSamples: [PointerSample]? = nil
     var gestureRegions: [PointerGestureRegion] = []
-    var holdPath: [PointerSample] = []
     var focusImages: [DesktopFocusImage] = []
     var allFocusImages: [DesktopFocusImage] {
         if !focusImages.isEmpty { return focusImages }
@@ -43,7 +42,7 @@ struct DesktopSnapshot {
         let selection = PointerGestureSelection(samples: gestureDetailSamples ?? trail)
         let regions = gestureRegions.isEmpty ? selection.regions : gestureRegions
         let recent = selection.selectedSamples
-        let loopBounds = gestureLoopBounds ?? regions.last(where: { $0.kind == .loop })?.bounds ?? selection.loopBounds
+        let loopBounds = gestureLoopBounds ?? regions.last?.bounds ?? selection.loopBounds
         let samples: [PointerSample]
         if recent.count > 24 {
             samples = (0..<24).map { recent[Int((Double($0) * Double(recent.count - 1) / 23).rounded())] }
@@ -53,23 +52,12 @@ struct DesktopSnapshot {
         }
         let points = samples.map { "(\(Int($0.x.rounded())),\(Int($0.y.rounded())))@\(String(format: "%.2f", $0.elapsed))s" }.joined(separator: "; ")
         var description = "FULL screenshot \(width)x\(height) pixels. All desktop actions must use this full-image coordinate system. Release cursor=(\(Int(cursor.x.rounded())),\(Int(cursor.y.rounded()))). The images contain clean screen pixels; the gesture is supplied only as coordinates, not painted over the target. "
-        if holdPath.count > 1 {
-            let timeline = holdPath.map { String(Int($0.x.rounded())) + "," + String(Int($0.y.rounded())) + "@" + String(Int(($0.elapsed * 1000).rounded())) }.joined(separator:" ")
-            description += "Physical pointer journey during speech (x,y@milliseconds, chronological): [" + timeline + "]. Use its timing and the separate object contours to resolve repeated references such as this, then that. "
-        }
         if let bounds = PointerGestureGeometry.boundingBox(recent.map { CGPoint(x: $0.x, y: $0.y) }) { description += "Selected gesture bounds: \(rectText(bounds)). " }
         if regions.count > 1 {
             description += "The user ALREADY indicated \(regions.count) distinct objects in this utterance, in chronological order. For a comparison use ALL these regions, rather than asking which second object they mean. Approach/travel strokes are not object boundaries. "
-            for (index, region) in regions.prefix(32).enumerated() {
-                description += "Object \(index + 1): \(region.kind == .loop ? "CLOSED LOOP" : region.kind.rawValue.uppercased()) [\(rectText(region.bounds))], indicated at \(String(format: "%.2f", region.startedAt))–\(String(format: "%.2f", region.endedAt))s. "
-                if region.kind == .loop {
-                    let path = region.samples.map { String(Int($0.x.rounded())) + "," + String(Int($0.y.rounded())) }.joined(separator:" ")
-                    description += "Pointer contour in travel order (full-frame pixels): [" + path + "]. "
-                }
+            for (index, region) in regions.enumerated() {
+                description += "Object \(index + 1): CLOSED LOOP [\(rectText(region.bounds))], indicated at \(String(format: "%.2f", region.startedAt))–\(String(format: "%.2f", region.endedAt))s. "
             }
-            if regions.count > 32 { description += "Use read_pointing to inspect all remaining indicated objects in order. " }
-        } else if let region = regions.first, region.kind != .loop {
-            description += "Object 1: \(region.kind.rawValue.uppercased()) [\(rectText(region.bounds))]. The user deliberately indicated this object. "
         } else if let loop = loopBounds {
             description += "The most recent completed CLOSED LOOP covers: \(rectText(loop)). This loop remains the indicated region even if I paused speaking or moved the cursor after circling. The approach/travel stroke before that loop is not its boundary. "
         } else { description += "No closed loop detected. The release cursor is context for deictic requests such as 'here'. For a named object, locate the object itself in the full screenshot; the current mouse position is not its location. " }
@@ -113,16 +101,12 @@ extension DesktopSnapshot {
         return CGRect(x: x, y: y, width: w, height: h).integral
     }
 
-    func croppedImage(_ rect: CGRect) throws -> CGImage {
+    /// Materialize only the requested pixels of this observed frame. No file or new capture is needed.
+    @MainActor func copyImageRegion(_ fields: [String: Any], to pasteboard: NSPasteboard) throws -> String {
+        let rect = try imageRect(fields)
         guard let source = CGImageSourceCreateWithData(jpegData as CFData, nil),
               let full = CGImageSourceCreateImageAtIndex(source, 0, nil), full.width == width, full.height == height,
               let crop = full.cropping(to: rect) else { throw DesktopError.captureFailed }
-        return crop
-    }
-
-    /// Materialize only the requested pixels of this observed frame.
-    @MainActor func copyImageRegion(_ fields: [String: Any], to pasteboard: NSPasteboard) throws -> String {
-        let crop = try croppedImage(imageRect(fields))
         let bitmap = NSBitmapImageRep(cgImage: crop)
         let item = NSPasteboardItem()
         guard let png = bitmap.representation(using: .png, properties: [:]), let tiff = bitmap.tiffRepresentation,
@@ -160,7 +144,7 @@ struct PointerGestureSelection {
     }
     var regions: [PointerGestureRegion] {
         var result: [PointerGestureRegion] = [], end = samples.count
-        while end >= 6,
+        while end >= 6, result.count < PointerGestureSession.maximumRegions,
               let range = PointerGestureGeometry(points: samples.prefix(end).map { CGPoint(x: $0.x, y: $0.y) }).closedLoopRange {
             let contour = Array(samples[range])
             if let bounds = PointerGestureGeometry.boundingBox(contour.map { CGPoint(x: $0.x, y: $0.y) }) {

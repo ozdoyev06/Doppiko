@@ -4,24 +4,6 @@ import XCTest
 
 final class BudgetTaskLimitTests: XCTestCase {
     @MainActor
-    func testUnlimitedModeSurvivesRestartAndKeepsAccountingAndDiagnosticCeiling() throws {
-        try withDefaults { defaults in
-            let ledger = BudgetLedger(defaults: defaults)
-            ledger.totalLimit = 0.01
-            ledger.taskLimitEnabled = true
-            ledger.spendingLimitsEnabled = false
-            let r = try ledger.reserve(0.50)
-            ledger.settle(r, actual: 0.30)
-            let reopened = BudgetLedger(defaults: defaults)
-            XCTAssertTrue(reopened.remaining.isInfinite)
-            XCTAssertEqual(reopened.estimatedSpent, 0.30, accuracy: 0.000001)
-            XCTAssertNoThrow(try reopened.reserve(11))
-            XCTAssertThrowsError(try BudgetLedger(defaults: defaults, taskCeiling: 0.01).reserve(0.02))
-            reopened.spendingLimitsEnabled = true
-            XCTAssertThrowsError(try reopened.reserve(0.01))
-        }
-    }
-    @MainActor
     func testDiagnosticCeilingPreservesPersonalLimitsEvenIfTheRunEndsEarly() throws {
         try withDefaults { defaults in
             let bounded = BudgetLedger(defaults: defaults, taskCeiling: 0.12)

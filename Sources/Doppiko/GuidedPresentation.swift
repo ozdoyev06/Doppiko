@@ -99,16 +99,10 @@ struct GuideNarration {
     let startFrames: [Int]
     var duration: Double { Double(pcm.count / 2) / Double(Self.rate) }
 
-    init(waves: [Data], silentStops: Set<Int> = []) throws {
+    init(waves: [Data]) throws {
         guard (1...8).contains(waves.count) else { throw OpenAIError.voiceUnavailable }
         var audio = Data(), starts: [Int] = []
-        for (index, wave) in waves.enumerated() {
-            if silentStops.contains(index) {
-                // Enough time to land the pointer on an already explained subject.
-                starts.append(audio.count / 2)
-                audio.append(Data(count: Self.rate / 2))
-                continue
-            }
+        for wave in waves {
             // Both OpenAI speech transports return our own canonical PCM WAV envelope.
             guard wave.count > 44, wave.count.isMultiple(of: 2),
                   wave.count <= SpeechAudioStreamAccumulator.maximumPCMBytes + 44,
@@ -143,7 +137,7 @@ struct GuideNarration {
     static func prepare(_ phrases: [String], render: @escaping @MainActor (String) async throws -> Data) async throws -> Self {
         guard (1...8).contains(phrases.count) else { throw OpenAIError.voiceUnavailable }
         var seen = Set<String>()
-        let distinct = phrases.filter { !$0.isEmpty && seen.insert($0).inserted }
+        let distinct = phrases.filter { seen.insert($0).inserted }
         var renders: [String: Data] = [:]
         try await withThrowingTaskGroup(of: (String, Data).self) { group in
             var pending = distinct.makeIterator()
@@ -161,7 +155,7 @@ struct GuideNarration {
             }
         }
         try Task.checkCancellation()
-        return try Self(waves: phrases.map { renders[$0] ?? Data() }, silentStops: Set(phrases.indices.filter { phrases[$0].isEmpty }))
+        return try Self(waves: phrases.compactMap { renders[$0] })
     }
 }
 

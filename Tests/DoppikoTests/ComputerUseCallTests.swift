@@ -3,15 +3,6 @@ import XCTest
 @testable import Doppiko
 
 final class ComputerUseCallTests: XCTestCase {
-    func testMacModifierSpellingsAreNormalizedOnPointerAndKeyCalls() throws {
-        let call = try ComputerUseCall(item:["type":"computer_call","call_id":"keys1","actions":[
-            ["type":"click","x":2,"y":3,"keys":[" ⌥ "]],
-            ["type":"keypress","keys":["⌘","RETURN"]]
-        ]])
-        XCTAssertEqual(call.nativeActions[0]["keys"] as? [String],["ALT"])
-        XCTAssertEqual(call.nativeActions[1]["keys"] as? [String],["CMD","ENTER"])
-    }
-
     private func item(_ actions: [[String: Any]], checks: [[String: Any]] = []) -> [String: Any] {
         ["type": "computer_call", "id": "cu_fixture", "call_id": "call_fixture", "status": "completed",
          "actions": actions, "pending_safety_checks": checks]
