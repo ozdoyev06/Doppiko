@@ -744,7 +744,7 @@ final class AppModel: ObservableObject {
                 var hasCanvasImage = false
                 var recalledEdit: String?
                 _ = self.startAnswerSpeech(token: token, voice: requestProfile.voice)
-                let complex = text.split(separator:" ").count > 22 || ["проанализ", "спланир", "составь", "сравни", "разбер"].contains { text.lowercased().contains($0) }
+                let complex = text.split(separator:" ").count > 22 || ["проанализ", "спланир", "составь", "сравни", "разбер", "analy", "compare", "explain", "plan "].contains { text.lowercased().contains($0) }
                 var step = 0
                 var visualLaunch = false
                 agentRounds: while true {
@@ -909,7 +909,7 @@ final class AppModel: ObservableObject {
                     let observedWindow = visual.requestsVisualMark && currentScreen != nil && self.persistenceEnabled
                         ? self.foregroundWindowID() : nil
                     let reply = try await self.client.respond(input: requestInput, tools: availableTools, instructions: activeInstructions,
-                                                             reasoningEffort: (complex || recovery.failureCount > 0 || directFileTask || (self.computerEnabled && currentScreen != nil)) ? "low" : "none", maxOutputTokens: outputLimit,
+                                                             reasoningEffort: (complex || recovery.failureCount > 0 || directFileTask || (self.computerEnabled && currentScreen != nil && (execution.requiresAction || visual.requestsVisualMark || gameTask.requiresContinuation))) ? "low" : "none", maxOutputTokens: outputLimit,
                                                              requiredTool: webMode && !webTask.finalOnly && webTask.rounds == 0 && !webTask.hasOpened ? "web_action"
                                                                 : (needsCanvasCreation ? "canvas_action" : (execution.needsLaunch && !visualLaunch ? "app_action" : nil)),
                                                              responseTimeout: webMode ? 60 : (focusedGame ? 45 : 300),
@@ -2392,10 +2392,11 @@ final class AppModel: ObservableObject {
             return nil
         }
     }
+    private let diagnosticWriter = DispatchQueue(label:"app.doppiko.diagnostics",qos:.utility)
     private func writeDiagnostics(capture: String? = nil) {
         if let capture { lastCaptureStatus = capture }
         guard persistenceEnabled else { return }
-        let info: [String:Any] = ["time":ISO8601DateFormatter().string(from:Date()), "screenLocked":DesktopPermissions.screenLocked, "screenPermission":DesktopPermissions.screenGranted, "accessibilityPermission":DesktopPermissions.accessibilityGranted, "microphonePermission":DesktopPermissions.microphoneGranted, "screenEnabled":screenEnabled, "computerEnabled":computerEnabled, "keyConfigured":isKeyConfigured, "capture":lastCaptureStatus, "mode":mode.rawValue, "imageAttached":lastPayloadImage,"toolsEnabled":lastPayloadTools,"focusAttached":lastPayloadFocus,"intentHint":lastIntent]
+        let info: [String:Any] = ["time":ISO8601DateFormatter().string(from:Date()), "screenLocked":DesktopPermissions.screenLocked, "screenPermission":screenGranted, "accessibilityPermission":accessibilityGranted, "microphonePermission":microphoneGranted, "screenEnabled":screenEnabled, "computerEnabled":computerEnabled, "keyConfigured":isKeyConfigured, "capture":lastCaptureStatus, "mode":mode.rawValue, "imageAttached":lastPayloadImage,"toolsEnabled":lastPayloadTools,"focusAttached":lastPayloadFocus,"intentHint":lastIntent]
         var diagnostic = info
         diagnostic["inputOrigin"] = lastInputOrigin
         diagnostic["onDemandCaptureCount"] = onDemandCaptureCount
@@ -2440,7 +2441,12 @@ final class AppModel: ObservableObject {
         diagnostic["dailyLimitEnabled"] = false
         if let operationStarted { diagnostic["taskElapsedSeconds"] = Date().timeIntervalSince(operationStarted) }
         let url = historyURL.deletingLastPathComponent().appendingPathComponent("diagnostics.json")
-        if let data = try? JSONSerialization.data(withJSONObject:diagnostic,options:.sortedKeys) { try? data.write(to:url,options:.atomic); try? FileManager.default.setAttributes([.posixPermissions:0o600],ofItemAtPath:url.path) }
+        if let data = try? JSONSerialization.data(withJSONObject:diagnostic,options:.sortedKeys) {
+            diagnosticWriter.async {
+                try? data.write(to:url,options:.atomic)
+                try? FileManager.default.setAttributes([.posixPermissions:0o600],ofItemAtPath:url.path)
+            }
+        }
     }
     private func foregroundWindowID() -> Int? {
         guard let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] else { return nil }
