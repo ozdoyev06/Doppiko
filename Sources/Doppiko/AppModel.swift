@@ -218,6 +218,7 @@ final class AppModel: ObservableObject {
     @Published var computerEnabled = true { didSet { saveSetting(computerEnabled, for: "computerEnabled") } }
     @Published var decisionsEnabled = false { didSet { saveSetting(decisionsEnabled, for: "decisionsEnabled") } }
     @Published var spentUSD: Double = 0
+    @Published private(set) var spendingLimitsEnabled = true
     @Published var budgetLimitUSD: Double = 9
     @Published var isKeyConfigured = false {
         didSet { if oldValue != isKeyConfigured { reconcileWakeListener() } }
@@ -2819,7 +2820,8 @@ final class AppModel: ObservableObject {
         diagnostic["temporarilyHiddenApplicationCount"] = revealedApplicationCount
         diagnostic["wallpaperStillOccluded"] = wallpaperStillOccluded
         diagnostic["completedVisualTraces"] = desktop.completedCursorTraceCount
-        diagnostic["budgetRemainingUSD"] = BudgetLedger.shared.remaining
+        diagnostic["spendingLimitsEnabled"] = BudgetLedger.shared.spendingLimitsEnabled
+        if BudgetLedger.shared.spendingLimitsEnabled { diagnostic["budgetRemainingUSD"] = BudgetLedger.shared.remaining }
         diagnostic["taskTimeLimitEnabled"] = false
         diagnostic["roundLimitEnabled"] = false
         diagnostic["gamePausedForFocus"] = gamePausedForFocus
@@ -2844,7 +2846,12 @@ final class AppModel: ObservableObject {
         let front = NSWorkspace.shared.frontmostApplication
         return front?.processIdentifier == ProcessInfo.processInfo.processIdentifier ? lastExternal : front
     }
-    private func refreshUsage() { spentUSD = BudgetLedger.shared.estimatedSpent; budgetLimitUSD = BudgetLedger.shared.totalLimit }
+    func setSpendingLimitsEnabled(_ enabled: Bool) {
+        BudgetLedger.shared.spendingLimitsEnabled = enabled
+        refreshUsage()
+        writeDiagnostics()
+    }
+    private func refreshUsage() { spendingLimitsEnabled = BudgetLedger.shared.spendingLimitsEnabled; spentUSD = BudgetLedger.shared.estimatedSpent; budgetLimitUSD = BudgetLedger.shared.totalLimit }
     private func refreshCooldown() { apiCooldownUntil = liveEnabled ? client.modelCooldownUntil : nil }
     private func allowAIRequest(showConversation: Bool, voice: Bool = false) -> Bool {
         refreshCooldown()
