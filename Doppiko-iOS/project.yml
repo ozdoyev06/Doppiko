@@ -8,6 +8,18 @@ settings:
   base:
     DEVELOPMENT_TEAM: U8QHYG2G45
     SWIFT_VERSION: "5.0"
+    DEVELOPMENT_TEAM: U8QHYG2G45
+schemes:
+  DoppikoPhone:
+    build:
+      targets:
+        DoppikoPhone: all
+    run:
+      config: Debug
+    archive:
+      config: Release
+    profile:
+      config: Release
 targets:
   DoppikoPhone:
     type: application
