@@ -6,6 +6,18 @@ import ImageIO
 struct GameSceneProgress {
     private var recentDestinations: [[UInt8]] = []
 
+    private var anchor: (pixels: [UInt8], display: CGDirectDisplayID, bounds: CGRect, time: Date, pid: pid_t?)?
+
+    mutating func unchangedSeconds(_ frame: DesktopSnapshot, owner: pid_t?) -> Int? {
+        guard let pixels = Self.thumbnail(frame) else { anchor = nil; return nil }
+        guard let anchor, anchor.display == frame.displayID, anchor.bounds == frame.displayBounds,
+              anchor.pid == owner, frame.capturedAt >= anchor.time, !Self.differs(anchor.pixels, pixels) else {
+            self.anchor = (pixels, frame.displayID, frame.displayBounds, frame.capturedAt, owner)
+            return nil
+        }
+        return Int(frame.capturedAt.timeIntervalSince(anchor.time))
+    }
+
     static func changesGameUI(_ action: [String: Any]) -> Bool {
         if action["action"] as? String == "batch" {
             return (action["actions"] as? [[String: Any]])?.contains(where: changesGameUI) == true

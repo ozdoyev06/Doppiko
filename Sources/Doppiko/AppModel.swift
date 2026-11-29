@@ -836,6 +836,10 @@ final class AppModel: ObservableObject {
                     if let progress = taskState.contextMessage { requestInput.append(progress) }
                     if gameTask.requiresContinuation {
                         var hint = gameTask.continuationHint
+                        if let frame = currentScreen, let seconds = gameScenes.unchangedSeconds(frame, owner: snapshotOwnerPID), seconds >= 10 {
+                            hint += "\nObserved frames show no substantial scene change over \(seconds) seconds. Reassess using the current screen."
+                            if seconds >= 30 { hint += " Choose a different grounded next step now. Repeating wait or screenshot alone adds no new evidence." }
+                        }
                         if let front = NSWorkspace.shared.frontmostApplication, let bundle = front.bundleIdentifier {
                             hint += "\nCurrent foreground bundle (macOS observation): " + bundle
                         }
@@ -984,7 +988,7 @@ final class AppModel: ObservableObject {
                         case .needsObservation, .continueTask: continuation = gameTask.continuationHint
                         case .recoverTask:
                             self.game.stop()
-                            continuation = "Recover the active game task. Inspect pause/menu/focus and controls; choose a supported next action instead of a final claim. " + gameTask.continuationHint
+                            continuation = "Recover the active game task. Use fresh observations to choose a supported next action instead of a final claim. " + gameTask.continuationHint
                             do { nativeUIContext = try await self.uiInspection(currentScreen); nativeUIRevision += 1 }
                             catch is CancellationError { throw CancellationError() }
                             catch { nativeUIContext = "Native UI unavailable during recovery: " + error.localizedDescription }
