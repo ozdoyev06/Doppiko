@@ -1515,10 +1515,16 @@ final class AppModel: ObservableObject {
                                 self.game.stop(); requestedScreen = true; requestedUI = true
                                 gameBookkeepingRounds = 0
                                 logAction("Recovery required: inspect pause/menu/focus and controls; change strategy. Original objective remains active.")
-                            case .stopNoProgress, .reportBlocked:
+                            case .reportBlocked:
                                 throw NSError(domain: "Doppiko.Agent", code: 3, userInfo: [NSLocalizedDescriptionKey:
-                                    self.ui("The game remains blocked after fresh-state recovery. Inputs are released; the objective is unfinished.",
-                                            "После проверки состояния игры задача остаётся заблокированной. Клавиши отпущены; цель не достигнута.")])
+                                    self.ui("The game reported a concrete blocker. Inputs are released; inspect the blocker before continuing.",
+                                            "В игре обнаружено препятствие. Клавиши отпущены; проверьте экран и выберите способ продолжить.")])
+                            case .stopNoProgress, .recoverTask:
+                                self.game.stop()
+                                requestedScreen = true
+                                requestedUI = true
+                                gameBookkeepingRounds = 0
+                                logAction("No progress on the last recovery. Inspect the fresh screen and controls, then try a different supported action toward the original objective.")
                             default: break
                             }
                         }

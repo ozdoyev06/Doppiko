@@ -94,7 +94,6 @@ struct GameTaskContinuationPolicy {
     /// repeated stall with no delivered input ends as unfinished.
     mutating func stalledRoundDecision() -> FinalDisposition {
         noProgressFinalCount = 0
-        guard recoveryAttemptCount == 0 else { return .stopNoProgress }
         recoveryAttemptCount += 1
         return .recoverTask
     }

@@ -102,7 +102,7 @@ final class GameTaskContinuationPolicyTests: XCTestCase {
         XCTAssertEqual(policy.recoveryAttemptCount, 0)
         policy.recordObservation()
         XCTAssertEqual(policy.stalledRoundDecision(), .recoverTask)
-        XCTAssertEqual(policy.stalledRoundDecision(), .stopNoProgress)
+        XCTAssertEqual(policy.stalledRoundDecision(), .recoverTask)
     }
 
     func testCheckpointIsBoundToANewObservedPlanAndDoesNotManufactureProgress() {
@@ -122,7 +122,7 @@ final class GameTaskContinuationPolicyTests: XCTestCase {
         XCTAssertEqual(policy.stalledRoundDecision(), .recoverTask)
         policy.recordObservation()
         XCTAssertFalse(policy.recordCheckpoint(observation: "Repeating an observation cannot reset recovery"))
-        XCTAssertEqual(policy.stalledRoundDecision(), .stopNoProgress)
+        XCTAssertEqual(policy.stalledRoundDecision(), .recoverTask)
     }
 
     func testActualInputResetsNoProgressButStatusAndReleaseDoNot() {
