@@ -738,7 +738,17 @@ final class AppModel: ObservableObject {
                 var gameBookkeepingRounds = 0
                 var gameScenes = GameSceneProgress()
                 var gameHandoffAvailable = true
+                let semantic = AgentDesktopSession()
+                let usesSemantic = self.persistenceEnabled && !self.uiInspectionInjected && semantic.installed
                 var nativeUIContext: String?
+                @MainActor func observeControls() async throws -> String {
+                    if usesSemantic {
+                        do { return try await semantic.observe(windowID: self.foregroundWindowID) }
+                        catch is CancellationError { throw CancellationError() }
+                        catch { /* The native observer also handles unsupported or inaccessible surfaces. */ }
+                    }
+                    return try await self.uiInspection(currentScreen)
+                }
                 var nativeAppContext: String?
                 var browserContext: String?
                 var hasCanvasImage = false
@@ -793,6 +803,7 @@ final class AppModel: ObservableObject {
                     if self.computerEnabled && (self.gameInputInjected || DesktopPermissions.accessibilityGranted) { availableTools += GameInputTools.schemas }
                     if self.computerEnabled && (self.uiInspectionInjected || DesktopPermissions.accessibilityGranted) {
                         availableTools += Self.uiInspectionTools
+                        if usesSemantic { availableTools.append(AgentDesktopSession.tool) }
                     }
                     let explicitWebRequest = ["интернет", "онлайн", "web", "online", "google", "гугл", "поищи", "search"].contains { text.lowercased().contains($0) }
                     if self.webSearchEnabled, explicitWebRequest || (!createsDrawing && !directFileTask && !execution.requiresAction && !gameTask.requiresContinuation) { availableTools.append(["type": "web_search", "search_context_size": "low"]) }
@@ -889,6 +900,9 @@ final class AppModel: ObservableObject {
                     }
                     if visualLaunch && execution.needsLaunch {
                         activeInstructions += "\nNative discovery has not confirmed the requested application. Use the current desktop and computer tool to locate or open the named target. Inspect the next frame. Treat a search result as a candidate, never as proof of launch."
+                    }
+                    if availableTools.contains(where: { $0["name"] as? String == "act_on_control" }) {
+                        activeInstructions += "\nPrefer read_ui and act_on_control for native app controls, including dialogs. Inspect the updated state after each action. Use computer for visual surfaces or controls without a ref. Never retry an uncertain delivery without checking the result."
                     }
                     if computerAvailable {
                         activeInstructions += "\n" + Self.computerInstructions
@@ -989,7 +1003,7 @@ final class AppModel: ObservableObject {
                         case .recoverTask:
                             self.game.stop()
                             continuation = "Recover the active game task. Use fresh observations to choose a supported next action instead of a final claim. " + gameTask.continuationHint
-                            do { nativeUIContext = try await self.uiInspection(currentScreen); nativeUIRevision += 1 }
+                            do { nativeUIContext = try await observeControls(); nativeUIRevision += 1 }
                             catch is CancellationError { throw CancellationError() }
                             catch { nativeUIContext = "Native UI unavailable during recovery: " + error.localizedDescription }
                         case .reportBlocked, .stopNoProgress:
@@ -1154,7 +1168,19 @@ final class AppModel: ObservableObject {
                         var resultSurface: String?
                         var resultRevision: Int?
                         var memoryArguments = call.arguments
-                        if call.name == "web_action", webMode {
+                        if !["act_on_control", "read_ui", "read_screen", "task_state"].contains(call.name) { semantic.invalidate() }
+                        if call.name == "act_on_control", usesSemantic, self.computerEnabled, DesktopPermissions.accessibilityGranted {
+                            taskState.invalidatePresentedObservation()
+                            requestedUI = true
+                            requestedScreen = self.screenEnabled
+                            do {
+                                result = try await semantic.act(call.arguments, windowID: self.foregroundWindowID())
+                                self.completedActionCount += 1
+                                self.lastActionKind = "semantic_" + (call.arguments["action"] as? String ?? "")
+                                sentGameUIInput = focusedGame
+                            } catch is CancellationError { throw CancellationError() }
+                            catch { toolSucceeded = false; result = error.localizedDescription }
+                        } else if call.name == "web_action", webMode {
                             do {
                                 result = try await self.browser.execute(call.arguments)
                                 self.lastActionKind = "web_" + (call.arguments["action"] as? String ?? "unknown")
@@ -1543,7 +1569,7 @@ final class AppModel: ObservableObject {
                             try await Task.sleep(for: .milliseconds(100))
                         }
                         var uiSucceeded = true
-                        do { nativeUIContext = try await self.uiInspection(currentScreen) }
+                        do { nativeUIContext = try await observeControls() }
                         catch is CancellationError { throw CancellationError() }
                         catch { uiSucceeded = false; nativeUIContext = "Native UI observation unavailable: " + error.localizedDescription }
                         nativeUIRevision += 1

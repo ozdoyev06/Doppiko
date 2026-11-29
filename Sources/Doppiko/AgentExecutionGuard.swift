@@ -159,6 +159,7 @@ struct AgentExecutionGuard {
         case "canvas_action": return ["create", "add", "clear", "undo"].contains(action) ? "canvas" : nil
         case "file_action": return ["move", "create_folder", "undo_move"].contains(action) ? "file" : nil
         case "game_input": return action == "perform" ? "game" : nil
+        case "act_on_control": return "desktop"
         case "desktop_action":
             if action == "open_app" { return "launch" }
             if action == "batch", let children = arguments["actions"] as? [[String: Any]] {
