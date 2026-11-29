@@ -46,7 +46,10 @@ struct WebResearchPolicy {
     }
 
     var finalOnly: Bool { isActive && rounds >= Self.maximumRounds }
-    var shouldRequestMoreEvidence: Bool { isActive && isMarketAnalysis && !hasEvidence && !finalOnly }
+    var shouldRequestMoreEvidence: Bool {
+        isActive && isMarketAnalysis && !hasEvidence && !finalOnly
+            && !(hasOpened && ["timeout", "unavailable", "blocked", "access_denied", "login_required"].contains(lastStatus ?? ""))
+    }
     var retrievalNote: String? {
         guard let time = latestRetrievalTime else { return nil }
         return russian ? "Страница проверена: \(time) (время чтения, не котировки)."
@@ -101,7 +104,7 @@ struct WebResearchPolicy {
         sourceContext = Self.quotedSource(status: lastStatus ?? "unavailable", url: url?.absoluteString,
                                           title: report["title"] as? String ?? "", text: report["text"] as? String ?? "", observedAt: observedAt)
         guard succeeded, url != nil else { return }
-        if action == "open", ["ready", "blocked", "login_required", "access_denied"].contains(status) { hasOpened = true }
+        if action == "open" { hasOpened = true }
         if usable, let url {
             hasEvidence = true
             latestRetrievalTime = observedAt

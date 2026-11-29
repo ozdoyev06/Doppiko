@@ -51,6 +51,22 @@ final class SpeechStreamCoordinatorTests: XCTestCase {
     }
 
     @MainActor
+    func testRepeatedCommentaryItemsAreSpokenOnce() async {
+        let synth = SpeechSynthesisFixture()
+        let coordinator = SpeechStreamCoordinator(operationID: UUID(), voice: "cedar",
+            synthesize: synth.generate, onPCM: { _, _ in })
+        let request = UUID()
+        let repeated = AISpeechTextUpdate(requestID: request, itemID: "first", phase: .commentary,
+                                          text: "The page is still loading.", isItemComplete: true)
+        coordinator.narrate(repeated)
+        coordinator.narrate(repeated)
+        coordinator.narrate(.init(requestID: request, itemID: "second", phase: .commentary,
+                                  text: "The page is still loading.", isItemComplete: true))
+        await coordinator.finalize("The page is still loading. I found the article.")
+        XCTAssertEqual(synth.calls.map(\.text), ["The page is still loading.", "I found the article."])
+    }
+
+    @MainActor
     func testCompletePreviewWaitsAndTheWholeFinalUsesOneSelectedVoice() async {
         let synth = SpeechSynthesisFixture()
         var captions: [String] = []

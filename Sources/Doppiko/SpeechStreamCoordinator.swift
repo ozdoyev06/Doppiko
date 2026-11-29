@@ -17,6 +17,7 @@ final class SpeechStreamCoordinator {
     private var worker: Task<Void, Never>?
     private var workerID = UUID()
     private var finalized = false
+    private var completedCommentaryItems = Set<String>()
     private(set) var isCancelled = false
     private(set) var hasFailed = false
     /// Text whose first PCM has arrived, not a claim that playback finished.
@@ -76,11 +77,17 @@ final class SpeechStreamCoordinator {
     private var commentary: [String] = []
     func recordPresented(_ phrases: [String]) { commentary.append(contentsOf: phrases) }
     func narrate(_ update: AISpeechTextUpdate, completeCue: Bool = false) {
-        guard update.phase == .commentary, update.isItemComplete, !finalized, queue.count < 4 else { return }
+        guard update.phase == .commentary, update.isItemComplete, !finalized, queue.count < 2,
+              completedCommentaryItems.insert(update.itemID).inserted else { return }
         let phrase = completeCue ? SpokenReplyPolicy.pointCue(update.text) : SpokenReplyPolicy.text(update.text)
-        guard !phrase.isEmpty, !commentary.contains(phrase) else { return }
+        let normalized = Self.normalized(phrase)
+        guard !phrase.isEmpty, !commentary.contains(where: { Self.normalized($0) == normalized }) else { return }
         commentary.append(phrase)
         enqueue(phrase)
+    }
+
+    private static func normalized(_ text: String) -> String {
+        text.lowercased().split(whereSeparator: { !$0.isLetter && !$0.isNumber }).joined(separator: " ")
     }
 
     private func enqueue(_ text: String) {

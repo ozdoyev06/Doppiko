@@ -103,14 +103,15 @@ final class WebResearchPolicyTests: XCTestCase {
                               result: try report(status: status, text: "Sign in to continue"), succeeded: true)
             XCTAssertTrue(policy.hasOpened, status)
             XCTAssertFalse(policy.hasEvidence, status)
-            XCTAssertTrue(policy.shouldRequestMoreEvidence, status)
+            XCTAssertFalse(policy.shouldRequestMoreEvidence, status)
             XCTAssertTrue(policy.fallbackSummary.contains("не подтверждены"))
         }
         for status in ["timeout", "unavailable", "stale_observation"] {
             var policy = WebResearchPolicy(request: request)
             policy.recordTool(name: "web_action", args: ["action": "open"], result: try report(status: status), succeeded: true)
-            XCTAssertFalse(policy.hasOpened, status)
+            XCTAssertTrue(policy.hasOpened, status)
             XCTAssertFalse(policy.hasEvidence, status)
+            XCTAssertEqual(policy.shouldRequestMoreEvidence, status == "stale_observation", status)
         }
     }
 
