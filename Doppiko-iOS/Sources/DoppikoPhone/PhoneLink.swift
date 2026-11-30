@@ -30,7 +30,7 @@ final class PhoneLink: ObservableObject {
     @Published private(set) var connected = false
     @Published private(set) var paired = false
     @Published private(set) var busy = false
-    @Published private(set) var status = "Ищем Mac в этой сети"
+    @Published private(set) var status = PhoneCopy.text("Looking for your Mac on this network", "Ищем Mac в этой сети")
     @Published private(set) var messages: [Message] = []
     @Published private(set) var streaming = ""
     @Published private(set) var transcriptPreview = ""
@@ -60,7 +60,9 @@ final class PhoneLink: ObservableObject {
         }
         browser.stateUpdateHandler = { [weak self] state in
             MainActor.assumeIsolated {
-                if case .failed = state { self?.status = "Поиск Mac недоступен" }
+                if case .failed = state {
+                    self?.status = PhoneCopy.text("Mac discovery is unavailable", "Поиск Mac недоступен")
+                }
             }
         }
         browser.start(queue: .main)
@@ -72,7 +74,7 @@ final class PhoneLink: ObservableObject {
         browser?.cancel()
         browser = nil
         macs = []
-        status = "Ищем Mac в этой сети"
+        status = PhoneCopy.text("Looking for your Mac on this network", "Ищем Mac в этой сети")
         start()
     }
 
@@ -108,10 +110,12 @@ final class PhoneLink: ObservableObject {
             }
             connected = true
             let response = try await exchange(["action": "pair", "code": code])
-            guard response["ok"] as? Bool == true else { throw LinkError.rejected(response["error"] as? String ?? "Код не принят") }
+            guard response["ok"] as? Bool == true else {
+                throw LinkError.rejected(response["error"] as? String ?? PhoneCopy.text("Code not accepted", "Код не принят"))
+            }
             paired = true
             connectedName = response["name"] as? String ?? result.endpoint.debugDescription
-            status = "Подключено к " + connectedName
+            status = PhoneCopy.text("Connected to ", "Подключено к ") + connectedName
             startPolling()
         } catch {
             status = error.localizedDescription
@@ -126,8 +130,11 @@ final class PhoneLink: ObservableObject {
         do {
             let result = try await exchange(["action": "send", "text": text])
             await refresh()
-            if result["ok"] as? Bool != true { status = result["error"] as? String ?? "Запрос не принят" }
-            else { status = "Запрос отправлен на Mac" }
+            if result["ok"] as? Bool != true {
+                status = result["error"] as? String ?? PhoneCopy.text("Request was not accepted", "Запрос не принят")
+            } else {
+                status = PhoneCopy.text("Request sent to Mac", "Запрос отправлен на Mac")
+            }
         } catch { status = error.localizedDescription }
     }
 
@@ -148,7 +155,10 @@ final class PhoneLink: ObservableObject {
     func toggleListening() async {
         if listening { finishRecording(); return }
         guard paired, !busy, !sending else { return }
-        guard await AVAudioApplication.requestRecordPermission() else { status = "Разрешите микрофон"; return }
+        guard await AVAudioApplication.requestRecordPermission() else {
+            status = PhoneCopy.text("Allow microphone access", "Разрешите микрофон")
+            return
+        }
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("doppiko-phone-\(UUID().uuidString).m4a")
         do {
             try AVAudioSession.sharedInstance().setCategory(.playAndRecord, mode: .measurement,
@@ -165,19 +175,20 @@ final class PhoneLink: ObservableObject {
                 throw LinkError.recordingUnavailable
             }
             audioRecorder = recorder; recordingURL = url; listening = true; recordingSeconds = 0
-            status = "Записываю голос · 0:00"
+            status = PhoneCopy.text("Recording · 0:00", "Записываю голос · 0:00")
             recordingTimer = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak self] _ in
                 MainActor.assumeIsolated {
                     guard let self, let recorder = self.audioRecorder else { return }
                     self.recordingSeconds = recorder.currentTime
-                    self.status = String(format: "Записываю голос · %d:%02d", Int(recorder.currentTime) / 60, Int(recorder.currentTime) % 60)
+                    let elapsed = String(format: "%d:%02d", Int(recorder.currentTime) / 60, Int(recorder.currentTime) % 60)
+                    self.status = PhoneCopy.text("Recording · \(elapsed)", "Записываю голос · \(elapsed)")
                     if recorder.currentTime >= Self.maximumRecordingSeconds - 0.1 { self.finishRecording() }
                 }
             }
         } catch {
             try? FileManager.default.removeItem(at: url)
             try? AVAudioSession.sharedInstance().setActive(false)
-            status = "Не удалось начать запись: " + error.localizedDescription
+            status = PhoneCopy.text("Couldn't start recording: ", "Не удалось начать запись: ") + error.localizedDescription
         }
     }
 
@@ -189,14 +200,22 @@ final class PhoneLink: ObservableObject {
         recordingSeconds = duration
         try? AVAudioSession.sharedInstance().setActive(false)
         guard duration >= 0.25 else {
-            try? FileManager.default.removeItem(at: url); status = "Запись слишком короткая"; return
+            try? FileManager.default.removeItem(at: url)
+            status = PhoneCopy.text("Recording was too short", "Запись слишком короткая")
+            return
         }
         do {
             let data = try Data(contentsOf: url)
             try? FileManager.default.removeItem(at: url)
-            guard data.count <= 8_000_000 else { status = "Запись слишком большая · попробуйте короче"; return }
+            guard data.count <= 8_000_000 else {
+                status = PhoneCopy.text("Recording is too large · try a shorter request", "Запись слишком большая · попробуйте короче")
+                return
+            }
             Task { await sendVoice(data, duration: duration) }
-        } catch { try? FileManager.default.removeItem(at: url); status = "Не удалось прочитать запись" }
+        } catch {
+            try? FileManager.default.removeItem(at: url)
+            status = PhoneCopy.text("Couldn't read the recording", "Не удалось прочитать запись")
+        }
     }
 
     private func cancelRecording() {
@@ -208,14 +227,20 @@ final class PhoneLink: ObservableObject {
     }
 
     private func sendVoice(_ data: Data, duration: TimeInterval) async {
-        guard paired, !busy, !sending else { status = "Doppiko сейчас занят"; return }
-        sending = true; status = "Отправляю запись на Mac…"
+        guard paired, !busy, !sending else {
+            status = PhoneCopy.text("Doppiko is busy", "Doppiko сейчас занят")
+            return
+        }
+        sending = true
+        status = PhoneCopy.text("Sending recording to Mac…", "Отправляю запись на Mac…")
         defer { sending = false }
         do {
             let result = try await exchange(["action": "voice", "audio": data.base64EncodedString(),
                                              "duration": String(duration)])
             await refresh()
-            if result["ok"] as? Bool != true { status = result["error"] as? String ?? "Голосовой запрос не принят" }
+            if result["ok"] as? Bool != true {
+                status = result["error"] as? String ?? PhoneCopy.text("Voice request was not accepted", "Голосовой запрос не принят")
+            }
         } catch { status = error.localizedDescription }
     }
 
@@ -236,7 +261,7 @@ final class PhoneLink: ObservableObject {
         do {
             let value = try await exchange(["action": "state"])
             guard value["ok"] as? Bool == true else {
-                throw LinkError.rejected(value["error"] as? String ?? "Потеряно сопряжение с Mac")
+                throw LinkError.rejected(value["error"] as? String ?? PhoneCopy.text("Pairing with Mac was lost", "Потеряно сопряжение с Mac"))
             }
             busy = value["busy"] as? Bool ?? busy
             if !listening, !sending, let label = value["status"] as? String, !label.isEmpty { status = label }
@@ -311,10 +336,10 @@ final class PhoneLink: ObservableObject {
         case rejected(String)
         var errorDescription: String? {
             switch self {
-            case .disconnected: "Нет соединения с Mac"
-            case .busy: "Подключение занято"
-            case .invalidResponse: "Mac прислал некорректный ответ"
-            case .recordingUnavailable: "Запись не запустилась"
+            case .disconnected: PhoneCopy.text("No connection to Mac", "Нет соединения с Mac")
+            case .busy: PhoneCopy.text("Connection is busy", "Подключение занято")
+            case .invalidResponse: PhoneCopy.text("Mac sent an invalid response", "Mac прислал некорректный ответ")
+            case .recordingUnavailable: PhoneCopy.text("Recording could not start", "Запись не запустилась")
             case .rejected(let reason): reason
             }
         }

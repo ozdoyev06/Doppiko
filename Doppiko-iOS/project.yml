@@ -26,6 +26,7 @@ targets:
     sources:
       - Sources/DoppikoPhone
       - Assets.xcassets
+      - Resources
     settings:
       base:
         CODE_SIGN_STYLE: Automatic

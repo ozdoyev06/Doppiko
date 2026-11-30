@@ -43,7 +43,7 @@ struct DoppikoPhoneApp: App {
             Text("Doppiko").font(.system(size: 19, weight: .semibold)).tracking(-0.35)
             Spacer()
             Circle().fill(link.paired ? Color.green : Color.white.opacity(0.34)).frame(width: 6, height: 6)
-            Text(link.paired ? link.connectedName : "Mac не подключён")
+            Text(link.paired ? link.connectedName : PhoneCopy.text("Mac not connected", "Mac не подключён"))
                 .font(.system(size: 12, weight: .medium)).foregroundStyle(.white.opacity(0.66))
                 .lineLimit(1).truncationMode(.middle)
             if link.paired {
@@ -58,10 +58,11 @@ struct DoppikoPhoneApp: App {
         ScrollView {
             VStack(alignment: .leading, spacing: 24) {
                 VStack(alignment: .leading, spacing: 9) {
-                    Text("Ваш Mac. Всегда рядом.")
+                    Text(PhoneCopy.text("Your Mac. Always within reach.", "Ваш Mac. Всегда рядом."))
                         .font(.system(size: 32, weight: .medium)).tracking(-1.05)
                         .fixedSize(horizontal: false, vertical: true)
-                    Text("Подключитесь к Doppiko на Mac, чтобы видеть экран и продолжать задачи с iPhone.")
+                    Text(PhoneCopy.text("Connect to Doppiko on your Mac to view its screen and continue tasks from your iPhone.",
+                                        "Подключитесь к Doppiko на Mac, чтобы видеть экран и продолжать задачи с iPhone."))
                         .font(.system(size: 15)).lineSpacing(4)
                         .foregroundStyle(.white.opacity(0.58))
                         .fixedSize(horizontal: false, vertical: true)
@@ -72,7 +73,7 @@ struct DoppikoPhoneApp: App {
                 } else {
                     VStack(alignment: .leading, spacing: 12) {
                         HStack {
-                            Text("Mac в этой сети").font(.system(size: 14, weight: .medium))
+                            Text(PhoneCopy.text("Macs on this network", "Mac в этой сети")).font(.system(size: 14, weight: .medium))
                             Spacer()
                             Text("\(link.macs.count)").font(.system(size: 12, weight: .medium).monospacedDigit())
                                 .foregroundStyle(.white.opacity(0.5))
@@ -89,7 +90,7 @@ struct DoppikoPhoneApp: App {
                                         .background(.white.opacity(0.07), in: Circle())
                                     VStack(alignment: .leading, spacing: 3) {
                                         Text(serviceName(mac)).font(.system(size: 15, weight: .medium))
-                                        Text("Нажмите, чтобы подключить")
+                                        Text(PhoneCopy.text("Tap to connect", "Нажмите, чтобы подключить"))
                                             .font(.system(size: 12)).foregroundStyle(.white.opacity(0.52))
                                     }
                                     Spacer(minLength: 8)
@@ -109,7 +110,8 @@ struct DoppikoPhoneApp: App {
 
                 HStack(spacing: 8) {
                     Image(systemName: "lock.shield").font(.system(size: 12, weight: .medium))
-                    Text("Сопряжение по одноразовому коду в вашей локальной сети")
+                    Text(PhoneCopy.text("Pair with a one-time code over your local network.",
+                                        "Сопряжение по одноразовому коду в вашей локальной сети"))
                         .font(.system(size: 12)).lineSpacing(2)
                 }
                 .foregroundStyle(.white.opacity(0.45))
@@ -133,7 +135,7 @@ struct DoppikoPhoneApp: App {
                 Spacer()
                 HStack(spacing: 7) {
                     ProgressView().controlSize(.small).tint(.white.opacity(0.82))
-                    Text("Поиск").font(.system(size: 11, weight: .medium))
+                    Text(PhoneCopy.text("Searching", "Поиск")).font(.system(size: 11, weight: .medium))
                 }
                 .padding(.horizontal, 11).padding(.vertical, 8)
                 .background(.white.opacity(0.07), in: Capsule())
@@ -141,16 +143,17 @@ struct DoppikoPhoneApp: App {
             }
 
             VStack(alignment: .leading, spacing: 7) {
-                Text("Откройте Doppiko на Mac")
+                Text(PhoneCopy.text("Open Doppiko on your Mac", "Откройте Doppiko на Mac"))
                     .font(.system(size: 20, weight: .medium)).tracking(-0.35)
-                Text("Оба устройства должны быть подключены к одной Wi-Fi сети. Mac появится здесь автоматически.")
+                Text(PhoneCopy.text("Keep both devices on the same Wi-Fi network. Your Mac will appear here automatically.",
+                                    "Оба устройства должны быть подключены к одной Wi-Fi сети. Mac появится здесь автоматически."))
                     .font(.system(size: 14)).lineSpacing(4).foregroundStyle(.white.opacity(0.58))
             }
 
             Button { link.refreshDiscovery() } label: {
                 HStack(spacing: 8) {
                     Image(systemName: "arrow.clockwise").font(.system(size: 13, weight: .semibold))
-                    Text("Обновить поиск").font(.system(size: 14, weight: .semibold))
+                    Text(PhoneCopy.text("Refresh search", "Обновить поиск")).font(.system(size: 14, weight: .semibold))
                 }
                 .foregroundStyle(.black)
                 .padding(.horizontal, 16).padding(.vertical, 12)
@@ -174,11 +177,12 @@ struct DoppikoPhoneApp: App {
                 Spacer(minLength: 4)
                 if link.busy {
                     Button { Task { await link.stopTask() } } label: {
-                        Label("Стоп", systemImage: "stop.fill").font(.system(size: 11, weight: .semibold))
+                        Label(PhoneCopy.text("Stop", "Стоп"), systemImage: "stop.fill")
+                            .font(.system(size: 11, weight: .semibold))
                             .foregroundStyle(.white.opacity(0.84))
                             .padding(.horizontal, 11).padding(.vertical, 7)
                             .background(.white.opacity(0.08), in: Capsule())
-                    }.buttonStyle(.plain).accessibilityLabel("Остановить задачу")
+                    }.buttonStyle(.plain).accessibilityLabel(PhoneCopy.text("Stop task", "Остановить задачу"))
                 }
             }.padding(.horizontal, 20).padding(.top, 4)
 
@@ -191,7 +195,8 @@ struct DoppikoPhoneApp: App {
                     .overlay(alignment: .topTrailing) {
                         HStack(spacing: 6) {
                             Circle().fill(Color.green).frame(width: 5, height: 5)
-                            Text("ЭКРАН MAC").font(.system(size: 9, weight: .semibold)).tracking(0.6)
+                            Text(PhoneCopy.text("MAC SCREEN", "ЭКРАН MAC"))
+                                .font(.system(size: 9, weight: .semibold)).tracking(0.6)
                         }
                         .padding(.horizontal, 10).padding(.vertical, 7)
                         .background(.ultraThinMaterial, in: Capsule()).padding(11)
@@ -203,7 +208,10 @@ struct DoppikoPhoneApp: App {
                 RoundedRectangle(cornerRadius: 22, style: .continuous).fill(.white.opacity(0.04))
                     .frame(height: 150)
                     .overlay {
-                        Label(link.screenAvailable ? "Получаю экран Mac…" : "Экран Mac недоступен · проверьте запись экрана на Mac",
+                        Label(link.screenAvailable
+                              ? PhoneCopy.text("Receiving your Mac screen…", "Получаю экран Mac…")
+                              : PhoneCopy.text("Mac screen unavailable · check Screen Recording on your Mac",
+                                               "Экран Mac недоступен · проверьте запись экрана на Mac"),
                               systemImage: "display")
                             .font(.system(size: 13)).foregroundStyle(.white.opacity(0.52))
                             .multilineTextAlignment(.center).padding(.horizontal, 20)
@@ -253,7 +261,9 @@ struct DoppikoPhoneApp: App {
                     .foregroundStyle(link.listening ? Color.orange : Color.white.opacity(0.78))
                     .frame(width: 42, height: 46)
             }.buttonStyle(.plain).disabled((link.busy || link.sending) && !link.listening)
-            TextField(link.listening ? "Говорите · нажмите ⏹ для отправки" : "Скажите Doppiko…", text: $request, axis: .vertical)
+            TextField(link.listening
+                      ? PhoneCopy.text("Listening · tap ■ to send", "Говорите · нажмите ⏹ для отправки")
+                      : PhoneCopy.text("Ask Doppiko…", "Скажите Doppiko…"), text: $request, axis: .vertical)
                 .lineLimit(1...4).font(.system(size: 15)).padding(.vertical, 12)
                 .disabled(link.listening || link.busy || link.sending)
                 .padding(.leading, 4)
@@ -266,7 +276,7 @@ struct DoppikoPhoneApp: App {
                 Image(systemName: "arrow.up").font(.system(size: 16, weight: .semibold))
                     .foregroundStyle(.black).frame(width: 42, height: 42).background(.white, in: Circle())
             }.buttonStyle(.plain).disabled(request.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || link.busy || link.sending)
-                .padding(4).accessibilityLabel("Отправить сообщение")
+                .padding(4).accessibilityLabel(PhoneCopy.text("Send message", "Отправить сообщение"))
         }
         .background(RoundedRectangle(cornerRadius: 26, style: .continuous).fill(.white.opacity(0.035)))
         .modifier(AdaptiveGlassSurface(shape: RoundedRectangle(cornerRadius: 26, style: .continuous)))
@@ -282,8 +292,10 @@ struct DoppikoPhoneApp: App {
 
     private func pairingSheet(_ result: NWBrowser.Result) -> some View {
         VStack(alignment: .leading, spacing: 18) {
-            Text("Подключить Mac").font(.system(size: 25, weight: .medium)).tracking(-0.5)
-            Text("Откройте настройки Doppiko на Mac и введите одноразовый код с этого экрана.")
+            Text(PhoneCopy.text("Connect your Mac", "Подключить Mac"))
+                .font(.system(size: 25, weight: .medium)).tracking(-0.5)
+            Text(PhoneCopy.text("Open Doppiko settings on your Mac and enter the one-time code shown there.",
+                                "Откройте настройки Doppiko на Mac и введите одноразовый код с этого экрана."))
                 .font(.system(size: 14)).lineSpacing(3).foregroundStyle(.white.opacity(0.58))
             TextField("000000", text: $pairingCode).keyboardType(.numberPad)
                 .font(.system(size: 28, weight: .medium, design: .rounded).monospacedDigit())
@@ -293,14 +305,15 @@ struct DoppikoPhoneApp: App {
                 .onChange(of: pairingCode) { _, value in
                     pairingCode = String(value.filter(\.isNumber).prefix(6))
                 }
-            Button("Подключить") {
+            Button(PhoneCopy.text("Connect", "Подключить")) {
                 Task { await link.connect(result, code: pairingCode); if link.paired { pairingTarget = nil } }
             }
             .font(.system(size: 16, weight: .medium)).foregroundStyle(.black)
             .frame(maxWidth: .infinity).padding(14).background(.white, in: Capsule())
             .disabled(pairingCode.count != 6)
             .opacity(pairingCode.count == 6 ? 1 : 0.42)
-            .accessibilityHint("Введите шестизначный код, показанный в настройках Doppiko на Mac")
+            .accessibilityHint(PhoneCopy.text("Enter the six-digit code shown in Doppiko settings on your Mac",
+                                              "Введите шестизначный код, показанный в настройках Doppiko на Mac"))
         }
         .padding(24).padding(.top, 12)
         .presentationBackground(.ultraThinMaterial)
@@ -327,5 +340,15 @@ private struct AdaptiveGlassSurface<S: Shape>: ViewModifier {
         } else {
             content.background(.ultraThinMaterial, in: shape)
         }
+    }
+}
+
+enum PhoneCopy {
+    private static var isRussian: Bool {
+        (Locale.preferredLanguages.first ?? "en").lowercased().hasPrefix("ru")
+    }
+
+    static func text(_ english: String, _ russian: String) -> String {
+        isRussian ? russian : english
     }
 }

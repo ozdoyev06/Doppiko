@@ -27,9 +27,9 @@
 		<string>_doppiko._tcp</string>
 	</array>
 	<key>NSLocalNetworkUsageDescription</key>
-	<string>Doppiko finds and connects to your Mac on the same local network.</string>
+	<string>NSLocalNetworkUsageDescription</string>
 	<key>NSMicrophoneUsageDescription</key>
-	<string>Doppiko records while you use its voice button and sends the recording over your local network to the paired Mac, where it is transcribed with your configured OpenAI account.</string>
+	<string>NSMicrophoneUsageDescription</string>
 	<key>UIDeviceFamily</key>
 	<array>
 		<integer>1</integer>
