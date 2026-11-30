@@ -67,6 +67,15 @@ final class PhoneLink: ObservableObject {
         self.browser = browser
     }
 
+    func refreshDiscovery() {
+        guard foreground, !paired else { return }
+        browser?.cancel()
+        browser = nil
+        macs = []
+        status = "Ищем Mac в этой сети"
+        start()
+    }
+
     func setForeground(_ value: Bool) {
         guard foreground != value else { return }
         foreground = value

@@ -13,7 +13,11 @@ struct DoppikoPhoneApp: App {
     var body: some Scene {
         WindowGroup {
             ZStack {
-                Color(red: 0.035, green: 0.04, blue: 0.055).ignoresSafeArea()
+                ZStack {
+                    Color(red: 0.025, green: 0.03, blue: 0.042)
+                    RadialGradient(colors: [Color.white.opacity(0.055), .clear], center: .topLeading,
+                                   startRadius: 8, endRadius: 560)
+                }.ignoresSafeArea()
                 VStack(spacing: 0) {
                     header
                     if link.paired { connectedContent } else { pairingContent }
@@ -34,87 +38,179 @@ struct DoppikoPhoneApp: App {
 
     private var header: some View {
         HStack(spacing: 10) {
-            Image(systemName: "sparkle").font(.system(size: 19, weight: .medium))
-            Text("Doppiko").font(.system(size: 20, weight: .semibold))
+            Image(systemName: "sparkle").font(.system(size: 18, weight: .medium))
+                .foregroundStyle(.white.opacity(0.92))
+            Text("Doppiko").font(.system(size: 19, weight: .semibold)).tracking(-0.35)
             Spacer()
-            Circle().fill(link.paired ? .green : .gray.opacity(0.6)).frame(width: 7, height: 7)
+            Circle().fill(link.paired ? Color.green : Color.white.opacity(0.34)).frame(width: 6, height: 6)
             Text(link.paired ? link.connectedName : "Mac не подключён")
-                .font(.system(size: 13)).foregroundStyle(.white.opacity(0.68))
+                .font(.system(size: 12, weight: .medium)).foregroundStyle(.white.opacity(0.66))
+                .lineLimit(1).truncationMode(.middle)
             if link.paired {
                 Button { link.disconnect() } label: { Image(systemName: "rectangle.portrait.and.arrow.right") }
-                    .buttonStyle(.plain).padding(.leading, 6)
+                    .buttonStyle(.plain).foregroundStyle(.white.opacity(0.7)).padding(.leading, 6)
             }
         }
-        .padding(.horizontal, 22).padding(.top, 14).padding(.bottom, 12)
+        .padding(.horizontal, 22).padding(.top, 10).padding(.bottom, 12)
     }
 
     private var pairingContent: some View {
-        VStack(alignment: .leading, spacing: 18) {
-            VStack(alignment: .leading, spacing: 7) {
-                Text("Ваш Mac").font(.system(size: 30, weight: .medium)).tracking(-0.7)
-                Text(link.status).font(.system(size: 14)).foregroundStyle(.white.opacity(0.55))
-            }
-            if link.macs.isEmpty {
-                ContentUnavailableView("Ищем Mac", systemImage: "macbook.and.iphone",
-                                       description: Text("Откройте Doppiko на Mac и подключите устройства к одной сети."))
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else {
-                ScrollView {
-                    VStack(spacing: 9) {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 24) {
+                VStack(alignment: .leading, spacing: 9) {
+                    Text("Ваш Mac. Всегда рядом.")
+                        .font(.system(size: 32, weight: .medium)).tracking(-1.05)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Text("Подключитесь к Doppiko на Mac, чтобы видеть экран и продолжать задачи с iPhone.")
+                        .font(.system(size: 15)).lineSpacing(4)
+                        .foregroundStyle(.white.opacity(0.58))
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+
+                if link.macs.isEmpty {
+                    discoveryCard
+                } else {
+                    VStack(alignment: .leading, spacing: 12) {
+                        HStack {
+                            Text("Mac в этой сети").font(.system(size: 14, weight: .medium))
+                            Spacer()
+                            Text("\(link.macs.count)").font(.system(size: 12, weight: .medium).monospacedDigit())
+                                .foregroundStyle(.white.opacity(0.5))
+                        }
                         ForEach(Array(link.macs.enumerated()), id: \.offset) { _, mac in
-                            Button { pairingCode = ""; pairingTarget = PairingSelection(result: mac) } label: {
+                            Button {
+                                pairingCode = ""
+                                pairingTarget = PairingSelection(result: mac)
+                            } label: {
                                 HStack(spacing: 14) {
-                                    Image(systemName: "laptopcomputer").font(.system(size: 21))
-                                    Text(serviceName(mac)).font(.system(size: 16, weight: .medium))
-                                    Spacer()
-                                    Image(systemName: "chevron.right").font(.system(size: 12, weight: .semibold))
-                                        .foregroundStyle(.white.opacity(0.4))
-                                }.padding(16)
-                                    .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 20))
+                                    Image(systemName: "laptopcomputer")
+                                        .font(.system(size: 20, weight: .regular))
+                                        .frame(width: 42, height: 42)
+                                        .background(.white.opacity(0.07), in: Circle())
+                                    VStack(alignment: .leading, spacing: 3) {
+                                        Text(serviceName(mac)).font(.system(size: 15, weight: .medium))
+                                        Text("Нажмите, чтобы подключить")
+                                            .font(.system(size: 12)).foregroundStyle(.white.opacity(0.52))
+                                    }
+                                    Spacer(minLength: 8)
+                                    Image(systemName: "arrow.up.right")
+                                        .font(.system(size: 12, weight: .semibold))
+                                        .foregroundStyle(.white.opacity(0.56))
+                                }
+                                .padding(15)
+                                .contentShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
+                                .modifier(AdaptiveGlassSurface(shape: RoundedRectangle(cornerRadius: 22, style: .continuous)))
+                                .overlay(RoundedRectangle(cornerRadius: 22, style: .continuous)
+                                    .stroke(.white.opacity(0.08), lineWidth: 0.7))
                             }.buttonStyle(.plain)
                         }
                     }
                 }
+
+                HStack(spacing: 8) {
+                    Image(systemName: "lock.shield").font(.system(size: 12, weight: .medium))
+                    Text("Сопряжение по одноразовому коду в вашей локальной сети")
+                        .font(.system(size: 12)).lineSpacing(2)
+                }
+                .foregroundStyle(.white.opacity(0.45))
+                .padding(.top, 2)
             }
+            .padding(.horizontal, 22).padding(.top, 24).padding(.bottom, 28)
         }
-        .padding(.horizontal, 20).padding(.top, 24)
+        .scrollIndicators(.hidden)
+        .frame(maxHeight: .infinity, alignment: .top)
+    }
+
+    private var discoveryCard: some View {
+        VStack(alignment: .leading, spacing: 18) {
+            HStack(alignment: .top) {
+                ZStack {
+                    Circle().fill(.white.opacity(0.06)).frame(width: 54, height: 54)
+                    Image(systemName: "macbook.and.iphone")
+                        .font(.system(size: 23, weight: .regular))
+                        .foregroundStyle(.white.opacity(0.9))
+                }
+                Spacer()
+                HStack(spacing: 7) {
+                    ProgressView().controlSize(.small).tint(.white.opacity(0.82))
+                    Text("Поиск").font(.system(size: 11, weight: .medium))
+                }
+                .padding(.horizontal, 11).padding(.vertical, 8)
+                .background(.white.opacity(0.07), in: Capsule())
+                .foregroundStyle(.white.opacity(0.72))
+            }
+
+            VStack(alignment: .leading, spacing: 7) {
+                Text("Откройте Doppiko на Mac")
+                    .font(.system(size: 20, weight: .medium)).tracking(-0.35)
+                Text("Оба устройства должны быть подключены к одной Wi-Fi сети. Mac появится здесь автоматически.")
+                    .font(.system(size: 14)).lineSpacing(4).foregroundStyle(.white.opacity(0.58))
+            }
+
+            Button { link.refreshDiscovery() } label: {
+                HStack(spacing: 8) {
+                    Image(systemName: "arrow.clockwise").font(.system(size: 13, weight: .semibold))
+                    Text("Обновить поиск").font(.system(size: 14, weight: .semibold))
+                }
+                .foregroundStyle(.black)
+                .padding(.horizontal, 16).padding(.vertical, 12)
+                .background(.white, in: Capsule())
+            }
+            .buttonStyle(.plain)
+        }
+        .padding(20)
+        .background(RoundedRectangle(cornerRadius: 26, style: .continuous).fill(.white.opacity(0.035)))
+        .modifier(AdaptiveGlassSurface(shape: RoundedRectangle(cornerRadius: 26, style: .continuous)))
+        .overlay(RoundedRectangle(cornerRadius: 26, style: .continuous)
+            .stroke(.white.opacity(0.09), lineWidth: 0.75))
     }
 
     private var connectedContent: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 7) {
-                Circle().fill(link.busy ? .orange : .green).frame(width: 6, height: 6)
-                Text(link.status).font(.system(size: 12)).foregroundStyle(.white.opacity(0.6)).lineLimit(1)
+                Circle().fill(link.busy ? Color.orange : Color.green).frame(width: 6, height: 6)
+                Text(link.status).font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(.white.opacity(0.66)).lineLimit(1)
                 Spacer(minLength: 4)
                 if link.busy {
                     Button { Task { await link.stopTask() } } label: {
-                        Label("Стоп", systemImage: "stop.fill").font(.system(size: 11, weight: .medium))
-                            .foregroundStyle(.white.opacity(0.75))
-                    }.buttonStyle(.plain)
+                        Label("Стоп", systemImage: "stop.fill").font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(.white.opacity(0.84))
+                            .padding(.horizontal, 11).padding(.vertical, 7)
+                            .background(.white.opacity(0.08), in: Capsule())
+                    }.buttonStyle(.plain).accessibilityLabel("Остановить задачу")
                 }
-            }.padding(.horizontal, 20).padding(.bottom, 2)
+            }.padding(.horizontal, 20).padding(.top, 4)
 
             if let screen = link.screen, link.screenAvailable {
                 Image(uiImage: screen)
                     .resizable().scaledToFit()
-                    .frame(maxHeight: 230)
-                    .clipShape(RoundedRectangle(cornerRadius: 17))
+                    .frame(maxWidth: .infinity).frame(height: 226)
+                    .background(.black.opacity(0.25))
+                    .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
                     .overlay(alignment: .topTrailing) {
-                        Label("LIVE", systemImage: "circle.fill").font(.system(size: 9, weight: .bold))
-                            .padding(.horizontal, 9).padding(.vertical, 6)
-                            .background(.ultraThinMaterial, in: Capsule()).padding(10)
+                        HStack(spacing: 6) {
+                            Circle().fill(Color.green).frame(width: 5, height: 5)
+                            Text("ЭКРАН MAC").font(.system(size: 9, weight: .semibold)).tracking(0.6)
+                        }
+                        .padding(.horizontal, 10).padding(.vertical, 7)
+                        .background(.ultraThinMaterial, in: Capsule()).padding(11)
                     }
-                    .padding(.horizontal, 16)
+                    .overlay(RoundedRectangle(cornerRadius: 22, style: .continuous)
+                        .stroke(.white.opacity(0.08), lineWidth: 0.8))
+                    .padding(.horizontal, 14)
             } else {
-                RoundedRectangle(cornerRadius: 17).fill(.white.opacity(0.05))
-                    .frame(height: 125)
+                RoundedRectangle(cornerRadius: 22, style: .continuous).fill(.white.opacity(0.04))
+                    .frame(height: 150)
                     .overlay {
                         Label(link.screenAvailable ? "Получаю экран Mac…" : "Экран Mac недоступен · проверьте запись экрана на Mac",
                               systemImage: "display")
-                            .font(.system(size: 12)).foregroundStyle(.white.opacity(0.48))
+                            .font(.system(size: 13)).foregroundStyle(.white.opacity(0.52))
                             .multilineTextAlignment(.center).padding(.horizontal, 20)
                     }
-                    .padding(.horizontal, 16)
+                    .overlay(RoundedRectangle(cornerRadius: 22, style: .continuous)
+                        .stroke(.white.opacity(0.07), lineWidth: 0.7))
+                    .padding(.horizontal, 14)
             }
 
             ScrollViewReader { proxy in
@@ -124,8 +220,9 @@ struct DoppikoPhoneApp: App {
                             messageBubble(message.role, message.text).id(message.id)
                         }
                         if !link.streaming.isEmpty { messageBubble("assistant", link.streaming).id("streaming-message") }
-                    }.padding(.horizontal, 18).padding(.vertical, 10)
+                    }.padding(.horizontal, 18).padding(.vertical, 12)
                 }
+                .scrollIndicators(.hidden)
                 .onChange(of: link.messages.count) { _, _ in
                     if let last = link.messages.last { withAnimation(.easeOut(duration: 0.2)) { proxy.scrollTo(last.id, anchor: .bottom) } }
                 }
@@ -134,16 +231,16 @@ struct DoppikoPhoneApp: App {
                 }
             }
         }
-        .padding(.top, 8)
+        .padding(.top, 6).frame(maxHeight: .infinity, alignment: .top)
     }
 
     private func messageBubble(_ role: String, _ text: String) -> some View {
         HStack {
             if role == "user" { Spacer(minLength: 35) }
-            Text(text).font(.system(size: 15)).lineSpacing(3)
+            Text(text).font(.system(size: 15)).lineSpacing(4)
                 .padding(.horizontal, 14).padding(.vertical, 11)
                 .background(role == "user" ? .white.opacity(0.12) : .clear,
-                            in: RoundedRectangle(cornerRadius: 18))
+                            in: RoundedRectangle(cornerRadius: 19, style: .continuous))
             if role != "user" { Spacer(minLength: 28) }
         }
     }
@@ -153,11 +250,11 @@ struct DoppikoPhoneApp: App {
             Button { Task { await link.toggleListening() } } label: {
                 Image(systemName: link.listening ? "stop.fill" : "mic")
                     .font(.system(size: 17, weight: .medium))
-                    .foregroundStyle(link.listening ? .orange : .white.opacity(0.76))
-                    .frame(width: 44, height: 48)
+                    .foregroundStyle(link.listening ? Color.orange : Color.white.opacity(0.78))
+                    .frame(width: 42, height: 46)
             }.buttonStyle(.plain).disabled((link.busy || link.sending) && !link.listening)
             TextField(link.listening ? "Говорите · нажмите ⏹ для отправки" : "Скажите Doppiko…", text: $request, axis: .vertical)
-                .lineLimit(1...4).font(.system(size: 15)).padding(.vertical, 13)
+                .lineLimit(1...4).font(.system(size: 15)).padding(.vertical, 12)
                 .disabled(link.listening || link.busy || link.sending)
                 .padding(.leading, 4)
             Button {
@@ -169,10 +266,11 @@ struct DoppikoPhoneApp: App {
                 Image(systemName: "arrow.up").font(.system(size: 16, weight: .semibold))
                     .foregroundStyle(.black).frame(width: 42, height: 42).background(.white, in: Circle())
             }.buttonStyle(.plain).disabled(request.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || link.busy || link.sending)
-                .padding(5)
+                .padding(4).accessibilityLabel("Отправить сообщение")
         }
-        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 25))
-        .overlay(RoundedRectangle(cornerRadius: 25).stroke(.white.opacity(0.09), lineWidth: 0.7))
+        .background(RoundedRectangle(cornerRadius: 26, style: .continuous).fill(.white.opacity(0.035)))
+        .modifier(AdaptiveGlassSurface(shape: RoundedRectangle(cornerRadius: 26, style: .continuous)))
+        .overlay(RoundedRectangle(cornerRadius: 26, style: .continuous).stroke(.white.opacity(0.085), lineWidth: 0.7))
         .overlay(alignment: .topLeading) {
             if !link.transcriptPreview.isEmpty {
                 Text(link.transcriptPreview).font(.system(size: 11)).foregroundStyle(.white.opacity(0.56))
@@ -184,13 +282,14 @@ struct DoppikoPhoneApp: App {
 
     private func pairingSheet(_ result: NWBrowser.Result) -> some View {
         VStack(alignment: .leading, spacing: 18) {
-            Text("Подключить Mac").font(.system(size: 24, weight: .medium))
-            Text("Откройте Настройки Doppiko на Mac и введите показанный там одноразовый код.")
-                .font(.system(size: 14)).foregroundStyle(.white.opacity(0.58))
+            Text("Подключить Mac").font(.system(size: 25, weight: .medium)).tracking(-0.5)
+            Text("Откройте настройки Doppiko на Mac и введите одноразовый код с этого экрана.")
+                .font(.system(size: 14)).lineSpacing(3).foregroundStyle(.white.opacity(0.58))
             TextField("000000", text: $pairingCode).keyboardType(.numberPad)
                 .font(.system(size: 28, weight: .medium, design: .rounded).monospacedDigit())
                 .multilineTextAlignment(.center).padding(15)
-                .background(.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 16))
+                .background(.white.opacity(0.055), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).stroke(.white.opacity(0.08), lineWidth: 0.8))
                 .onChange(of: pairingCode) { _, value in
                     pairingCode = String(value.filter(\.isNumber).prefix(6))
                 }
@@ -200,9 +299,11 @@ struct DoppikoPhoneApp: App {
             .font(.system(size: 16, weight: .medium)).foregroundStyle(.black)
             .frame(maxWidth: .infinity).padding(14).background(.white, in: Capsule())
             .disabled(pairingCode.count != 6)
-            .opacity(pairingCode.count == 6 ? 1 : 0.45)
+            .opacity(pairingCode.count == 6 ? 1 : 0.42)
+            .accessibilityHint("Введите шестизначный код, показанный в настройках Doppiko на Mac")
         }
-        .padding(24).padding(.top, 12).background(Color(red: 0.07, green: 0.08, blue: 0.1))
+        .padding(24).padding(.top, 12)
+        .presentationBackground(.ultraThinMaterial)
     }
 
     private func serviceName(_ result: NWBrowser.Result) -> String {
@@ -213,5 +314,18 @@ struct DoppikoPhoneApp: App {
     private struct PairingSelection: Identifiable {
         let id = UUID()
         let result: NWBrowser.Result
+    }
+}
+
+private struct AdaptiveGlassSurface<S: Shape>: ViewModifier {
+    let shape: S
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        if #available(iOS 26.0, *) {
+            content.glassEffect(.regular, in: shape)
+        } else {
+            content.background(.ultraThinMaterial, in: shape)
+        }
     }
 }
