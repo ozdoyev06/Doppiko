@@ -8,7 +8,7 @@ Open Doppiko on Mac → Settings → iPhone companion, enter the displayed one-u
 
 The Xcode project is generated from `project.yml` with XcodeGen 2.42.0. The shared scheme is `DoppikoPhone`. The current bundle identifier in the project is `app.doppiko.phone`; it must be registered to the Doppiko Apple Developer team before signing or TestFlight upload.
 
-GitHub Actions builds the Release app for a generic iPhone device and stores the unsigned `.app` as a build artifact. This verifies the iOS SDK build; it does not sign or upload the app.
+GitHub Actions archives the Release app for a generic iPhone device and stores the unsigned `.xcarchive` as a build artifact. This verifies the iOS SDK build; it does not sign or upload the app.
 
 ## Xcode Cloud and TestFlight
 
