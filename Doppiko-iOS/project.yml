@@ -8,7 +8,6 @@ settings:
   base:
     DEVELOPMENT_TEAM: U8QHYG2G45
     SWIFT_VERSION: "5.0"
-    DEVELOPMENT_TEAM: U8QHYG2G45
 schemes:
   DoppikoPhone:
     build:
@@ -26,13 +25,13 @@ targets:
     platform: iOS
     sources:
       - Sources/DoppikoPhone
+      - Assets.xcassets
     settings:
       base:
         CODE_SIGN_STYLE: Automatic
-        GENERATE_INFOPLIST_FILE: YES
-        INFOPLIST_KEY_CFBundleDisplayName: Doppiko
-        INFOPLIST_KEY_NSMicrophoneUsageDescription: "Speak to Doppiko on your Mac."
-        INFOPLIST_KEY_NSLocalNetworkUsageDescription: "Connect to your Mac on the same network."
+        GENERATE_INFOPLIST_FILE: NO
+        INFOPLIST_FILE: Info.plist
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         PRODUCT_BUNDLE_IDENTIFIER: app.doppiko.phone
         TARGETED_DEVICE_FAMILY: "1"
         MARKETING_VERSION: "0.1.0"

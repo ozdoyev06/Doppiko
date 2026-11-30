@@ -34,6 +34,12 @@
 	<string>Doppiko accesses Downloads only for requested file operations, such as organizing files into a folder.</string>
 	<key>NSHighResolutionCapable</key>
 	<true/>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>Doppiko connects to your paired iPhone on the same local network so you can view the Mac screen and send requests.</string>
+	<key>NSBonjourServices</key>
+	<array>
+		<string>_doppiko._tcp</string>
+	</array>
 	<key>NSHumanReadableCopyright</key>
 	<string>Doppiko</string>
 	<key>NSMicrophoneUsageDescription</key>

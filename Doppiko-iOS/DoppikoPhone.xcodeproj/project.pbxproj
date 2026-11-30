@@ -7,12 +7,16 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		17C66F2C061F39C8C1D20CA7 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 655F696D2E3C32D3F9065E92 /* Assets.xcassets */; };
 		35431CE9E67FF2F0256637FE /* DoppikoPhoneApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 27BED9AB8527DC221CF5CF23 /* DoppikoPhoneApp.swift */; };
+		B7D3B0C06446235638F3DC27 /* PhoneLink.swift in Sources */ = {isa = PBXBuildFile; fileRef = 351425F45EDD9546F7EDD309 /* PhoneLink.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
 		27BED9AB8527DC221CF5CF23 /* DoppikoPhoneApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DoppikoPhoneApp.swift; sourceTree = "<group>"; };
 		2D6F4FA0711063CDF0ED41BF /* DoppikoPhone.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = DoppikoPhone.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		351425F45EDD9546F7EDD309 /* PhoneLink.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhoneLink.swift; sourceTree = "<group>"; };
+		655F696D2E3C32D3F9065E92 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXGroup section */
@@ -20,6 +24,7 @@
 			isa = PBXGroup;
 			children = (
 				27BED9AB8527DC221CF5CF23 /* DoppikoPhoneApp.swift */,
+				351425F45EDD9546F7EDD309 /* PhoneLink.swift */,
 			);
 			name = DoppikoPhone;
 			path = Sources/DoppikoPhone;
@@ -28,6 +33,7 @@
 		140A02C8FCFBA3D7E6D7A38C = {
 			isa = PBXGroup;
 			children = (
+				655F696D2E3C32D3F9065E92 /* Assets.xcassets */,
 				05F650F4D79407DA80270E92 /* DoppikoPhone */,
 				57C0B9BD6BB7001CFD1CABEB /* Products */,
 			);
@@ -49,6 +55,7 @@
 			buildConfigurationList = 8F04B843E84CE8B9F28611B2 /* Build configuration list for PBXNativeTarget "DoppikoPhone" */;
 			buildPhases = (
 				9CCC58A4FE223B2726FF2DFF /* Sources */,
+				60B9AEA9F6884671B5ED37DE /* Resources */,
 			);
 			buildRules = (
 			);
@@ -91,12 +98,24 @@
 		};
 /* End PBXProject section */
 
+/* Begin PBXResourcesBuildPhase section */
+		60B9AEA9F6884671B5ED37DE /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				17C66F2C061F39C8C1D20CA7 /* Assets.xcassets in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXResourcesBuildPhase section */
+
 /* Begin PBXSourcesBuildPhase section */
 		9CCC58A4FE223B2726FF2DFF /* Sources */ = {
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
 				35431CE9E67FF2F0256637FE /* DoppikoPhoneApp.swift in Sources */,
+				B7D3B0C06446235638F3DC27 /* PhoneLink.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -110,10 +129,8 @@
 				CODE_SIGN_IDENTITY = "iPhone Developer";
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
-				GENERATE_INFOPLIST_FILE = YES;
-				INFOPLIST_KEY_CFBundleDisplayName = Doppiko;
-				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "Connect to your Mac on the same network.";
-				INFOPLIST_KEY_NSMicrophoneUsageDescription = "Speak to Doppiko on your Mac.";
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = Info.plist;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/Frameworks",
@@ -253,10 +270,8 @@
 				CODE_SIGN_IDENTITY = "iPhone Developer";
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
-				GENERATE_INFOPLIST_FILE = YES;
-				INFOPLIST_KEY_CFBundleDisplayName = Doppiko;
-				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "Connect to your Mac on the same network.";
-				INFOPLIST_KEY_NSMicrophoneUsageDescription = "Speak to Doppiko on your Mac.";
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = Info.plist;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/Frameworks",

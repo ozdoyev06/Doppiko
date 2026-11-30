@@ -2,6 +2,7 @@ import SwiftUI
 
 struct MainView: View {
     @ObservedObject var model: AppModel
+    @ObservedObject var phoneBridge: MacPhoneBridge
     var openConversation: () -> Void
     var showGuide: () -> Void
     var previewVoice: () -> Void
@@ -218,6 +219,23 @@ struct MainView: View {
                 .padding(20).background(WorkspaceGlass(radius: 21))
                 .disabled(model.isBusy)
             section(model.ui("Mac access", "Доступ к Mac")) { PermissionSetupView(model: model) }
+            section(model.ui("iPhone companion", "Подключение iPhone")) {
+                HStack(spacing: 14) {
+                    VStack(alignment: .leading, spacing: 5) {
+                        Text(phoneBridge.isRunning ? model.ui("Ready on this network", "Готов в этой сети") : model.ui("Starting local connection…", "Запускаю локальное подключение…"))
+                            .font(DoppikoTheme.font(12, weight: .medium))
+                        Text(model.ui("Enter this one time code in Doppiko for iPhone.", "Введите этот одноразовый код в Doppiko для iPhone."))
+                            .font(DoppikoTheme.font(10)).foregroundStyle(DoppikoTheme.muted)
+                    }
+                    Spacer()
+                    Text(phoneBridge.pairingCode)
+                        .font(.system(size: 24, weight: .medium, design: .rounded).monospacedDigit())
+                        .tracking(3)
+                    Button { phoneBridge.rotateCode() } label: {
+                        Image(systemName: "arrow.clockwise").font(.system(size: 13)).foregroundStyle(DoppikoTheme.muted)
+                    }.buttonStyle(.plain).help(model.ui("Create a new pairing code", "Создать новый код"))
+                }
+            }
             section("OpenAI") { keySettings }
             section(model.ui("Interaction", "Управление")) {
                 VStack(spacing: 18) {

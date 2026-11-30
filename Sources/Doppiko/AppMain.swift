@@ -242,6 +242,7 @@ struct CompanionHoverReentryPolicy {
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     let model: AppModel
+    let phoneBridge: MacPhoneBridge
     private var mainWindow: NSWindow!
     private var conversationPanel: CompanionPanel!
     private var companionHost: FirstMouseHostingView<TopCompanionView>!
@@ -294,6 +295,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         isSnapshot = CommandLine.arguments.contains("--snapshot")
         startedByHotkey = CommandLine.arguments.contains("--hotkey-launch")
         model = AppModel(persistenceEnabled: !CommandLine.arguments.contains("--snapshot"))
+        phoneBridge = MacPhoneBridge(model: model)
         super.init()
     }
 
@@ -339,6 +341,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             self?.finishWindowsAfterScreenCapture(restore: restore)
         }
         if !isSnapshot {
+            phoneBridge.start()
             hotkey = HotKeyController { [weak self] in self?.toggleConversation() }
             modifierTimer = Timer.scheduledTimer(withTimeInterval: 1.0 / 60, repeats: true) { [weak self] _ in
                 MainActor.assumeIsolated { self?.updatePushToTalk() }
@@ -404,7 +407,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         mainWindow.delegate = self
         mainWindow.center()
         if !isSnapshot { mainWindow.setFrameAutosaveName("DoppikoMainWindowMinimal") }
-        mainWindow.contentView = FirstMouseHostingView(rootView: MainView(model: model, openConversation: { [weak self] in self?.mainWindow.orderOut(nil); self?.showConversation() }, showGuide: { [weak self] in self?.showGuide() }, previewVoice: { [weak self] in self?.previewVoice() }))
+        mainWindow.contentView = FirstMouseHostingView(rootView: MainView(model: model, phoneBridge: phoneBridge, openConversation: { [weak self] in self?.mainWindow.orderOut(nil); self?.showConversation() }, showGuide: { [weak self] in self?.showGuide() }, previewVoice: { [weak self] in self?.previewVoice() }))
     }
 
     private func interactionScreen(at suppliedPoint: CGPoint? = nil) -> NSScreen? {
@@ -1036,6 +1039,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     func applicationWillTerminate(_ notification: Notification) {
         model.shutdown()
+        phoneBridge.stop()
         stopCompanionTransition()
         hotkey?.setEnabled(false)
         modifierTimer?.invalidate()

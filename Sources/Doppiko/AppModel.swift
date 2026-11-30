@@ -658,6 +658,7 @@ final class AppModel: ObservableObject {
                 var canvasInUse = false
                 var canvasContentProduced = false
                 var drawingFinalReminders = 0
+                var gameBookkeepingRecoveries = 0
                 var desktopRevision = 0
                 var nativeUIRevision = 0
                 var snapshotOwnerPID = target?.processIdentifier
@@ -994,7 +995,10 @@ final class AppModel: ObservableObject {
                     self.streamingReply = ""
                     if reply.calls.isEmpty {
                         var continuation: String?
-                        if webMode, !webTask.finalOnly, !webTask.hasOpened || webTask.shouldRequestMoreEvidence {
+                        let canRecoverBlockedMarketSearch = webMode && webTask.isMarketAnalysis
+                            && webTask.hasOpened && !webTask.hasEvidence && self.webSearchEnabled && webSearchCalls < 3
+                        if webMode, !webTask.finalOnly,
+                           !webTask.hasOpened || webTask.shouldRequestMoreEvidence || canRecoverBlockedMarketSearch {
                             continuation = "The public-web task has not obtained its required readable evidence. Use web_action open/read or a cited web_search. Do not repeat inaccessible pages or invent market data.\n" + webTask.instructions
                         }
                         switch gameTask.terminalDecision(objectiveVerified: taskState.hasCompletionEvidence && verifiedGamePlanCount == gameTask.interactionRevision, blocked: gameTask.requiresContinuation && taskState.hasBlockedStep) {
@@ -1538,8 +1542,17 @@ final class AppModel: ObservableObject {
                                 logAction("The game view changed after the UI input. Inspect the new frame and choose the next control.")
                             }
                         }
-                        gameBookkeepingRounds = gameTask.interactionRevision > gameRevisionBeforeRound ? 0 : gameBookkeepingRounds + 1
+                        let gameMadeProgress = gameTask.interactionRevision > gameRevisionBeforeRound
+                        gameBookkeepingRounds = gameMadeProgress ? 0 : gameBookkeepingRounds + 1
+                        if gameMadeProgress { gameBookkeepingRecoveries = 0 }
                         if gameBookkeepingRounds >= 5, !taskState.hasBlockedStep {
+                            guard gameBookkeepingRecoveries == 0 else {
+                                self.game.stop()
+                                throw NSError(domain: "Doppiko.Agent", code: 3, userInfo: [NSLocalizedDescriptionKey:
+                                    self.ui("The task remains unfinished after a fresh-state recovery; controls were released and no progress was verified.",
+                                            "После проверки состояния игры задача остаётся незавершённой; клавиши отпущены, прогресс не подтверждён.")])
+                            }
+                            gameBookkeepingRecoveries += 1
                             switch gameTask.stalledRoundDecision() {
                             case .recoverTask:
                                 self.game.stop(); requestedScreen = true; requestedUI = true
@@ -1549,7 +1562,7 @@ final class AppModel: ObservableObject {
                                 throw NSError(domain: "Doppiko.Agent", code: 3, userInfo: [NSLocalizedDescriptionKey:
                                     self.ui("The game reported a concrete blocker. Inputs are released; inspect the blocker before continuing.",
                                             "В игре обнаружено препятствие. Клавиши отпущены; проверьте экран и выберите способ продолжить.")])
-                            case .stopNoProgress, .recoverTask:
+                            case .stopNoProgress:
                                 self.game.stop()
                                 requestedScreen = true
                                 requestedUI = true
@@ -1716,6 +1729,25 @@ final class AppModel: ObservableObject {
             } catch is CancellationError { }
             catch { if self.operationID == token { self.failVoice(error, token: token) } }
         }
+    }
+
+    @discardableResult
+    func receivePhoneRecording(_ recording: VoiceRecording) -> Bool {
+        guard !isBusy else { lastError = ui("Doppiko is already working", "Doppiko уже выполняет задачу"); return false }
+        guard allowAIRequest(showConversation: true, voice: true) else { return false }
+        invalidateOperation(preserveDesktop: desktop.hasRevealedDesktop)
+        interruptedGoal = nil
+        lastError = nil
+        backgroundVoiceOperation = false
+        listeningShowsConversation = true
+        isConversationVisible = true
+        let target = targetApplication()
+        let token = beginOperation(.thinking)
+        lastInputOrigin = "voice"
+        desktop.beginTask()
+        processVoiceRecording(recording, snapshot: screenEnabled ? captureScreen(pointing: false) : nil,
+                              target: target, token: token)
+        return true
     }
 
     static func commandAfterWakeName(_ value: String) -> String {
@@ -2404,7 +2436,7 @@ final class AppModel: ObservableObject {
         if let screenCaptureProvider { return try screenCaptureProvider(pointing) }
         return try desktop.capture(includePointing:pointing, on: display)
     }
-    private func captureScreen(pointing: Bool) -> DesktopSnapshot? {
+    func captureScreen(pointing: Bool) -> DesktopSnapshot? {
         lastCaptureError = nil
         guard screenEnabled && liveEnabled else { return nil }
         do {
@@ -2427,6 +2459,14 @@ final class AppModel: ObservableObject {
             writeDiagnostics(capture:error.localizedDescription)
             return nil
         }
+    }
+    /// A passive thumbnail for the paired iPhone. Unlike task captures this
+    /// must never hide or reorder Doppiko's windows, since it is polled while
+    /// the phone's live view is open.
+    func capturePhoneScreen() -> Data? {
+        guard screenEnabled, liveEnabled, DesktopPermissions.screenGranted,
+              !DesktopPermissions.screenLocked else { return nil }
+        return try? desktop.capture(includePointing: false).jpegData
     }
     private let diagnosticWriter = DispatchQueue(label:"app.doppiko.diagnostics",qos:.utility)
     private func writeDiagnostics(capture: String? = nil) {

@@ -1,0 +1,313 @@
+import Foundation
+import Network
+import UIKit
+import AVFoundation
+import Combine
+
+private final class OneShotResumeGate: @unchecked Sendable {
+    private let lock = NSLock()
+    private var didResume = false
+    func resume(_ continuation: CheckedContinuation<Void, Error>, error: Error? = nil) {
+        lock.lock()
+        guard !didResume else { lock.unlock(); return }
+        didResume = true
+        lock.unlock()
+        if let error { continuation.resume(throwing: error) }
+        else { continuation.resume() }
+    }
+}
+
+@MainActor
+final class PhoneLink: ObservableObject {
+    struct Message: Identifiable, Decodable {
+        let id: String
+        let role: String
+        let text: String
+    }
+
+    @Published private(set) var macs: [NWBrowser.Result] = []
+    @Published private(set) var connectedName = ""
+    @Published private(set) var connected = false
+    @Published private(set) var paired = false
+    @Published private(set) var busy = false
+    @Published private(set) var status = "Ищем Mac в этой сети"
+    @Published private(set) var messages: [Message] = []
+    @Published private(set) var streaming = ""
+    @Published private(set) var transcriptPreview = ""
+    @Published private(set) var screen: UIImage?
+    @Published private(set) var screenAvailable = false
+    @Published private(set) var sending = false
+    @Published private(set) var recordingSeconds: TimeInterval = 0
+    private var browser: NWBrowser?
+    private var connection: NWConnection?
+    private var polling: Task<Void, Never>?
+    private var exchangeInProgress = false
+    private var exchangeWaiters: [CheckedContinuation<Void, Never>] = []
+    private var foreground = true
+    private var audioRecorder: AVAudioRecorder?
+    private var recordingURL: URL?
+    private var recordingTimer: Timer?
+    private static let maximumRecordingSeconds: TimeInterval = 600
+    @Published private(set) var listening = false
+
+    func start() {
+        guard foreground, browser == nil else { return }
+        let browser = NWBrowser(for: .bonjour(type: "_doppiko._tcp", domain: nil), using: .tcp)
+        browser.browseResultsChangedHandler = { [weak self] results, _ in
+            MainActor.assumeIsolated {
+                self?.macs = results.sorted { $0.endpoint.debugDescription < $1.endpoint.debugDescription }
+            }
+        }
+        browser.stateUpdateHandler = { [weak self] state in
+            MainActor.assumeIsolated {
+                if case .failed = state { self?.status = "Поиск Mac недоступен" }
+            }
+        }
+        browser.start(queue: .main)
+        self.browser = browser
+    }
+
+    func setForeground(_ value: Bool) {
+        guard foreground != value else { return }
+        foreground = value
+        if value {
+            start()
+            if paired { startPolling() }
+        } else {
+            polling?.cancel(); polling = nil
+            browser?.cancel(); browser = nil
+            cancelRecording()
+        }
+    }
+
+    func connect(_ result: NWBrowser.Result, code: String) async {
+        disconnect()
+        let connection = NWConnection(to: result.endpoint, using: .tcp)
+        self.connection = connection
+        do {
+            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+                let gate = OneShotResumeGate()
+                connection.stateUpdateHandler = { state in
+                    switch state {
+                    case .ready: gate.resume(continuation)
+                    case .failed(let error): gate.resume(continuation, error: error)
+                    case .cancelled: gate.resume(continuation, error: LinkError.disconnected)
+                    default: break
+                    }
+                }
+                connection.start(queue: .main)
+            }
+            connected = true
+            let response = try await exchange(["action": "pair", "code": code])
+            guard response["ok"] as? Bool == true else { throw LinkError.rejected(response["error"] as? String ?? "Код не принят") }
+            paired = true
+            connectedName = response["name"] as? String ?? result.endpoint.debugDescription
+            status = "Подключено к " + connectedName
+            startPolling()
+        } catch {
+            status = error.localizedDescription
+            disconnect()
+        }
+    }
+
+    func send(_ text: String) async {
+        guard paired, !busy, !sending else { return }
+        sending = true
+        defer { sending = false }
+        do {
+            let result = try await exchange(["action": "send", "text": text])
+            await refresh()
+            if result["ok"] as? Bool != true { status = result["error"] as? String ?? "Запрос не принят" }
+            else { status = "Запрос отправлен на Mac" }
+        } catch { status = error.localizedDescription }
+    }
+
+    func stopTask() async {
+        guard paired else { return }
+        do { _ = try await exchange(["action": "stop"]); await refresh() }
+        catch { status = error.localizedDescription }
+    }
+
+    func disconnect() {
+        polling?.cancel(); polling = nil
+        cancelRecording()
+        connection?.cancel(); connection = nil
+        connected = false; paired = false; connectedName = ""; screen = nil; screenAvailable = false
+        busy = false; streaming = ""
+    }
+
+    func toggleListening() async {
+        if listening { finishRecording(); return }
+        guard paired, !busy, !sending else { return }
+        guard await AVAudioApplication.requestRecordPermission() else { status = "Разрешите микрофон"; return }
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("doppiko-phone-\(UUID().uuidString).m4a")
+        do {
+            try AVAudioSession.sharedInstance().setCategory(.playAndRecord, mode: .measurement,
+                                                            options: [.defaultToSpeaker, .duckOthers])
+            try AVAudioSession.sharedInstance().setActive(true)
+            let settings: [String: Any] = [
+                AVFormatIDKey: Int(kAudioFormatMPEG4AAC), AVSampleRateKey: 24_000.0,
+                AVNumberOfChannelsKey: 1, AVEncoderBitRateKey: 48_000,
+                AVEncoderAudioQualityKey: AVAudioQuality.high.rawValue
+            ]
+            let recorder = try AVAudioRecorder(url: url, settings: settings)
+            recorder.prepareToRecord()
+            guard recorder.record(forDuration: Self.maximumRecordingSeconds) else {
+                throw LinkError.recordingUnavailable
+            }
+            audioRecorder = recorder; recordingURL = url; listening = true; recordingSeconds = 0
+            status = "Записываю голос · 0:00"
+            recordingTimer = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    guard let self, let recorder = self.audioRecorder else { return }
+                    self.recordingSeconds = recorder.currentTime
+                    self.status = String(format: "Записываю голос · %d:%02d", Int(recorder.currentTime) / 60, Int(recorder.currentTime) % 60)
+                    if recorder.currentTime >= Self.maximumRecordingSeconds - 0.1 { self.finishRecording() }
+                }
+            }
+        } catch {
+            try? FileManager.default.removeItem(at: url)
+            try? AVAudioSession.sharedInstance().setActive(false)
+            status = "Не удалось начать запись: " + error.localizedDescription
+        }
+    }
+
+    private func finishRecording() {
+        guard let recorder = audioRecorder, let url = recordingURL else { return }
+        let duration = recorder.currentTime
+        recorder.stop(); audioRecorder = nil; recordingURL = nil; listening = false
+        recordingTimer?.invalidate(); recordingTimer = nil
+        recordingSeconds = duration
+        try? AVAudioSession.sharedInstance().setActive(false)
+        guard duration >= 0.25 else {
+            try? FileManager.default.removeItem(at: url); status = "Запись слишком короткая"; return
+        }
+        do {
+            let data = try Data(contentsOf: url)
+            try? FileManager.default.removeItem(at: url)
+            guard data.count <= 8_000_000 else { status = "Запись слишком большая · попробуйте короче"; return }
+            Task { await sendVoice(data, duration: duration) }
+        } catch { try? FileManager.default.removeItem(at: url); status = "Не удалось прочитать запись" }
+    }
+
+    private func cancelRecording() {
+        audioRecorder?.stop(); audioRecorder = nil
+        recordingTimer?.invalidate(); recordingTimer = nil
+        if let recordingURL { try? FileManager.default.removeItem(at: recordingURL) }
+        recordingURL = nil; listening = false; recordingSeconds = 0
+        try? AVAudioSession.sharedInstance().setActive(false)
+    }
+
+    private func sendVoice(_ data: Data, duration: TimeInterval) async {
+        guard paired, !busy, !sending else { status = "Doppiko сейчас занят"; return }
+        sending = true; status = "Отправляю запись на Mac…"
+        defer { sending = false }
+        do {
+            let result = try await exchange(["action": "voice", "audio": data.base64EncodedString(),
+                                             "duration": String(duration)])
+            await refresh()
+            if result["ok"] as? Bool != true { status = result["error"] as? String ?? "Голосовой запрос не принят" }
+        } catch { status = error.localizedDescription }
+    }
+
+    private func pollState() async {
+        while !Task.isCancelled, foreground, paired {
+            await refresh()
+            try? await Task.sleep(for: .seconds(1))
+        }
+    }
+
+    private func startPolling() {
+        polling?.cancel()
+        polling = Task { await self.pollState() }
+    }
+
+    private func refresh() async {
+        guard paired else { return }
+        do {
+            let value = try await exchange(["action": "state"])
+            guard value["ok"] as? Bool == true else {
+                throw LinkError.rejected(value["error"] as? String ?? "Потеряно сопряжение с Mac")
+            }
+            busy = value["busy"] as? Bool ?? busy
+            if !listening, !sending, let label = value["status"] as? String, !label.isEmpty { status = label }
+            streaming = value["streaming"] as? String ?? ""
+            transcriptPreview = value["transcript"] as? String ?? ""
+            if let raw = value["messages"] as? [[String: String]] {
+                messages = raw.compactMap { item in
+                    guard let id = item["id"], let role = item["role"], let text = item["text"] else { return nil }
+                    return Message(id: id, role: role, text: text)
+                }
+            }
+            screenAvailable = value["screenAvailable"] as? Bool ?? false
+            if !screenAvailable { screen = nil }
+            if let encoded = value["screen"] as? String, let data = Data(base64Encoded: encoded) {
+                screen = UIImage(data: data)
+            }
+        } catch {
+            status = error.localizedDescription
+            connected = false; paired = false; screenAvailable = false; screen = nil
+            polling?.cancel(); polling = nil
+            connection?.cancel(); connection = nil
+        }
+    }
+
+    private func exchange(_ object: [String: String]) async throws -> [String: Any] {
+        guard let connection else { throw LinkError.disconnected }
+        await acquireExchange()
+        defer { releaseExchange() }
+        var request = try JSONSerialization.data(withJSONObject: object)
+        request.append(10)
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+            connection.send(content: request, completion: .contentProcessed { error in
+                if let error { continuation.resume(throwing: error) }
+                else { continuation.resume() }
+            })
+        }
+        var buffer = Data()
+        while buffer.count < 8_000_000 {
+            let chunk: Data = try await withCheckedThrowingContinuation { continuation in
+                connection.receive(minimumIncompleteLength: 1, maximumLength: 65_536) { data, _, _, error in
+                    if let error { continuation.resume(throwing: error) }
+                    else if let data { continuation.resume(returning: data) }
+                    else { continuation.resume(throwing: LinkError.disconnected) }
+                }
+            }
+            buffer.append(chunk)
+            if let newline = buffer.firstIndex(of: 10) {
+                let line = buffer.prefix(upTo: newline)
+                guard let json = try JSONSerialization.jsonObject(with: Data(line)) as? [String: Any] else {
+                    throw LinkError.invalidResponse
+                }
+                return json
+            }
+        }
+        throw LinkError.invalidResponse
+    }
+
+    private func acquireExchange() async {
+        if !exchangeInProgress { exchangeInProgress = true; return }
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            exchangeWaiters.append(continuation)
+        }
+    }
+
+    private func releaseExchange() {
+        if exchangeWaiters.isEmpty { exchangeInProgress = false }
+        else { exchangeWaiters.removeFirst().resume() }
+    }
+
+    enum LinkError: LocalizedError {
+        case disconnected, busy, invalidResponse, recordingUnavailable
+        case rejected(String)
+        var errorDescription: String? {
+            switch self {
+            case .disconnected: "Нет соединения с Mac"
+            case .busy: "Подключение занято"
+            case .invalidResponse: "Mac прислал некорректный ответ"
+            case .recordingUnavailable: "Запись не запустилась"
+            case .rejected(let reason): reason
+            }
+        }
+    }
+}

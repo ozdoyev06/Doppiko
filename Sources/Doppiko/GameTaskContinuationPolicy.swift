@@ -141,7 +141,12 @@ struct GameTaskContinuationPolicy {
 
     private mutating func rejectFinal(_ disposition: FinalDisposition) -> FinalDisposition {
         noProgressFinalCount += 1
-        return noProgressFinalCount >= 3 ? stalledRoundDecision() : disposition
+        guard noProgressFinalCount >= 3 else { return disposition }
+        guard recoveryAttemptCount == 0 else {
+            noProgressFinalCount = 0
+            return .stopNoProgress
+        }
+        return stalledRoundDecision()
     }
 
     static func intent(for request: String) -> Intent {
