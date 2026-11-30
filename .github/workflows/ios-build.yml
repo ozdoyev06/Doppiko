@@ -51,8 +51,37 @@ jobs:
           SDK_MAJOR="${SDK_MAJOR%%.*}"
           test "$SDK_MAJOR" -ge 26
 
+      - name: Launch app in iPhone Simulator
+        run: |
+          xcodebuild \
+            -project Doppiko-iOS/DoppikoPhone.xcodeproj \
+            -scheme DoppikoPhone \
+            -configuration Debug \
+            -destination 'generic/platform=iOS Simulator' \
+            -derivedDataPath "$RUNNER_TEMP/doppiko-ios-simulator-derived" \
+            CODE_SIGNING_ALLOWED=NO \
+            build
+
+          DEVICE_ID="$(xcrun simctl list devices available --json | python3 -c 'import json,sys; data=json.load(sys.stdin); print(next(device["udid"] for devices in data["devices"].values() for device in devices if device["name"].startswith("iPhone")))')"
+          test -n "$DEVICE_ID"
+          xcrun simctl boot "$DEVICE_ID" 2>/dev/null || true
+          xcrun simctl bootstatus "$DEVICE_ID" -b
+
+          APP="$RUNNER_TEMP/doppiko-ios-simulator-derived/Build/Products/Debug-iphonesimulator/DoppikoPhone.app"
+          test -d "$APP"
+          xcrun simctl install "$DEVICE_ID" "$APP"
+          xcrun simctl launch "$DEVICE_ID" app.doppiko.phone
+          sleep 3
+          xcrun simctl io "$DEVICE_ID" screenshot "$RUNNER_TEMP/DoppikoPhone-simulator.png"
+
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: DoppikoPhone-unsigned-xcarchive
           path: ${{ runner.temp }}/DoppikoPhone.xcarchive
+          if-no-files-found: error
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: DoppikoPhone-simulator-smoke
+          path: ${{ runner.temp }}/DoppikoPhone-simulator.png
           if-no-files-found: error
