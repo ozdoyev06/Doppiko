@@ -9,6 +9,7 @@ struct MainView: View {
     @State private var historySearch = ""
     @State private var confirmClear = false
     @State private var advanced = false
+    @State private var showingSpreadsheetPractice = false
     @AppStorage("doppiko.sidebar.visible") private var sidebarVisible = true
     @Environment(\.accessibilityReduceTransparency) private var opaqueSidebar
 
@@ -34,6 +35,9 @@ struct MainView: View {
         .foregroundStyle(DoppikoTheme.ink).background(WorkspaceBackdrop())
         .preferredColorScheme(.dark).tint(DoppikoTheme.ink)
         .doppikoNeutralControls()
+        .sheet(isPresented: $showingSpreadsheetPractice) {
+            SpreadsheetPracticeView(language: model.profile.language)
+        }
         .environment(\.doppikoMotionScale, model.motionDurationScale)
         .environment(\.doppikoDepthEnabled, model.profile.motion.showDepth && !ProcessInfo.processInfo.isLowPowerModeEnabled)
         .animation(model.reducedMotion ? nil : .easeInOut(duration: 0.22 * model.motionDurationScale), value: model.showingOnboarding)
@@ -165,6 +169,16 @@ struct MainView: View {
             }
             Text(title).font(DoppikoTheme.font(13, weight: .medium)).lineLimit(1)
             Spacer()
+            if model.page == .home {
+                Button { showingSpreadsheetPractice = true } label: {
+                    Label(model.ui("Try it yourself", "Теперь сам"), systemImage: "book")
+                }
+                .buttonStyle(.plain)
+                .font(DoppikoTheme.font(12, weight: .medium))
+                .padding(.horizontal, 8)
+                .frame(minHeight: 30)
+                .help(model.ui("Practice an Excel formula", "Потренироваться с формулой Excel"))
+            }
             IconButton(symbol: DoppikoIcon.expand.systemName, label: model.ui("Compact view", "Компактное окно"), size: 30, action: openConversation)
             if !sidebarVisible {
                 IconButton(symbol: "square.and.pencil", label: model.ui("New chat", "Новый чат"), size: 30) { model.newConversation(showCompanion: false); model.page = .home }
