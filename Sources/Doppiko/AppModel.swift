@@ -649,6 +649,20 @@ final class AppModel: ObservableObject {
                 "Задача остановлена после 2 минут без подтверждённого результата. Последний подтверждённый шаг сохранён.")))
             self.finishOperation(token)
         }
+        let standaloneChat = StandaloneChatPolicy.matches(text)
+        if standaloneChat || (!screenEnabled && !computerEnabled) {
+            operationTask = Task { [weak self] in
+                guard let self else { return }
+                do {
+                    try await self.runChatTurn(text, token: token, profile: requestProfile, standalone: standaloneChat)
+                } catch is CancellationError {
+                    if !Task.isCancelled { self.reportRequestError(CancellationError(), token: token) }
+                } catch {
+                    self.reportRequestError(error, token: token)
+                }
+            }
+            return
+        }
         let drawsOnScreen = false
         let cursorPolicy = "Both pointer appearances use the same full native macOS mouse and keyboard input, authorized by Accessibility. The Doppiko appearance is a custom visual cursor synchronized to real input; it is not a second hardware mouse. Click, double-click, right-click, hover, scroll and drag work in either appearance. Do not ask the user to switch cursor appearance to perform an action. Point and temporary draw annotations are visual-only, never mouse-down/drag on the app underneath. Verify the actual post-action screen; animation or dispatched input alone is not proof of success."
         let requestInstructions = Self.instructions + "\n\n" + requestProfile.systemInstructions + "\n" + cursorPolicy
@@ -661,7 +675,6 @@ final class AppModel: ObservableObject {
             do {
                 guard self.liveEnabled else { throw LiveError.disabled }
                 try self.check(token)
-                let standaloneChat = StandaloneChatPolicy.matches(text)
                 let visual = VisualRequestContext(request:text, recentMessages:standaloneChat ? [] : Array(self.messages.dropLast().suffix(6)))
                 let createsDrawing = false
                 var webTask = WebResearchPolicy()
@@ -714,7 +727,9 @@ final class AppModel: ObservableObject {
                         explicitlyNeedsScreen:explicitScreen, hasMeaningfulGesture:meaningfulGesture)
                 var currentScreen = needsScreen ? initialScreen : nil
                 if currentScreen == nil && needsScreen { currentScreen = self.captureScreen(pointing:origin == .voice) }
-                if needsScreen && currentScreen == nil { throw self.lastCaptureError ?? (DesktopPermissions.screenGranted ? DesktopError.captureFailed : DesktopError.screenPermission) }
+                if explicitScreen && currentScreen == nil {
+                    throw self.lastCaptureError ?? (DesktopPermissions.screenGranted ? DesktopError.captureFailed : DesktopError.screenPermission)
+                }
                 if !needsScreen { self.lastError = nil }
                 var fileToolContext: String?
                 if directFileTask, let location = FileAgentIntent.prefetchLocation(text) {
@@ -850,7 +865,7 @@ final class AppModel: ObservableObject {
                     let outputLimit: Int? = standaloneChat ? 512 : (webMode ? 3072 : (focusedGame ? GameAgentRequestPolicy.outputTokens : (directFileTask || fileToolContext != nil
                         ? 16384 : (createsDrawing || visual.requestsVisualMark || canUseCanvas || currentScreen != nil || nativeUIContext != nil ? 8192 : nil)
                     )))
-                    var requestInput: [[String: Any]] = standaloneChat || webMode ? [["role": "user", "content": text]] : (focusedGame
+                    var requestInput: [[String: Any]] = webMode ? [["role": "user", "content": text]] : (focusedGame
                         ? GameAgentRequestPolicy.context(objective: gameObjective, priorUserRequests: self.messages.dropLast().filter { $0.role == .user }.map(\.text))
                         : self.requestHistoryContext(query: text, includeEdits: currentScreen != nil))
                     if let recalledEdit { requestInput.append(["role":"user", "content":recalledEdit]) }
@@ -954,12 +969,7 @@ final class AppModel: ObservableObject {
                     var publishedSpeechThisRound = false
                     let observedWindow = visual.requestsVisualMark && currentScreen != nil && self.persistenceEnabled
                         ? self.foregroundWindowID() : nil
-                    let reply = try await self.client.respond(input: requestInput, tools: availableTools, instructions: activeInstructions,
-                                                             reasoningEffort: (complex || recovery.failureCount > 0 || directFileTask || (self.computerEnabled && currentScreen != nil && (execution.requiresAction || visual.requestsVisualMark || gameTask.requiresContinuation))) ? "low" : "none", maxOutputTokens: outputLimit,
-                                                             requiredTool: webMode && !webTask.finalOnly && webTask.rounds == 0 && !webTask.hasOpened ? "web_action" : nil,
-                                                             responseTimeout: webMode ? 60 : (focusedGame ? 45 : 60),
-                                                             computerFrame: currentScreen.map { (width: $0.width, height: $0.height) },
-                                                             onDiscardedCommand: { [weak self] in
+                    let onDiscardedCommand: @MainActor () -> Void = { [weak self] in
                         guard let self, self.operationID == token else { return }
                         self.drawingWorkspace.discardPreview(for: token)
                         if publishedSpeechThisRound {
@@ -967,11 +977,12 @@ final class AppModel: ObservableObject {
                             _ = self.startAnswerSpeech(token: token, voice: requestProfile.voice)
                             publishedSpeechThisRound = false
                         }
-                    }, previewCanvas: previewCanvas,
-                                                             onTextDelta: { [weak self] text in
+                    }
+                    let onTextDelta: @MainActor (String) -> Void = { [weak self] text in
                         guard let self, self.operationID == token, self.streamingReply != text else { return }
                         self.streamingReply = text
-                    }, onPublicSpeech: { [weak self] update in
+                    }
+                    let onPublicSpeech: @MainActor (AISpeechTextUpdate) -> Void = { [weak self] update in
                         guard let self, self.operationID == token, self.soundEnabled else { return }
                         guard !holdFinalSpeech || update.phase == .commentary else { return }
                         if computerAvailable && update.phase == .commentary {
@@ -983,7 +994,24 @@ final class AppModel: ObservableObject {
                             publishedSpeechThisRound = true
                             self.answerSpeech?.receive(update)
                         }
-                    })
+                    }
+                    ResponseTransportTrace.note("chat.before.respond")
+                    let modelRequest = Task { @MainActor in
+                        return try await self.client.respond(input: requestInput, tools: availableTools, instructions: activeInstructions,
+                                                                 reasoningEffort: (complex || recovery.failureCount > 0 || directFileTask || (self.computerEnabled && currentScreen != nil && (execution.requiresAction || visual.requestsVisualMark || gameTask.requiresContinuation))) ? "low" : "none", maxOutputTokens: outputLimit,
+                                                                 requiredTool: webMode && !webTask.finalOnly && webTask.rounds == 0 && !webTask.hasOpened ? "web_action" : nil,
+                                                                 responseTimeout: webMode ? 60 : (focusedGame ? 45 : 60),
+                                                                 computerFrame: currentScreen.map { (width: $0.width, height: $0.height) },
+                                                                 onDiscardedCommand: onDiscardedCommand,
+                                                                 previewCanvas: previewCanvas,
+                                                                 onTextDelta: onTextDelta,
+                                                                 onPublicSpeech: onPublicSpeech)
+                    }
+                    let reply = try await withTaskCancellationHandler {
+                        try await modelRequest.value
+                    } onCancel: {
+                        modelRequest.cancel()
+                    }
                     try self.check(token)
                     @MainActor func refreshScene(_ reason: String = "The foreground window changed. Earlier coordinates are stale. Continue from the newly visible scene; skip the introduction.", display: CGDirectDisplayID? = nil) throws {
                         guard sceneRevisions < 3 else {
@@ -1652,14 +1680,63 @@ final class AppModel: ObservableObject {
                     } else { providerContinuation = [] }
                     step += 1
                 }
-            } catch is CancellationError { }
-            catch { if self.operationID == token {
-                self.lastError = self.runtimeCopy(error.localizedDescription); self.taskDetail = self.ui("Needs attention", "Нужна помощь")
-                if self.liveEnabled { self.appendMessage(.init(role:.assistant,text:self.ui("Could not complete the task: ", "Не удалось выполнить задачу: ") + self.runtimeCopy(error.localizedDescription))); if !self.backgroundVoiceOperation { self.isConversationVisible = true } }
-                self.finishOperation(token)
-            } }
+            } catch is CancellationError {
+                if !Task.isCancelled { self.reportRequestError(CancellationError(), token: token) }
+            } catch {
+                self.reportRequestError(error, token: token)
+            }
             self.refreshUsage()
         }
+    }
+
+    private func reportRequestError(_ error: Error, token: UUID) {
+        guard operationID == token else { return }
+        let message = runtimeCopy(error.localizedDescription)
+        lastError = message
+        taskDetail = ui("Needs attention", "Нужна помощь")
+        if liveEnabled {
+            appendMessage(.init(role: .assistant,
+                text: ui("Could not complete the task: ", "Не удалось выполнить задачу: ") + message))
+            if !backgroundVoiceOperation { isConversationVisible = true }
+        }
+        finishOperation(token)
+    }
+
+    private func runChatTurn(_ text: String, token: UUID, profile: DoppikoUserProfile, standalone: Bool) async throws {
+        guard liveEnabled else { throw LiveError.disabled }
+        try check(token)
+        var input = standalone ? [] : requestHistoryContext(query: text, includeEdits: false)
+        input.append(["role": "user", "content": text])
+        let tools: [[String: Any]] = !standalone && webSearchEnabled
+            ? [["type": "web_search", "search_context_size": "low"]] : []
+        currentRound = 1
+        lastIntent = "chat"
+        lastPayloadTools = !tools.isEmpty
+        taskDetail = ui("Waiting for OpenAI", "Жду ответ OpenAI")
+        writeDiagnostics(capture: "no image")
+
+        let started = Date()
+        let instructions = standalone ? StandaloneChatPolicy.instructions
+            : "Answer the user's question directly. Use web search when needed. Keep ordinary answers concise."
+        let reply = try await client.respond(input: input, tools: tools,
+            instructions: instructions + "\n" + profile.systemInstructions,
+            maxOutputTokens: standalone ? 512 : nil, responseTimeout: 45)
+        try check(token)
+        lastRoundSeconds = Date().timeIntervalSince(started)
+        guard !reply.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { throw LiveError.empty }
+        answerLatency.acceptFinalAnswer(at: ProcessInfo.processInfo.systemUptime)
+        appendMessage(.init(role: .assistant, text: reply.text, citations: reply.citations))
+        connectionStatus = OpenAIModels.displayName
+        operationDeadlineTask?.cancel()
+        operationDeadlineTask = nil
+        if soundEnabled {
+            mode = .speaking
+            taskDetail = ui("Speaking", "Отвечаю")
+            await finishAnswerSpeech(reply.text, token: token, voice: profile.voice)
+            try check(token)
+        }
+        taskDetail = ui("Done", "Готово")
+        finishOperation(token)
     }
 
     func startListening(autoFinish: Bool = false, showConversation: Bool = true) {
