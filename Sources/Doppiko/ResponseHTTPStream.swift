@@ -29,6 +29,7 @@ final class ResponseHTTPStream: NSObject, URLSessionDataDelegate, @unchecked Sen
     private var completion: Result<Void, Error>?
     private var bodyBytes = 0
     private var idleWatchdog: DispatchWorkItem?
+    private var hardWatchdog: DispatchWorkItem?
     private var watchdogGeneration = 0
     private let watchdogQueue = DispatchQueue(label: "app.doppiko.response-idle-watchdog")
     var receivedBytes: Int { lock.withLock { bodyBytes } }
@@ -41,8 +42,12 @@ final class ResponseHTTPStream: NSObject, URLSessionDataDelegate, @unchecked Sen
         signal.onTermination = { @Sendable [weak self] _ in self?.cancel() }
     }
 
-    func start(_ request: URLRequest) {
+    func start(_ request: URLRequest, hardTimeout: TimeInterval = 120) {
         ResponseTransportTrace.note("delegate.start.enter")
+        guard hardTimeout.isFinite, hardTimeout > 0 else {
+            finish(.failure(OpenAIError.timeout), cancelling: true)
+            return
+        }
         let queue = OperationQueue()
         queue.maxConcurrentOperationCount = 1
         queue.qualityOfService = .userInitiated
@@ -56,6 +61,15 @@ final class ResponseHTTPStream: NSObject, URLSessionDataDelegate, @unchecked Sen
             return true
         }
         if allowed {
+            let hard = DispatchWorkItem { [weak self] in
+                self?.finish(.failure(OpenAIError.timeout), cancelling: true)
+            }
+            let scheduled = lock.withLock { () -> Bool in
+                guard completion == nil else { return false }
+                hardWatchdog = hard
+                return true
+            }
+            if scheduled { watchdogQueue.asyncAfter(deadline: .now() + hardTimeout, execute: hard) }
             resetIdleWatchdog()
             task.resume()
             ResponseTransportTrace.note("delegate.task.resumed")
@@ -95,6 +109,7 @@ final class ResponseHTTPStream: NSObject, URLSessionDataDelegate, @unchecked Sen
             if let watchdogGeneration, watchdogGeneration != self.watchdogGeneration { return nil }
             completion = result
             idleWatchdog?.cancel(); idleWatchdog = nil
+            hardWatchdog?.cancel(); hardWatchdog = nil
             let resources = (session, task)
             session = nil; task = nil
             return resources

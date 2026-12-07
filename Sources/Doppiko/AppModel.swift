@@ -1114,8 +1114,14 @@ final class AppModel: ObservableObject {
                         self.connectionStatus = OpenAIModels.displayName
                         let citations = webMode ? webTask.mergedFinalCitations(reply.citations) : reply.citations
                         self.answerLatency.acceptFinalAnswer(at: ProcessInfo.processInfo.systemUptime)
-                        self.streamingReply = finalText
-                        var changedDuringSpeech = false
+                        // A completed model answer is useful even if TTS stalls.
+                        // Persist it before awaiting any audio network activity.
+                        self.appendMessage(.init(role: .assistant, text: finalText, citations: citations))
+                        self.streamingReply = ""
+                        self.operationDeadlineTask?.cancel()
+                        self.operationDeadlineTask = nil
+                        self.taskDetail = self.soundEnabled ? self.ui("Speaking", "Отвечаю") : self.ui("Done", "Готово")
+                        if self.soundEnabled { self.mode = .speaking }
                         let monitor: Task<Void, Never>? = observedWindow.flatMap { window in
                             guard self.soundEnabled else { return nil }
                             return Task { @MainActor in
@@ -1123,7 +1129,6 @@ final class AppModel: ObservableObject {
                                     do { try await Task.sleep(for: .milliseconds(350)) } catch { return }
                                     guard !Task.isCancelled, self.operationID == token else { return }
                                     if self.foregroundWindowID() != window {
-                                        changedDuringSpeech = true
                                         self.cancelVoice()
                                         return
                                     }
@@ -1133,9 +1138,6 @@ final class AppModel: ObservableObject {
                         if self.soundEnabled { await self.finishAnswerSpeech(answerText, token: token, voice: requestProfile.voice) }
                         monitor?.cancel()
                         try self.check(token)
-                        self.streamingReply = ""
-                        if changedDuringSpeech { try refreshScene(); continue }
-                        self.appendMessage(.init(role: .assistant, text: finalText, citations: citations))
                         self.taskDetail = self.ui("Done", "Готово")
                         self.finishOperation(token)
                         return
@@ -2236,7 +2238,15 @@ final class AppModel: ObservableObject {
             return
         }
         output.finalizing = true
+        let speechTimeout = Task { @MainActor [weak self, weak coordinator] in
+            do { try await Task.sleep(for: .seconds(45)) } catch { return }
+            guard let self, let coordinator, self.operationID == token,
+                  self.answerSpeech === coordinator, coordinator.isSynthesizing else { return }
+            coordinator.cancel()
+            self.lastError = self.ui("Text is ready. Voice timed out.", "Текст готов. Озвучка превысила лимит времени.")
+        }
         await coordinator.finalize(text)
+        speechTimeout.cancel()
         guard operationID == token, answerSpeech === coordinator,
               speechGeneration == output.generation else { return }
         do {

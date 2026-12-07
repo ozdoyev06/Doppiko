@@ -1364,7 +1364,7 @@ final class OpenAIClient {
         do {
             let result: (pcm: Data, cost: Double?) = try await withTaskCancellationHandler(operation: {
                 try Task.checkCancellation()
-                started = true; transport.start(request)
+                started = true; transport.start(request, hardTimeout: 60)
                 var http: HTTPURLResponse?, errorBody = Data()
                 var framer = ResponseByteLineFramer(), stream = SpeechAudioStreamAccumulator()
                 for await _ in transport.events {
@@ -1522,7 +1522,7 @@ final class OpenAIClient {
             do {
                 return try await withTaskCancellationHandler(operation: {
                     ResponseTransportTrace.note("stream.operation.enter")
-                    transport.start(request)
+                    transport.start(request, hardTimeout: min(45, responseTimeout))
                     ResponseTransportTrace.note("stream.transport.started")
                     var http: HTTPURLResponse?
                     var errorBody = Data()
