@@ -695,8 +695,10 @@ final class AppModel: ObservableObject {
                     initialScreen = standaloneChat ? nil : self.captureScreen(pointing:false)
                 }
                 self.taskDetail = self.ui("Understanding", "Понимаю запрос")
-                var route = "chat"
-                if self.decisionsEnabled, !standaloneChat, !createsDrawing { route = (try? await self.client.route(text: text)) ?? "chat" }
+                // Let the primary Responses call choose its tools directly.
+                // A separate Decisions classification request added latency
+                // before every actionable task without doing any computer work.
+                let route = "chat"
                 try self.check(token)
                 let meaningfulGesture = initialScreen?.gestureLoopBounds != nil
                 let directFileTask = self.computerEnabled && FileAgentIntent.isDirectFileTask(text)

@@ -99,7 +99,16 @@ cp "$BIN_PATH" "$APP_STAGE/Contents/MacOS/Doppiko"
 cp "$HELPER_BIN" "$APP_STAGE/Contents/Helpers/DoppikoHotkeyHelper"
 python3 "$PROJECT_ROOT/scripts/setup-agent-desktop.py" "$APP_STAGE/Contents/Helpers"
 cp "$WAKE_HELPER_BIN" "$APP_STAGE/Contents/Helpers/DoppikoWakeHelper"
-python3 "$PROJECT_ROOT/scripts/setup-cua-driver.py" "$APP_STAGE/Contents/Helpers/cua-driver"
+CUA_DRIVER_REUSED=false
+INSTALLED_CUA_DRIVER="$HOME/Applications/Doppiko.app/Contents/Helpers/cua-driver"
+if [ -x "$INSTALLED_CUA_DRIVER" ] && /usr/bin/codesign --verify --strict "$INSTALLED_CUA_DRIVER" >/dev/null 2>&1; then
+    # The pinned driver is unchanged between app builds. Reuse its already
+    # verified signature instead of extracting and re-signing a 27 MB binary.
+    /bin/cp -c "$INSTALLED_CUA_DRIVER" "$APP_STAGE/Contents/Helpers/cua-driver"
+    CUA_DRIVER_REUSED=true
+else
+    python3 "$PROJECT_ROOT/scripts/setup-cua-driver.py" "$APP_STAGE/Contents/Helpers/cua-driver"
+fi
 cp "$PROJECT_ROOT/Info.plist" "$APP_STAGE/Contents/Info.plist"
 /usr/bin/plutil -lint "$APP_STAGE/Contents/Info.plist"
 
@@ -125,7 +134,11 @@ cp "$ICON_CACHE" "$APP_STAGE/Contents/Resources/AppIcon.icns"
 /usr/bin/codesign --force --sign "$SIGN_IDENTITY" --timestamp=none \
     --identifier app.doppiko.hotkey-helper "$APP_STAGE/Contents/Helpers/DoppikoHotkeyHelper"
 /usr/bin/codesign --force --sign "$SIGN_IDENTITY" --timestamp=none --identifier app.doppiko.wake-helper "$APP_STAGE/Contents/Helpers/DoppikoWakeHelper"
-/usr/bin/codesign --force --sign "$SIGN_IDENTITY" --timestamp=none --identifier app.doppiko.cua-driver "$APP_STAGE/Contents/Helpers/cua-driver"
+if [ "$CUA_DRIVER_REUSED" = true ]; then
+    /usr/bin/codesign --verify --strict "$APP_STAGE/Contents/Helpers/cua-driver"
+else
+    /usr/bin/codesign --force --sign "$SIGN_IDENTITY" --timestamp=none --identifier app.doppiko.cua-driver "$APP_STAGE/Contents/Helpers/cua-driver"
+fi
 for helper in agent-desktop agent-desktop-macos-helper; do
     /usr/bin/codesign --force --sign "$SIGN_IDENTITY" --timestamp=none --identifier "app.doppiko.$helper" "$APP_STAGE/Contents/Helpers/$helper"
     /usr/bin/codesign --verify --strict "$APP_STAGE/Contents/Helpers/$helper"
@@ -153,7 +166,7 @@ if [ "$INSTALL_APP" = true ]; then
     APPS_DIR="$HOME/Applications"
     mkdir -p "$APPS_DIR"
     INSTALL_STAGE="$(mktemp -d "$APPS_DIR/.Doppiko.install.XXXXXX")"
-    /usr/bin/ditto "$APP_OUTPUT" "$INSTALL_STAGE/Doppiko.app"
+    /bin/cp -cRp "$APP_OUTPUT" "$INSTALL_STAGE/Doppiko.app"
     /usr/bin/codesign --verify --strict "$INSTALL_STAGE/Doppiko.app"
     INSTALLED_APP="$APPS_DIR/Doppiko.app"
     BACKUP_APP=""
