@@ -172,7 +172,7 @@ final class MacPhoneBridge: ObservableObject {
             model.stop()
             respond(["ok": true], to: connection)
         case "state":
-            let image = request["screen"] == "0" ? nil : model.capturePhoneScreen()
+            let image = (request["screen"] as? String) == "0" ? nil : model.capturePhoneScreen()
             let screenChanged = image.map { $0 != lastScreenData[id] } ?? false
             if screenChanged, let image { lastScreenData[id] = image }
             if image == nil { lastScreenData.removeValue(forKey: id) }
