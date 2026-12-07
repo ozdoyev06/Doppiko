@@ -15,20 +15,14 @@ struct DoppikoPhoneApp: App {
     var body: some Scene {
         WindowGroup {
             ZStack {
-                ZStack {
-                    Color(red: 20/255, green: 20/255, blue: 25/255)
-                    GeometryReader { geometry in
-                        Image("GlassFold").resizable().scaledToFill()
-                            .frame(width: geometry.size.width, height: geometry.size.height).clipped().opacity(0.10)
-                    }.allowsHitTesting(false).accessibilityHidden(true)
-                }.ignoresSafeArea()
+                Color(red: 20/255, green: 20/255, blue: 25/255).ignoresSafeArea()
                 VStack(spacing: 0) {
                     header
                     if link.paired { connectedContent } else { pairingContent }
                     if link.paired { composer }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .foregroundStyle(.white)
+                .foregroundStyle(PhoneTheme.ink)
             }
             .preferredColorScheme(.dark)
             .onChange(of: link.paired) { _, paired in
@@ -45,7 +39,7 @@ struct DoppikoPhoneApp: App {
     }
 
     private func mark(_ size: CGFloat) -> some View {
-        Image("DoppikoCursor").resizable().scaledToFit()
+        Image("GlassFold").resizable().scaledToFit()
             .frame(width: size, height: size).accessibilityHidden(true)
     }
 
@@ -287,7 +281,7 @@ struct DoppikoPhoneApp: App {
     private func messageBubble(_ role: String, _ text: String) -> some View {
         HStack {
             if role == "user" { Spacer(minLength: 35) }
-            Text(text).font(.system(size: 15)).lineSpacing(4)
+            Text(text).font(.system(size: 15)).foregroundStyle(PhoneTheme.ink).lineSpacing(4)
                 .padding(.horizontal, 14).padding(.vertical, 11)
                 .background(role == "user" ? .white.opacity(0.12) : .clear,
                             in: RoundedRectangle(cornerRadius: 19, style: .continuous))
@@ -389,6 +383,10 @@ struct DoppikoPhoneApp: App {
         let id = UUID()
         let endpoint: NWEndpoint?
     }
+}
+
+private enum PhoneTheme {
+    static let ink = Color(red: 246/255, green: 241/255, blue: 231/255)
 }
 
 private struct AdaptiveGlassSurface<S: Shape>: ViewModifier {
