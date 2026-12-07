@@ -1732,6 +1732,12 @@ final class AppModel: ObservableObject {
     }
 
     @discardableResult
+    func sendPhoneText(_ text: String) -> Bool {
+        let previousMessage = messages.last?.id
+        send(text, showConversation: false, inputOrigin: .typed)
+        return messages.last?.id != previousMessage
+    }
+
     func receivePhoneRecording(_ recording: VoiceRecording) -> Bool {
         guard !isBusy else { lastError = ui("Doppiko is already working", "Doppiko уже выполняет задачу"); return false }
         guard allowAIRequest(showConversation: true, voice: true) else { return false }

@@ -157,8 +157,8 @@ final class MacPhoneBridge: ObservableObject {
             guard let text = request["text"] as? String, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
                   text.utf8.count <= 4_000 else { respond(["ok": false, "error": "Empty or oversized request"], to: connection); return }
             guard !model.isBusy else { respond(["ok": false, "error": model.ui("Doppiko is already working", "Doppiko уже выполняет задачу")], to: connection); return }
-            model.send(text, inputOrigin: .typed)
-            respond(["ok": true], to: connection)
+            let accepted = model.sendPhoneText(text)
+            respond(["ok": accepted, "error": accepted ? "" : model.lastError ?? ""], to: connection)
         case "voice":
             guard !model.isBusy,
                   let encoded = request["audio"] as? String,
@@ -172,14 +172,15 @@ final class MacPhoneBridge: ObservableObject {
             model.stop()
             respond(["ok": true], to: connection)
         case "state":
-            let image = model.capturePhoneScreen()
+            let image = request["screen"] == "0" ? nil : model.capturePhoneScreen()
             let screenChanged = image.map { $0 != lastScreenData[id] } ?? false
             if screenChanged, let image { lastScreenData[id] = image }
             if image == nil { lastScreenData.removeValue(forKey: id) }
             let messages = model.messages.suffix(40).map { ["id": $0.id.uuidString, "role": $0.role.rawValue, "text": $0.text] }
             var response: [String: Any] = ["ok": true, "busy": model.isBusy, "status": model.taskDetail,
                                             "streaming": model.streamingReply, "messages": messages,
-                                            "screenAvailable": image != nil, "transcript": model.transcriptPreview]
+                                            "screenAvailable": image != nil, "transcript": model.transcriptPreview,
+                                            "error": model.lastError ?? ""]
             if screenChanged, let image { response["screen"] = image.base64EncodedString() }
             respond(response, to: connection)
         default: respond(["ok": false, "error": "Unknown action"], to: connection)

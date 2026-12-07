@@ -45,6 +45,10 @@ final class PhoneLink: ObservableObject {
     private var exchangeInProgress = false
     private var exchangeWaiters: [CheckedContinuation<Void, Never>] = []
     private var foreground = true
+    private var screenVisible = false
+    @Published private(set) var requestError: String?
+
+    func setScreenVisible(_ visible: Bool) { screenVisible = visible }
     private var audioRecorder: AVAudioRecorder?
     private var recordingURL: URL?
     private var recordingTimer: Timer?
@@ -133,19 +137,22 @@ final class PhoneLink: ObservableObject {
         }
     }
 
-    func send(_ text: String) async {
-        guard paired, !busy, !sending else { return }
+    func send(_ text: String) async -> Bool {
+        guard paired, !busy, !sending, !listening else { return false }
+        requestError = nil
         sending = true
         defer { sending = false }
         do {
             let result = try await exchange(["action": "send", "text": text])
             await refresh()
             if result["ok"] as? Bool != true {
-                status = result["error"] as? String ?? PhoneCopy.text("Request was not accepted", "Запрос не принят")
+                requestError = result["error"] as? String ?? PhoneCopy.text("Request was not accepted", "Запрос не принят")
+                return false
             } else {
                 status = PhoneCopy.text("Request sent to Mac", "Запрос отправлен на Mac")
             }
-        } catch { status = error.localizedDescription }
+            return true
+        } catch { requestError = error.localizedDescription; return false }
     }
 
     func stopTask() async {
@@ -171,8 +178,7 @@ final class PhoneLink: ObservableObject {
         }
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("doppiko-phone-\(UUID().uuidString).m4a")
         do {
-            try AVAudioSession.sharedInstance().setCategory(.playAndRecord, mode: .measurement,
-                                                            options: [.defaultToSpeaker, .duckOthers])
+            try AVAudioSession.sharedInstance().setCategory(.record, mode: .default)
             try AVAudioSession.sharedInstance().setActive(true)
             let settings: [String: Any] = [
                 AVFormatIDKey: Int(kAudioFormatMPEG4AAC), AVSampleRateKey: 24_000.0,
@@ -192,7 +198,7 @@ final class PhoneLink: ObservableObject {
                     self.recordingSeconds = recorder.currentTime
                     let elapsed = String(format: "%d:%02d", Int(recorder.currentTime) / 60, Int(recorder.currentTime) % 60)
                     self.status = PhoneCopy.text("Recording · \(elapsed)", "Записываю голос · \(elapsed)")
-                    if recorder.currentTime >= Self.maximumRecordingSeconds - 0.1 { self.finishRecording() }
+                    if !recorder.isRecording || recorder.currentTime >= Self.maximumRecordingSeconds - 0.1 { self.finishRecording() }
                 }
             }
         } catch {
@@ -204,7 +210,7 @@ final class PhoneLink: ObservableObject {
 
     private func finishRecording() {
         guard let recorder = audioRecorder, let url = recordingURL else { return }
-        let duration = recorder.currentTime
+        let duration = min(Self.maximumRecordingSeconds, max(recordingSeconds, recorder.currentTime))
         recorder.stop(); audioRecorder = nil; recordingURL = nil; listening = false
         recordingTimer?.invalidate(); recordingTimer = nil
         recordingSeconds = duration
@@ -221,6 +227,7 @@ final class PhoneLink: ObservableObject {
                 status = PhoneCopy.text("Recording is too large · try a shorter request", "Запись слишком большая · попробуйте короче")
                 return
             }
+            sending = true
             Task { await sendVoice(data, duration: duration) }
         } catch {
             try? FileManager.default.removeItem(at: url)
@@ -237,27 +244,28 @@ final class PhoneLink: ObservableObject {
     }
 
     private func sendVoice(_ data: Data, duration: TimeInterval) async {
-        guard paired, !busy, !sending else {
-            status = PhoneCopy.text("Doppiko is busy", "Doppiko сейчас занят")
+        defer { sending = false }
+        requestError = nil
+        guard paired, !busy else {
+            requestError = PhoneCopy.text("Doppiko is busy or disconnected", "Doppiko занят или отключён")
             return
         }
         sending = true
         status = PhoneCopy.text("Sending recording to Mac…", "Отправляю запись на Mac…")
-        defer { sending = false }
         do {
             let result = try await exchange(["action": "voice", "audio": data.base64EncodedString(),
                                              "duration": String(duration)])
             await refresh()
             if result["ok"] as? Bool != true {
-                status = result["error"] as? String ?? PhoneCopy.text("Voice request was not accepted", "Голосовой запрос не принят")
+                requestError = result["error"] as? String ?? PhoneCopy.text("Voice request was not accepted", "Голосовой запрос не принят")
             }
-        } catch { status = error.localizedDescription }
+        } catch { requestError = error.localizedDescription }
     }
 
     private func pollState() async {
         while !Task.isCancelled, foreground, paired {
             await refresh()
-            try? await Task.sleep(for: .seconds(1))
+            try? await Task.sleep(for: .milliseconds(screenVisible ? 200 : 450))
         }
     }
 
@@ -269,11 +277,12 @@ final class PhoneLink: ObservableObject {
     private func refresh() async {
         guard paired else { return }
         do {
-            let value = try await exchange(["action": "state"])
+            let value = try await exchange(["action": "state", "screen": screenVisible ? "1" : "0"])
             guard value["ok"] as? Bool == true else {
                 throw LinkError.rejected(value["error"] as? String ?? PhoneCopy.text("Pairing with Mac was lost", "Потеряно сопряжение с Mac"))
             }
             busy = value["busy"] as? Bool ?? busy
+            if let error = value["error"] as? String, !error.isEmpty { requestError = error }
             if !listening, !sending, let label = value["status"] as? String, !label.isEmpty { status = label }
             streaming = value["streaming"] as? String ?? ""
             transcriptPreview = value["transcript"] as? String ?? ""
@@ -289,6 +298,7 @@ final class PhoneLink: ObservableObject {
                 screen = UIImage(data: data)
             }
         } catch {
+            guard !Task.isCancelled else { return }
             status = error.localizedDescription
             connected = false; paired = false; screenAvailable = false; screen = nil
             polling?.cancel(); polling = nil
@@ -300,6 +310,12 @@ final class PhoneLink: ObservableObject {
         guard let connection else { throw LinkError.disconnected }
         await acquireExchange()
         defer { releaseExchange() }
+        guard self.connection === connection, !Task.isCancelled else { throw LinkError.disconnected }
+        let timeout = Task {
+            do { try await Task.sleep(for: .seconds(15)) } catch { return }
+            connection.cancel()
+        }
+        defer { timeout.cancel() }
         var request = try JSONSerialization.data(withJSONObject: object)
         request.append(10)
         try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in

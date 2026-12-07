@@ -16,9 +16,11 @@ struct DoppikoPhoneApp: App {
         WindowGroup {
             ZStack {
                 ZStack {
-                    Color(white: 0.045)
-                    RadialGradient(colors: [Color.white.opacity(0.055), .clear], center: .topLeading,
-                                   startRadius: 8, endRadius: 560)
+                    Color(red: 20/255, green: 20/255, blue: 25/255)
+                    GeometryReader { geometry in
+                        Image("GlassFold").resizable().scaledToFill()
+                            .frame(width: geometry.size.width, height: geometry.size.height).clipped().opacity(0.10)
+                    }.allowsHitTesting(false).accessibilityHidden(true)
                 }.ignoresSafeArea()
                 VStack(spacing: 0) {
                     header
@@ -29,6 +31,9 @@ struct DoppikoPhoneApp: App {
                 .foregroundStyle(.white)
             }
             .preferredColorScheme(.dark)
+            .onChange(of: link.paired) { _, paired in
+                if !paired { showScreen = false; link.setScreenVisible(false) }
+            }
             .task { link.start() }
             .onChange(of: scenePhase) { _, phase in link.setForeground(phase == .active) }
             .sheet(item: $pairingTarget) { selection in
@@ -39,9 +44,14 @@ struct DoppikoPhoneApp: App {
         }
     }
 
+    private func mark(_ size: CGFloat) -> some View {
+        Image("DoppikoCursor").resizable().scaledToFit()
+            .frame(width: size, height: size).accessibilityHidden(true)
+    }
+
     private var header: some View {
         HStack(spacing: 10) {
-            Image(systemName: "cursorarrow").font(.system(size: 18, weight: .medium))
+            mark(26)
                 .foregroundStyle(.white.opacity(0.92))
             Text("Doppiko").font(.system(size: 19, weight: .semibold)).tracking(-0.35)
             Spacer()
@@ -50,7 +60,7 @@ struct DoppikoPhoneApp: App {
                 .font(.system(size: 12, weight: .medium)).foregroundStyle(.white.opacity(0.66))
                 .lineLimit(1).truncationMode(.middle)
             if link.paired {
-                Button { withAnimation(.easeInOut(duration: 0.22)) { showScreen.toggle() } } label: {
+                Button { withAnimation(.easeInOut(duration: 0.22)) { showScreen.toggle(); link.setScreenVisible(showScreen) } } label: {
                     Image(systemName: "display").frame(width: 36, height: 44)
                 }.buttonStyle(.plain).accessibilityLabel(PhoneCopy.text("Mac screen", "Экран Mac"))
                 Button { link.disconnect() } label: { Image(systemName: "rectangle.portrait.and.arrow.right") }
@@ -64,7 +74,7 @@ struct DoppikoPhoneApp: App {
         ScrollView {
             VStack(alignment: .leading, spacing: 24) {
                 VStack(alignment: .leading, spacing: 9) {
-                    Text(PhoneCopy.text("Your Mac. Always within reach.", "Ваш Mac. Всегда рядом."))
+                    Text(PhoneCopy.text("Connect your Mac", "Подключить Mac"))
                         .font(.system(size: 32, weight: .medium)).tracking(-1.05)
                         .fixedSize(horizontal: false, vertical: true)
                     Text(PhoneCopy.text("Connect to Doppiko on your Mac to view its screen and continue tasks from your iPhone.",
@@ -186,8 +196,8 @@ struct DoppikoPhoneApp: App {
         VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 7) {
                 Circle().fill(link.busy ? Color.orange : Color.green).frame(width: 6, height: 6)
-                Text(link.status).font(.system(size: 12, weight: .medium))
-                    .foregroundStyle(.white.opacity(0.66)).lineLimit(1)
+                Text(link.requestError ?? link.status).font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(.white.opacity(0.76)).lineLimit(3)
                 Spacer(minLength: 4)
                 if link.busy {
                     Button { Task { await link.stopTask() } } label: {
@@ -204,7 +214,7 @@ struct DoppikoPhoneApp: App {
             if let screen = link.screen, link.screenAvailable {
                 Image(uiImage: screen)
                     .resizable().scaledToFit()
-                    .frame(maxWidth: .infinity).frame(height: 226)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .background(.black.opacity(0.25))
                     .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
                     .overlay(alignment: .topTrailing) {
@@ -236,13 +246,13 @@ struct DoppikoPhoneApp: App {
                     .padding(.horizontal, 14)
             }
 
-            }
+            } else {
             ScrollViewReader { proxy in
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 14) {
                         if link.messages.isEmpty && link.streaming.isEmpty {
                             VStack(alignment: .leading, spacing: 18) {
-                                Image(systemName: "cursorarrow").font(.system(size: 48, weight: .light))
+                                mark(66)
                                 Text(PhoneCopy.text("How can I help?", "Чем помочь?"))
                                     .font(.system(size: 38, weight: .medium)).tracking(-1)
                                 ForEach([PhoneCopy.text("Explain my screen", "Объясни экран"),
@@ -269,6 +279,7 @@ struct DoppikoPhoneApp: App {
                     if !value.isEmpty { withAnimation(.easeOut(duration: 0.18)) { proxy.scrollTo("streaming-message", anchor: .bottom) } }
                 }
             }
+        }
         }
         .padding(.top, 6).frame(maxHeight: .infinity, alignment: .top)
     }
@@ -301,8 +312,7 @@ struct DoppikoPhoneApp: App {
             Button {
                 let text = request.trimmingCharacters(in: .whitespacesAndNewlines)
                 guard !text.isEmpty else { return }
-                request = ""
-                Task { await link.send(text) }
+                Task { if await link.send(text), request.trimmingCharacters(in: .whitespacesAndNewlines) == text { request = "" } }
             } label: {
                 Image(systemName: "arrow.up").font(.system(size: 16, weight: .semibold))
                     .foregroundStyle(.black).frame(width: 42, height: 42).background(.white, in: Circle())
@@ -386,7 +396,11 @@ private struct AdaptiveGlassSurface<S: Shape>: ViewModifier {
 
     @ViewBuilder
     func body(content: Content) -> some View {
-        content.background(.white.opacity(0.045), in: shape)
+        if #available(iOS 26, *) {
+            content.glassEffect(.regular, in: shape)
+        } else {
+            content.background(.white.opacity(0.065), in: shape)
+        }
     }
 }
 
