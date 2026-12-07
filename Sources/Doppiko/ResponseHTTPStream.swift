@@ -48,12 +48,21 @@ final class ResponseHTTPStream: NSObject, URLSessionDataDelegate, @unchecked Sen
             finish(.failure(OpenAIError.timeout), cancelling: true)
             return
         }
+        // URLRequest.timeoutInterval is an inactivity timeout on streamed
+        // responses. Give the session a resource deadline as well, so a server
+        // that keeps the connection alive with heartbeats cannot hold the UI
+        // in "Thinking" forever if the watchdog queue is delayed.
+        var boundedRequest = request
+        boundedRequest.timeoutInterval = min(request.timeoutInterval, hardTimeout)
+        let boundedConfiguration = configuration.copy() as! URLSessionConfiguration
+        boundedConfiguration.timeoutIntervalForRequest = min(configuration.timeoutIntervalForRequest, hardTimeout)
+        boundedConfiguration.timeoutIntervalForResource = min(configuration.timeoutIntervalForResource, hardTimeout)
         let queue = OperationQueue()
         queue.maxConcurrentOperationCount = 1
         queue.qualityOfService = .userInitiated
-        let session = URLSession(configuration: configuration, delegate: self, delegateQueue: queue)
+        let session = URLSession(configuration: boundedConfiguration, delegate: self, delegateQueue: queue)
         ResponseTransportTrace.note("delegate.session.created")
-        let task = session.dataTask(with: request)
+        let task = session.dataTask(with: boundedRequest)
         ResponseTransportTrace.note("delegate.task.created")
         let allowed = lock.withLock { () -> Bool in
             guard completion == nil, self.task == nil else { return false }
