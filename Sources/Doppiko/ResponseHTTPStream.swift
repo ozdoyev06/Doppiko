@@ -28,6 +28,9 @@ final class ResponseHTTPStream: NSObject, URLSessionDataDelegate, @unchecked Sen
     private var pendingData = Data()
     private var completion: Result<Void, Error>?
     private var bodyBytes = 0
+    private var idleWatchdog: DispatchWorkItem?
+    private var watchdogGeneration = 0
+    private let watchdogQueue = DispatchQueue(label: "app.doppiko.response-idle-watchdog")
     var receivedBytes: Int { lock.withLock { bodyBytes } }
 
     init(configuration: URLSessionConfiguration) {
@@ -52,7 +55,11 @@ final class ResponseHTTPStream: NSObject, URLSessionDataDelegate, @unchecked Sen
             self.session = session; self.task = task
             return true
         }
-        if allowed { task.resume(); ResponseTransportTrace.note("delegate.task.resumed") } else { session.invalidateAndCancel() }
+        if allowed {
+            resetIdleWatchdog()
+            task.resume()
+            ResponseTransportTrace.note("delegate.task.resumed")
+        } else { session.invalidateAndCancel() }
     }
 
     func take() -> Batch {
@@ -67,10 +74,27 @@ final class ResponseHTTPStream: NSObject, URLSessionDataDelegate, @unchecked Sen
     /// Cancellation must never leave an awaiting caller's continuation open.
     func cancel() { finish(.failure(CancellationError()), cancelling: true) }
 
-    private func finish(_ result: Result<Void, Error>, cancelling: Bool = false) {
+    private func resetIdleWatchdog() {
+        let work: DispatchWorkItem? = lock.withLock {
+            guard completion == nil else { return nil }
+            idleWatchdog?.cancel()
+            watchdogGeneration += 1
+            let generation = watchdogGeneration
+            let work = DispatchWorkItem { [weak self] in
+                self?.finish(.failure(OpenAIError.timeout), cancelling: true, watchdogGeneration: generation)
+            }
+            idleWatchdog = work
+            return work
+        }
+        if let work { watchdogQueue.asyncAfter(deadline: .now() + 60, execute: work) }
+    }
+
+    private func finish(_ result: Result<Void, Error>, cancelling: Bool = false, watchdogGeneration: Int? = nil) {
         let resources = lock.withLock { () -> (URLSession?, URLSessionDataTask?)? in
             guard completion == nil else { return nil }
+            if let watchdogGeneration, watchdogGeneration != self.watchdogGeneration { return nil }
             completion = result
+            idleWatchdog?.cancel(); idleWatchdog = nil
             let resources = (session, task)
             session = nil; task = nil
             return resources
@@ -91,7 +115,7 @@ final class ResponseHTTPStream: NSObject, URLSessionDataDelegate, @unchecked Sen
             guard completion == nil else { return false }
             pendingResponse = http; return true
         }
-        if allowed { signal.yield(()); completionHandler(.allow) } else { completionHandler(.cancel) }
+        if allowed { resetIdleWatchdog(); signal.yield(()); completionHandler(.allow) } else { completionHandler(.cancel) }
     }
 
     func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
@@ -103,7 +127,7 @@ final class ResponseHTTPStream: NSObject, URLSessionDataDelegate, @unchecked Sen
             return 1
         }
         if result < 0 { finish(.failure(OpenAIError.inputLimit), cancelling: true) }
-        else if result > 0 { signal.yield(()) }
+        else if result > 0 { resetIdleWatchdog(); signal.yield(()) }
     }
 
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
