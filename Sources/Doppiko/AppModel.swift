@@ -344,6 +344,7 @@ final class AppModel: ObservableObject {
     private var activeConversationID: UUID?
     private var conversationMemory = ConversationMemory()
     private var operationTask: Task<Void, Never>?
+    private var operationDeadlineTask: Task<Void, Never>?
     private var operationID = UUID()
     private var operationStarted: Date?
     private var currentRound = 0
@@ -629,6 +630,20 @@ final class AppModel: ObservableObject {
         let originalGestureEvidence = snapshot.flatMap { $0.gestureRegions.count > 1 ? $0 : nil }
         let requestProfile = profile.normalized
         let executionObjective = AgentExecutionGuard.objective(request: text, previousRequests: self.messages.dropLast().filter { $0.role == .user }.map(\.text))
+        // Keep ordinary requests from remaining in a hidden agent loop indefinitely.
+        // Long-running gameplay remains available under its own continuation policy.
+        let deadline = GameTaskContinuationPolicy(userRequest: executionObjective).requiresContinuation ? 14_400.0 : 180.0
+        operationDeadlineTask?.cancel()
+        operationDeadlineTask = Task { @MainActor [weak self] in
+            do { try await Task.sleep(for: .seconds(deadline)) } catch { return }
+            guard let self, self.operationID == token else { return }
+            self.operationTask?.cancel()
+            self.lastError = self.ui("Task exceeded its time limit", "Задача превысила лимит времени")
+            self.appendMessage(.init(role: .assistant, text: self.ui(
+                "Task stopped after 3 minutes without a verified result. The last confirmed progress is preserved.",
+                "Задача остановлена после 3 минут без подтверждённого результата. Последний подтверждённый шаг сохранён.")))
+            self.finishOperation(token)
+        }
         let drawsOnScreen = DrawingRequestPolicy.usesScreenOverlay(executionObjective)
         let cursorPolicy = "Both pointer appearances use the same full native macOS mouse and keyboard input, authorized by Accessibility. The Doppiko appearance is a custom visual cursor synchronized to real input; it is not a second hardware mouse. Click, double-click, right-click, hover, scroll and drag work in either appearance. Do not ask the user to switch cursor appearance to perform an action. Point and temporary draw annotations are visual-only, never mouse-down/drag on the app underneath. Verify the actual post-action screen; animation or dispatched input alone is not proof of success."
         let requestInstructions = Self.instructions + "\n\n" + requestProfile.systemInstructions + "\n" + cursorPolicy
@@ -931,7 +946,7 @@ final class AppModel: ObservableObject {
                                                              reasoningEffort: (complex || recovery.failureCount > 0 || directFileTask || (self.computerEnabled && currentScreen != nil && (execution.requiresAction || visual.requestsVisualMark || gameTask.requiresContinuation))) ? "low" : "none", maxOutputTokens: outputLimit,
                                                              requiredTool: webMode && !webTask.finalOnly && webTask.rounds == 0 && !webTask.hasOpened ? "web_action"
                                                                 : (needsCanvasCreation ? "canvas_action" : (execution.needsLaunch && !visualLaunch ? "app_action" : nil)),
-                                                             responseTimeout: webMode ? 60 : (focusedGame ? 45 : 300),
+                                                             responseTimeout: webMode ? 60 : (focusedGame ? 45 : 90),
                                                              computerFrame: currentScreen.map { (width: $0.width, height: $0.height) },
                                                              onDiscardedCommand: { [weak self] in
                         guard let self, self.operationID == token else { return }
@@ -2747,6 +2762,7 @@ final class AppModel: ObservableObject {
         cancelVoice()
         endWorkActivity()
         operationID = UUID(); operationTask?.cancel(); operationTask = nil
+        operationDeadlineTask?.cancel(); operationDeadlineTask = nil
         voice.cancel(); desktop.stop(restoreDesktop:!preserveDesktop); streamedPlayer.stop(); player?.stop(); player = nil
         rejectPendingAction(); mode = .idle
         writeDiagnostics()
@@ -2754,6 +2770,7 @@ final class AppModel: ObservableObject {
     }
     private func finishOperation(_ token: UUID) {
         guard token == operationID else { return }
+        operationDeadlineTask?.cancel(); operationDeadlineTask = nil
         gamePausedForFocus = false
         game.stop()
         fileAccess.cancel()
