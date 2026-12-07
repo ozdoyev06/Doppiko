@@ -38,6 +38,7 @@ final class PhoneLink: ObservableObject {
     @Published private(set) var screenAvailable = false
     @Published private(set) var sending = false
     @Published private(set) var recordingSeconds: TimeInterval = 0
+    @Published private(set) var connecting = false
     private var browser: NWBrowser?
     private var connection: NWConnection?
     private var polling: Task<Void, Never>?
@@ -52,7 +53,7 @@ final class PhoneLink: ObservableObject {
 
     func start() {
         guard foreground, browser == nil else { return }
-        let browser = NWBrowser(for: .bonjour(type: "_doppiko._tcp", domain: nil), using: .tcp)
+        let browser = NWBrowser(for: .bonjour(type: "_doppiko._tcp", domain: "local."), using: .tcp)
         browser.browseResultsChangedHandler = { [weak self] results, _ in
             MainActor.assumeIsolated {
                 self?.macs = results.sorted { $0.endpoint.debugDescription < $1.endpoint.debugDescription }
@@ -91,10 +92,19 @@ final class PhoneLink: ObservableObject {
         }
     }
 
-    func connect(_ result: NWBrowser.Result, code: String) async {
+    func connect(_ endpoint: NWEndpoint, code: String) async {
+        guard !connecting else { return }
+        connecting = true
+        defer { connecting = false }
         disconnect()
-        let connection = NWConnection(to: result.endpoint, using: .tcp)
+        let connection = NWConnection(to: endpoint, using: .tcp)
         self.connection = connection
+        let deadline = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(8))
+            guard !Task.isCancelled, self?.connection === connection else { return }
+            connection.cancel()
+        }
+        defer { deadline.cancel() }
         do {
             try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
                 let gate = OneShotResumeGate()
@@ -114,12 +124,12 @@ final class PhoneLink: ObservableObject {
                 throw LinkError.rejected(response["error"] as? String ?? PhoneCopy.text("Code not accepted", "Код не принят"))
             }
             paired = true
-            connectedName = response["name"] as? String ?? result.endpoint.debugDescription
+            connectedName = response["name"] as? String ?? endpoint.debugDescription
             status = PhoneCopy.text("Connected to ", "Подключено к ") + connectedName
             startPolling()
         } catch {
-            status = error.localizedDescription
             disconnect()
+            status = error.localizedDescription
         }
     }
 

@@ -220,6 +220,7 @@ struct MainView: View {
                 .disabled(model.isBusy)
             section(model.ui("Mac access", "Доступ к Mac")) { PermissionSetupView(model: model) }
             section(model.ui("iPhone companion", "Подключение iPhone")) {
+                VStack(alignment: .leading, spacing: 10) {
                 HStack(spacing: 14) {
                     VStack(alignment: .leading, spacing: 5) {
                         Text(phoneBridge.isRunning ? model.ui("Ready on this network", "Готов в этой сети") : model.ui("Starting local connection…", "Запускаю локальное подключение…"))
@@ -234,6 +235,19 @@ struct MainView: View {
                     Button { phoneBridge.rotateCode() } label: {
                         Image(systemName: "arrow.clockwise").font(.system(size: 13)).foregroundStyle(DoppikoTheme.muted)
                     }.buttonStyle(.plain).help(model.ui("Create a new pairing code", "Создать новый код"))
+                }
+                if let port = phoneBridge.port {
+                    ForEach(phoneBridge.localAddresses, id: \.self) { address in
+                        Text("\(address):\(port)")
+                            .font(.system(size: 12, design: .monospaced))
+                            .textSelection(.enabled)
+                    }
+                } else {
+                    Button(model.ui("Restart connection", "Перезапустить подключение")) {
+                        phoneBridge.stop()
+                        phoneBridge.start()
+                    }
+                }
                 }
             }
             section("OpenAI") { keySettings }

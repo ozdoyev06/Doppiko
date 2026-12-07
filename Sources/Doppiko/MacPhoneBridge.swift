@@ -1,6 +1,7 @@
 import AppKit
 import Foundation
 import Network
+import Darwin
 
 /// Same-network companion transport. Requests are authenticated with a rotating
 /// six digit code shown in Doppiko Settings and are never sent to a cloud relay.
@@ -8,6 +9,26 @@ import Network
 final class MacPhoneBridge: ObservableObject {
     @Published private(set) var pairingCode = String(format: "%06d", Int.random(in: 0...999_999))
     @Published private(set) var isRunning = false
+    @Published private(set) var port: UInt16?
+    var localAddresses: [String] {
+        var first: UnsafeMutablePointer<ifaddrs>?
+        guard getifaddrs(&first) == 0, let first else { return [] }
+        defer { freeifaddrs(first) }
+        var addresses: [String] = []
+        for item in sequence(first: first, next: { $0.pointee.ifa_next }) {
+            let entry = item.pointee
+            guard let address = entry.ifa_addr, address.pointee.sa_family == AF_INET,
+                  entry.ifa_flags & UInt32(IFF_UP) != 0,
+                  String(cString: entry.ifa_name).hasPrefix("en") else { continue }
+            var host = [CChar](repeating: 0, count: Int(NI_MAXHOST))
+            if getnameinfo(address, socklen_t(address.pointee.sa_len), &host, socklen_t(host.count),
+                           nil, 0, NI_NUMERICHOST) == 0 {
+                addresses.append(String(cString: host))
+            }
+        }
+        return addresses.sorted()
+    }
+
     private let model: AppModel
     private var listener: NWListener?
     private var peers: [ObjectIdentifier: NWConnection] = [:]
@@ -29,8 +50,13 @@ final class MacPhoneBridge: ObservableObject {
             listener.newConnectionHandler = { [weak self] connection in
                 MainActor.assumeIsolated { self?.accept(connection) }
             }
-            listener.stateUpdateHandler = { [weak self] state in
-                MainActor.assumeIsolated { self?.isRunning = state == .ready }
+            listener.stateUpdateHandler = { [weak self, weak listener] state in
+                MainActor.assumeIsolated {
+                    guard let self, self.listener === listener else { return }
+                    self.isRunning = state == .ready
+                    self.port = self.isRunning ? listener?.port?.rawValue : nil
+                    if case .failed = state { self.stop() }
+                }
             }
             listener.start(queue: .main)
             self.listener = listener
@@ -50,6 +76,7 @@ final class MacPhoneBridge: ObservableObject {
         peers.removeAll(); paired.removeAll(); buffers.removeAll()
         failedPairings.removeAll(); lastScreenData.removeAll()
         isRunning = false
+        port = nil
     }
 
     private func accept(_ connection: NWConnection) {
