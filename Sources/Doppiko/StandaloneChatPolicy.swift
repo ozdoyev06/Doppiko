@@ -16,7 +16,24 @@ enum StandaloneChatPolicy {
             "testing the microphone", "testing the mic", "testing audio", "testing the connection",
             "can you hear me", "do you hear me", "thank you", "thanks"
         ]
-        return allowed.contains(normalized)
+        if allowed.contains(normalized) { return true }
+
+        // Greetings followed by a complete, low-risk social turn are still
+        // chat. Keep this deliberately narrow: a greeting before a real task
+        // ("hi, open Calculator", "привет, проверь экран") must enter the
+        // agent route, while "Привет, как дела?" must not wake desktop tools.
+        let greetings = ["привет", "здравствуй", "здравствуйте", "доброе утро",
+                         "добрый день", "добрый вечер", "алло", "hello", "hi", "hey"]
+        let socialTurns: Set<String> = [
+            "как дела", "как ты", "как вы", "как настроение", "что нового",
+            "ты меня слышишь", "меня слышно", "вы меня слышите",
+            "how are you", "what is up", "whats up", "can you hear me", "do you hear me"
+        ]
+        return greetings.contains { greeting in
+            guard normalized.hasPrefix(greeting + " ") else { return false }
+            let suffix = String(normalized.dropFirst(greeting.count + 1))
+            return socialTurns.contains(suffix)
+        }
     }
 
     static let instructions = """
