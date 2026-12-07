@@ -7,8 +7,16 @@ enum StandaloneChatPolicy {
             .unicodeScalars.map { CharacterSet.alphanumerics.contains($0) ? String($0) : " " }
             .joined().split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
         guard !normalized.isEmpty, normalized.count <= 160 else { return false }
-        let phrase = #"(?:привет|здравствуй(?:те)?|алло|доброе утро|добрый день|добрый вечер|как дела|допп?ико|проверка(?: связи| голоса| микрофона)?|проверяю(?: связь| голос| микрофон)?|тест|раз два(?: три)?|ты меня слышишь|меня слышно|вы меня слышите|ты работаешь|спасибо|благодарю|hello|hi|hey|doppiko|good morning|good evening|how are you|test(?:ing)?(?: the)?(?: microphone| mic| audio| connection)?|can you hear me|do you hear me|thank you|thanks)"#
-        return normalized.range(of: "^(?:" + phrase + "(?: |$))+$", options: .regularExpression) != nil
+        let allowed: Set<String> = [
+            "привет", "здравствуй", "здравствуйте", "алло", "доброе утро", "добрый день", "добрый вечер", "как дела",
+            "доппико", "допико", "проверка", "проверка связи", "проверка голоса", "проверка микрофона",
+            "проверяю связь", "проверяю голос", "проверяю микрофон", "тест", "раз два", "раз два три",
+            "ты меня слышишь", "меня слышно", "вы меня слышите", "ты работаешь", "спасибо", "благодарю",
+            "hello", "hi", "hey", "doppiko", "good morning", "good evening", "how are you", "testing",
+            "testing the microphone", "testing the mic", "testing audio", "testing the connection",
+            "can you hear me", "do you hear me", "thank you", "thanks"
+        ]
+        return allowed.contains(normalized)
     }
 
     static let instructions = """

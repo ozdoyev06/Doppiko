@@ -23,26 +23,14 @@ struct WebResearchPolicy {
     private var lastStatus: String?
     private let russian: Bool
 
-    init(request: String) {
-        let text = Self.normalized(request)
-        russian = text.range(of: #"[а-я]"#, options: .regularExpression) != nil
-        let market = ["монет", "крипт", "coin", "crypto", "bitcoin", "ethereum", "котиров", "рынок", "прогноз", "forecast"].contains(where: text.contains)
-            || text.range(of: #"(?<!\p{L})(?:btc|eth|sol)(?!\p{L})"#, options: .regularExpression) != nil
-        let analysis = ["анализ", "смотр", "посмотр", "прогноз", "оцен", "изуч", "обзор", "analy", "forecast", "predict", "review", "price", "trend"].contains(where: text.contains)
-        let privateChart = ["на моем экране", "на этом экране", "на экране", "текущий график", "текущем графике",
-            "этот график", "этом графике", "этой вкладке", "текущую вкладку", "текущей вкладке", "мой watchlist",
-            "моем watchlist", "мой вотчлист", "моем вотчлисте", "мой список наблюдения", "моем списке наблюдения",
-            "личный график", "приватный график", "моем аккаунте", "моего аккаунта", "on my screen", "on the screen",
-            "current chart", "this chart", "current tab", "this tab", "my watchlist", "my account", "private chart", "private watchlist"].contains(where: text.contains)
-        let explicitURL = Self.firstPublicURL(in: request)
-        let online = ["онлайн", "интернет", "сайте", "online", "on the web"].contains(where: text.contains)
-        // A service name never changes the agent into a read-only renderer.
-        // Only explicit public-source research uses this bounded reader.
-        isActive = !privateChart && !GUIInteractionIntent.requestsInput(request)
-            && !VisualRequestContext(request: request).needsScreen
-            && (explicitURL != nil || market && analysis && online)
-        isMarketAnalysis = isActive && market && analysis
-        initialURL = isActive ? explicitURL : nil
+    /// Doppiko now offers OpenAI's built-in web_search directly. The agent
+    /// chooses when to browse; local text classification must not replace its
+    /// computer-use toolset with a separate read-only route.
+    init() {
+        isActive = false
+        isMarketAnalysis = false
+        initialURL = nil
+        russian = true
     }
 
     var finalOnly: Bool { isActive && rounds >= Self.maximumRounds }
@@ -188,15 +176,6 @@ struct WebResearchPolicy {
             }
         }
         return parts.url
-    }
-    private static func firstPublicURL(in value: String) -> String? {
-        guard let expression = try? NSRegularExpression(pattern: #"https?://[^\s<>\"'()]+"#, options: .caseInsensitive) else { return nil }
-        for match in expression.matches(in: value, range: NSRange(value.startIndex..., in: value)) {
-            guard let range = Range(match.range, in: value) else { continue }
-            let candidate = String(value[range]).trimmingCharacters(in: CharacterSet(charactersIn: ".,;!?]"))
-            if let url = publicURL(candidate) { return url.absoluteString }
-        }
-        return nil
     }
     private static func sourceKey(_ url: URL) -> String {
         guard var parts = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return url.absoluteString }

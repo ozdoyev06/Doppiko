@@ -17,8 +17,10 @@ struct AgentExecutionGuard {
 
     init(request: String, requiresAction: Bool? = nil) {
         self.request = request
-        self.requiresAction = requiresAction ?? Self.requestsAction(request)
-        isLaunchTask = Self.isLaunchRequest(request) && !GameTaskContinuationPolicy(userRequest: request).requiresContinuation
+        self.requiresAction = requiresAction ?? false
+        // The model chooses whether an action or app launch is needed. Local
+        // phrase matching used to hide tools and enforce incorrect task loops.
+        isLaunchTask = false
     }
 
     var needsLaunch: Bool { isLaunchTask && (!hasLaunch || pending["launch"] != nil) && !declined && !needsUserChoice }
@@ -88,39 +90,11 @@ struct AgentExecutionGuard {
     }
 
     static func objective(request: String, previousRequests: [String]) -> String {
-        let value = normalized(request).trimmingCharacters(in: .punctuationCharacters)
-        let followups: Set<String> = ["да", "давай", "делай", "любой", "любую", "любой стиль", "продолжай", "сделай", "yes", "ok", "okay", "go ahead", "continue", "any"]
-        guard followups.contains(value) else { return request }
-        for previous in previousRequests.reversed() {
-            let old = normalized(previous).trimmingCharacters(in: .punctuationCharacters)
-            if followups.contains(old) { continue }
-            return requestsAction(previous) ? previous : request
-        }
         return request
-    }
-
-    static func requestsAction(_ request: String) -> Bool {
-        let text = normalized(request)
-        guard !isExplanation(text), !isNegated(text) else { return false }
-        return GUIInteractionIntent.requestsInput(request)
-            || text.range(of: #"(?<!\p{L})(?:откр(?:ой|ыть|ыл[аи]?)|запуст(?:и|ить|ил[аи]?)|перемести\p{L}*|переименуй|сохрани|введи|нажми|нарис\p{L}*|создай|покажи\s+где|open|launch|move|rename|save|type|click|draw|paint|create)(?!\p{L})"#, options: .regularExpression) != nil
-    }
-
-    static func isLaunchRequest(_ request: String) -> Bool {
-        let text = normalized(request)
-        guard !isExplanation(text), !isNegated(text) else { return false }
-        return !GUIInteractionIntent.hasAdditionalLaunchCommand(request)
-            && text.range(of: #"(?<!\p{L})(?:откр(?:ой|ыть|ыл[аи]?)|запуст(?:и|ить|ил[аи]?)|open|launch)(?!\p{L})"#, options: .regularExpression) != nil
-            && !["сайт", "страниц", "вкладк", "файл", "папк", "чат", "диалог", "окно", "меню", "настройки", "документ", "картинк", "рисунок", "изображени", "поиск", "провер", "тест", "анализ", "команд", "скрипт", "website", "web page", "folder", "file", "tab", "http", "conversation", "window", "settings", "document", "image", "search", "test", "script"].contains(where: text.contains)
-            && text.range(of: #"\.(?:pdf|png|jpe?g|txt|docx?|xlsx?|pages|numbers|svg)\b"#, options: .regularExpression) == nil
     }
 
     private static func normalized(_ value: String) -> String {
         value.lowercased().replacingOccurrences(of: "ё", with: "е").split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
-    }
-    private static func isExplanation(_ text: String) -> Bool {
-        GUIInteractionIntent.requestsGuidanceOnly(text)
-            || ["как ", "почему ", "объясни", "расскажи", "напиши инструкц", "составь инструкц", "дай инструкц", "скажи, как", "скажи как", "how ", "why ", "explain", "describe", "write instructions", "tell me how"].contains(where: text.hasPrefix)
     }
     private func launchMatchesRequest(arguments: [String: Any], result: String) -> Bool {
         guard let data = result.data(using: .utf8), let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
@@ -148,9 +122,6 @@ struct AgentExecutionGuard {
                 return false
             }
         }
-    }
-    private static func isNegated(_ text: String) -> Bool {
-        text.range(of: #"(?<!\p{L})(?:не\s+(?:надо\s+|нужно\s+)?(?:откр|запус|нажим|рису|перемещ)|don't\s+|do\s+not\s+|stop\b)"#, options: .regularExpression) != nil
     }
     private static func category(tool: String, arguments: [String: Any]) -> String? {
         let action = arguments["action"] as? String ?? ""

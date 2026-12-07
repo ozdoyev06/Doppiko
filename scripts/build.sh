@@ -62,13 +62,18 @@ fi
 # chord policy used by the app tests; do not duplicate it or link the main app.
 HELPER_BIN="$PROJECT_ROOT/.build/native-release/DoppikoHotkeyHelper"
 mkdir -p "$(dirname "$HELPER_BIN")"
-"$PROJECT_ROOT/scripts/swift.sh" compile \
-    -target "$(uname -m)-apple-macosx14.0" \
-    -parse-as-library -emit-executable -whole-module-optimization -O \
-    "$PROJECT_ROOT/Sources/DoppikoHotkeyHelper/main.swift" \
-    "$PROJECT_ROOT/Sources/Doppiko/HotkeyLaunchPolicy.swift" \
-    "$PROJECT_ROOT/Sources/Doppiko/ActivationChord.swift" \
-    -o "$HELPER_BIN"
+if [ ! -x "$HELPER_BIN" ] || \
+   [ "$PROJECT_ROOT/Sources/DoppikoHotkeyHelper/main.swift" -nt "$HELPER_BIN" ] || \
+   [ "$PROJECT_ROOT/Sources/Doppiko/HotkeyLaunchPolicy.swift" -nt "$HELPER_BIN" ] || \
+   [ "$PROJECT_ROOT/Sources/Doppiko/ActivationChord.swift" -nt "$HELPER_BIN" ]; then
+    "$PROJECT_ROOT/scripts/swift.sh" compile \
+        -target "$(uname -m)-apple-macosx14.0" \
+        -parse-as-library -emit-executable -whole-module-optimization -O \
+        "$PROJECT_ROOT/Sources/DoppikoHotkeyHelper/main.swift" \
+        "$PROJECT_ROOT/Sources/Doppiko/HotkeyLaunchPolicy.swift" \
+        "$PROJECT_ROOT/Sources/Doppiko/ActivationChord.swift" \
+        -o "$HELPER_BIN"
+fi
 
 # A small CPU-only worker is bundled; the optional 31 MB wake model downloads
 # only after voice activation selects this fallback. Runtime sources/tools are
