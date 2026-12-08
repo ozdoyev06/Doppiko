@@ -1,4 +1,5 @@
 import AppKit
+import ImageIO
 
 // Generate all Dock and Finder sizes with the same vector used on the desktop.
 @main
@@ -6,10 +7,14 @@ struct IconGenerator {
     static func main() throws {
         let fileManager = FileManager.default
         guard (2...3).contains(CommandLine.arguments.count) else {
-            fputs("Usage: make-icon /path/to/AppIcon.icns [preview.png]\n", stderr)
+            fputs("Usage: make-icon /path/to/AppIcon.icns [preview.png] (or /path/to/ios-icon.png)\n", stderr)
             exit(2)
         }
         let output = URL(fileURLWithPath: CommandLine.arguments[1]).standardizedFileURL
+        if output.pathExtension == "png" {
+            try iconPNG(pixels: 1024, opaque: true).write(to: output)
+            return
+        }
         let preview = CommandLine.arguments.count == 3 ? URL(fileURLWithPath: CommandLine.arguments[2]).standardizedFileURL : nil
         try fileManager.createDirectory(at: output.deletingLastPathComponent(), withIntermediateDirectories: true)
         let work = fileManager.temporaryDirectory.appendingPathComponent("doppiko-icon-\(UUID().uuidString)", isDirectory: true)
@@ -40,7 +45,7 @@ struct IconGenerator {
         print("Icon: \(output.path)")
     }
 
-    static func iconPNG(pixels: Int) throws -> Data {
+    static func iconPNG(pixels: Int, opaque: Bool = false) throws -> Data {
         guard let bitmap = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: pixels, pixelsHigh: pixels,
                 bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
                 colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0),
@@ -51,12 +56,32 @@ struct IconGenerator {
         context.clear(CGRect(x: 0, y: 0, width: pixels, height: pixels))
         context.scaleBy(x: CGFloat(pixels) / 1024, y: CGFloat(pixels) / 1024)
         context.setFillColor(CGColor(gray: 0.025, alpha: 1))
-        context.addPath(CGPath(roundedRect: CGRect(x: 74, y: 74, width: 876, height: 876),
-                               cornerWidth: 196, cornerHeight: 196, transform: nil))
-        context.fillPath()
-        context.translateBy(x: 210, y: 799)
+        if opaque {
+            context.fill(CGRect(x: 0, y: 0, width: 1024, height: 1024))
+        } else {
+            context.addPath(CGPath(roundedRect: CGRect(x: 74, y: 74, width: 876, height: 876),
+                                   cornerWidth: 196, cornerHeight: 196, transform: nil))
+            context.fillPath()
+        }
+        context.translateBy(x: 231, y: 794)
         context.scaleBy(x: 20, y: -20)
         DoppikoMarker.draw(in: context, solid: CGColor(srgbRed: 1, green: 0.964, blue: 0.886, alpha: 1))
+        if opaque {
+            guard let image = bitmap.cgImage,
+                  let rgb = CGContext(data: nil, width: pixels, height: pixels, bitsPerComponent: 8, bytesPerRow: 0,
+                                      space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) else {
+                throw NSError(domain: "DoppikoIcon", code: 4)
+            }
+            rgb.draw(image, in: CGRect(x: 0, y: 0, width: pixels, height: pixels))
+            let result = NSMutableData()
+            guard let flattened = rgb.makeImage(),
+                  let png = CGImageDestinationCreateWithData(result, "public.png" as CFString, 1, nil) else {
+                throw NSError(domain: "DoppikoIcon", code: 5)
+            }
+            CGImageDestinationAddImage(png, flattened, nil)
+            guard CGImageDestinationFinalize(png) else { throw NSError(domain: "DoppikoIcon", code: 6) }
+            return result as Data
+        }
         guard let data = bitmap.representation(using: .png, properties: [:]) else {
             throw NSError(domain: "DoppikoIcon", code: 3)
         }

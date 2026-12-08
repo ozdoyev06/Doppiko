@@ -9,7 +9,12 @@ struct DoppikoPhoneApp: App {
     @State private var pairingTarget: PairingSelection?
     @State private var pairingCode = ""
     @State private var macAddress = ""
-    @State private var showScreen = false
+    @State private var fullScreen = false
+    @State private var section: SectionTab = .chat
+    @AppStorage("doppiko.phone.introduction.v1") private var introduced = false
+    @State private var introPage = 0
+
+    private enum SectionTab: Hashable { case chat, mac, settings }
     @State private var showHistory = false
     @State private var showDevices = false
     @FocusState private var inputFocused: Bool
@@ -18,44 +23,80 @@ struct DoppikoPhoneApp: App {
 
     var body: some Scene {
         WindowGroup {
-            NavigationStack {
-            ZStack {
-                PhoneTheme.canvas.ignoresSafeArea().onTapGesture { inputFocused = false }
-                VStack(spacing: 0) {
-                    if link.paired {
-                        connectedContent.simultaneousGesture(TapGesture().onEnded { inputFocused = false })
-                    } else {
-                        pairingContent
-                    }
-                    if link.paired { composer }
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .foregroundStyle(PhoneTheme.ink)
-            }
-            .navigationTitle("Doppiko")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar(link.paired ? .visible : .hidden, for: .navigationBar)
-            .toolbar {
-                if link.paired {
-                    ToolbarItem(placement: .topBarLeading) {
-                        Button { inputFocused = false; showHistory = true } label: {
-                            Label(PhoneCopy.text("History", "История"), systemImage: "sidebar.left")
-                        }
-                    }
-                    ToolbarItemGroup(placement: .topBarTrailing) {
-                        Button { inputFocused = false; showScreen.toggle(); link.setScreenVisible(showScreen) } label: {
-                            Label(PhoneCopy.text("Mac screen", "Экран Mac"), systemImage: showScreen ? "bubble.left" : "display")
-                        }
-                        Menu {
-                            Button { link.disconnect() } label: {
-                                Label(PhoneCopy.text("Disconnect", "Отключиться"), systemImage: "rectangle.portrait.and.arrow.right")
+            Group {
+                if introduced {
+                    TabView(selection: $section) {
+                        NavigationStack {
+                            ZStack {
+                                PhoneTheme.canvas.ignoresSafeArea().onTapGesture { inputFocused = false }
+                                VStack(spacing: 0) {
+                                    if link.paired {
+                                        connectedContent.simultaneousGesture(TapGesture().onEnded { inputFocused = false })
+                                        composer
+                                    } else {
+                                        ContentUnavailableView {
+                                            Label(PhoneCopy.text("Doppiko chat", "Чат Doppiko"), systemImage: "bubble.left")
+                                        } actions: {
+                                            Button(PhoneCopy.text("Connect to Mac", "Подключить Mac")) { section = .mac }
+                                                .buttonStyle(.borderedProminent)
+                                        }
+                                    }
+                                }
                             }
-                        } label: {
-                            Label(PhoneCopy.text("Mac connection", "Подключение Mac"), systemImage: "ellipsis")
+                            .navigationTitle("Doppiko")
+                            .navigationBarTitleDisplayMode(.inline)
+                            .toolbar {
+                                if link.paired {
+                                    ToolbarItem(placement: .topBarLeading) {
+                                        Button { inputFocused = false; showHistory = true } label: {
+                                            Label(PhoneCopy.text("History", "История"), systemImage: "clock")
+                                        }
+                                    }
+                                }
+                            }
                         }
+                        .tabItem { Label(PhoneCopy.text("Chat", "Чат"), systemImage: "bubble.left") }.tag(SectionTab.chat)
+
+                        NavigationStack {
+                            if link.paired {
+                                monitor(expanded: false)
+                                    .navigationTitle(link.connectedName)
+                                    .navigationBarTitleDisplayMode(.inline)
+                            } else {
+                                pairingContent
+                                    .background(PhoneTheme.canvas.ignoresSafeArea())
+                                    .navigationTitle(PhoneCopy.text("Mac", "Mac"))
+                            }
+                        }
+                        .tabItem { Label("Mac", systemImage: "display") }.tag(SectionTab.mac)
+
+                        NavigationStack {
+                            List {
+                                Section(PhoneCopy.text("Connection", "Подключение")) {
+                                    LabeledContent("Mac", value: link.connected ? link.connectedName : PhoneCopy.text("Offline", "Не в сети"))
+                                    if link.paired {
+                                        Button(PhoneCopy.text("Disconnect", "Отключить"), role: .destructive) { link.disconnect() }
+                                    }
+                                }
+                                Section(PhoneCopy.text("Assistant", "Ассистент")) {
+                                    Label(PhoneCopy.text("OpenAI key is configured on Mac", "Ключ OpenAI настраивается на Mac"), systemImage: "key")
+                                    Button(PhoneCopy.text("Show introduction", "Показать знакомство")) { introPage = 0; introduced = false }
+                                }
+                            }
+                            .navigationTitle(PhoneCopy.text("Settings", "Настройки"))
+                        }
+                        .tabItem { Label(PhoneCopy.text("Settings", "Настройки"), systemImage: "slider.horizontal.3") }.tag(SectionTab.settings)
                     }
+                    .tint(PhoneTheme.ink)
+                } else {
+                    introduction
                 }
             }
+            .foregroundStyle(PhoneTheme.ink)
+            .onChange(of: section) { _, _ in inputFocused = false; updateScreenSubscription() }
+            .onChange(of: introduced) { _, _ in updateScreenSubscription() }
+            .fullScreenCover(isPresented: $fullScreen, onDismiss: updateScreenSubscription) {
+                monitor(expanded: true)
             }
             .preferredColorScheme(.dark)
             .sheet(isPresented: $showHistory) { history }
@@ -70,7 +111,8 @@ struct DoppikoPhoneApp: App {
             }
 
             .onChange(of: link.paired) { _, paired in
-                if !paired { showScreen = false; link.setScreenVisible(false) }
+                if !paired { fullScreen = false }
+                updateScreenSubscription()
             }
             .task { link.start() }
             .onChange(of: scenePhase) { _, phase in link.setForeground(phase == .active) }
@@ -134,10 +176,78 @@ struct DoppikoPhoneApp: App {
         Task {
             guard await link.selectChat(id) else { return }
             request = ""
-            showScreen = false
-            link.setScreenVisible(false)
+            section = .chat
             showHistory = false
         }
+    }
+
+    private func updateScreenSubscription() {
+        link.setScreenVisible(introduced && link.paired && section == .mac)
+    }
+
+    private var introduction: some View {
+        let titles = [PhoneCopy.text("Welcome to Doppiko", "Добро пожаловать в Doppiko"),
+                      PhoneCopy.text("Chat or speak", "Пишите или говорите"),
+                      PhoneCopy.text("Your Mac, up close", "Ваш Mac крупным планом")]
+        let details = [PhoneCopy.text("A companion for the Mac you already use.", "Ваш помощник на iPhone и Mac."),
+                       PhoneCopy.text("Your conversations stay together when you connect your Mac.", "Подключите Mac, чтобы видеть историю разговоров."),
+                       PhoneCopy.text("Open the Mac tab to see its screen. Pinch to zoom.", "Откройте вкладку Mac и сведите или разведите пальцы для масштаба.")]
+        let glyphs = ["bubble.left.and.bubble.right", "waveform", "display"]
+        return VStack(spacing: 24) {
+            Spacer()
+            mark(70)
+            Image(systemName: glyphs[introPage]).font(.system(size: 28, weight: .light))
+                .foregroundStyle(PhoneTheme.accent).accessibilityHidden(true)
+            VStack(spacing: 12) {
+                Text(titles[introPage]).font(.system(.largeTitle, design: .serif)).accessibilityAddTraits(.isHeader)
+                Text(details[introPage]).foregroundStyle(.secondary)
+            }
+            .multilineTextAlignment(.center)
+            .contentTransition(.opacity)
+            Spacer()
+            HStack(spacing: 6) {
+                ForEach(0..<3) { index in
+                    Capsule().fill(index == introPage ? PhoneTheme.accent : .white.opacity(0.2))
+                        .frame(width: index == introPage ? 18 : 6, height: 5)
+                }
+            }.accessibilityHidden(true)
+            Button {
+                if introPage == 2 { introduced = true }
+                else { withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.22)) { introPage += 1 } }
+            } label: {
+                Label(introPage == 2 ? PhoneCopy.text("Start", "Начать") : PhoneCopy.text("Continue", "Далее"),
+                      systemImage: "arrow.right")
+                    .font(.headline).frame(maxWidth: 320, minHeight: 50)
+            }.buttonStyle(ElasticGlassButtonStyle())
+        }
+        .padding(28)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(PhoneTheme.canvas.ignoresSafeArea())
+    }
+
+    private func monitor(expanded: Bool) -> some View {
+        VStack(spacing: 10) {
+            HStack {
+                Label(link.connected ? PhoneCopy.text("Connected", "Подключено") : PhoneCopy.text("Reconnecting", "Переподключение"),
+                      systemImage: link.connected ? "circle.fill" : "arrow.clockwise")
+                    .font(.caption).foregroundStyle(.secondary)
+                Spacer()
+                Button { fullScreen.toggle() } label: {
+                    Label(expanded ? PhoneCopy.text("Close full screen", "Выйти из полноэкранного режима") : PhoneCopy.text("Full screen", "Во весь экран"),
+                          systemImage: expanded ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right")
+                        .labelStyle(.iconOnly).frame(width: 44, height: 44)
+                }.buttonStyle(.plain)
+            }.padding(.horizontal, 16)
+            if let screen = link.screen {
+                PhoneScreenViewport(image: screen)
+            } else {
+                ContentUnavailableView(PhoneCopy.text("Mac screen", "Экран Mac"), systemImage: "display",
+                    description: Text(PhoneCopy.text("Waiting for a frame. Check screen sharing permission on your Mac.",
+                                                    "Ждём кадр. Проверьте доступ к записи экрана на Mac.")))
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(PhoneTheme.canvas.ignoresSafeArea())
     }
 
     private var pairingContent: some View {
@@ -232,43 +342,6 @@ struct DoppikoPhoneApp: App {
                 }
             }.padding(.horizontal, 20).padding(.top, 4)
 
-            if showScreen {
-            if let screen = link.screen, link.screenAvailable {
-                Image(uiImage: screen)
-                    .resizable().scaledToFit()
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .background(.black.opacity(0.25))
-                    .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
-                    .overlay(alignment: .topTrailing) {
-                        HStack(spacing: 6) {
-                            Circle().fill(Color.green).frame(width: 5, height: 5)
-                            Text(PhoneCopy.text("MAC SCREEN", "ЭКРАН MAC"))
-                                .font(.system(size: 9, weight: .semibold)).tracking(0.6)
-                        }
-                        .padding(.horizontal, 10).padding(.vertical, 7)
-                        .background(.ultraThinMaterial, in: Capsule()).padding(11)
-                    }
-                    .overlay(RoundedRectangle(cornerRadius: 22, style: .continuous)
-                        .stroke(.white.opacity(0.08), lineWidth: 0.8))
-                    .padding(.horizontal, 14)
-            } else {
-                RoundedRectangle(cornerRadius: 22, style: .continuous).fill(.white.opacity(0.04))
-                    .frame(height: 150)
-                    .overlay {
-                        Label(link.screenAvailable
-                              ? PhoneCopy.text("Receiving your Mac screen…", "Получаю экран Mac…")
-                              : PhoneCopy.text("Mac screen unavailable · check Screen Recording on your Mac",
-                                               "Экран Mac недоступен · проверьте запись экрана на Mac"),
-                              systemImage: "display")
-                            .font(.system(size: 13)).foregroundStyle(.white.opacity(0.52))
-                            .multilineTextAlignment(.center).padding(.horizontal, 20)
-                    }
-                    .overlay(RoundedRectangle(cornerRadius: 22, style: .continuous)
-                        .stroke(.white.opacity(0.07), lineWidth: 0.7))
-                    .padding(.horizontal, 14)
-            }
-
-            } else {
             ScrollViewReader { proxy in
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 14) {
@@ -305,7 +378,6 @@ struct DoppikoPhoneApp: App {
                     if !value.isEmpty { withAnimation(.easeOut(duration: 0.18)) { proxy.scrollTo("streaming-message", anchor: .bottom) } }
                 }
             }
-        }
         }
         .padding(.top, 6).frame(maxHeight: .infinity, alignment: .top)
     }
@@ -556,4 +628,42 @@ private struct ElasticGlassButton: View {
     private func resisted(_ amount: CGFloat) -> CGFloat {
         max(-16, min(16, amount * 0.22))
     }
+}
+
+private struct PhoneScreenViewport: UIViewRepresentable {
+    let image: UIImage
+
+    final class Canvas: UIScrollView, UIScrollViewDelegate {
+        let frameView = UIImageView()
+        private var lastSize = CGSize.zero
+
+        init() {
+            super.init(frame: .zero)
+            delegate = self
+            minimumZoomScale = 1
+            maximumZoomScale = 5
+            showsHorizontalScrollIndicator = false
+            showsVerticalScrollIndicator = false
+            contentInsetAdjustmentBehavior = .never
+            frameView.contentMode = .scaleAspectFit
+            addSubview(frameView)
+        }
+
+        required init?(coder: NSCoder) { nil }
+
+        override func layoutSubviews() {
+            super.layoutSubviews()
+            if lastSize != bounds.size {
+                lastSize = bounds.size
+                setZoomScale(1, animated: false)
+                frameView.frame = CGRect(origin: .zero, size: bounds.size)
+                contentSize = bounds.size
+            }
+        }
+
+        func viewForZooming(in scrollView: UIScrollView) -> UIView? { frameView }
+    }
+
+    func makeUIView(context: Context) -> Canvas { Canvas() }
+    func updateUIView(_ view: Canvas, context: Context) { view.frameView.image = image }
 }

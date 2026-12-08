@@ -53,6 +53,9 @@ final class PhoneLink: ObservableObject {
     private var browser: NWBrowser?
     private var connection: NWConnection?
     private var polling: Task<Void, Never>?
+    private var discoveryRecovery: Task<Void, Never>?
+    private var supportsScreenFrames = false
+    private var lastStateSync = Date.distantPast
     private var exchangeInProgress = false
     private var exchangeWaiters: [CheckedContinuation<Void, Never>] = []
     private var foreground = true
@@ -105,6 +108,19 @@ final class PhoneLink: ObservableObject {
         }
         browser.start(queue: .main)
         self.browser = browser
+        if discoveryRecovery == nil {
+            discoveryRecovery = Task { [weak self] in
+                while !Task.isCancelled {
+                    try? await Task.sleep(for: .seconds(1))
+                    guard let self, !Task.isCancelled, self.foreground else { return }
+                    if !self.paired && !self.connected && !self.connecting && self.autoReconnectEnabled,
+                       let endpoint = self.macs.first(where: { self.serviceName($0) == self.savedMacName })?.endpoint ?? self.lastEndpoint {
+                        await self.resume(endpoint)
+                    }
+                }
+            }
+        }
+
     }
 
     func refreshDiscovery() {
@@ -124,6 +140,7 @@ final class PhoneLink: ObservableObject {
             if paired { startPolling() }
         } else {
             polling?.cancel(); polling = nil
+            discoveryRecovery?.cancel(); discoveryRecovery = nil
             browser?.cancel(); browser = nil
             cancelRecording()
         }
@@ -180,7 +197,7 @@ final class PhoneLink: ObservableObject {
     }
 
     private func resume(_ endpoint: NWEndpoint) async {
-        guard !connecting, !connected, Date() >= reconnectAfter,
+        guard foreground, !Task.isCancelled, !connecting, !connected, Date() >= reconnectAfter,
               autoReconnectEnabled, let token = savedToken, !clientID.isEmpty else { return }
         connecting = true
         defer { connecting = false }
@@ -405,8 +422,30 @@ final class PhoneLink: ObservableObject {
 
     private func pollState() async {
         while !Task.isCancelled, foreground, paired {
-            await refresh()
-            try? await Task.sleep(for: .milliseconds(screenVisible ? 200 : 450))
+            if screenVisible && supportsScreenFrames && connected && Date().timeIntervalSince(lastStateSync) < 0.65 {
+                await refreshFrame()
+            } else {
+                await refresh()
+            }
+            try? await Task.sleep(for: .milliseconds(screenVisible ? 90 : 450))
+        }
+    }
+
+    private func refreshFrame() async {
+        do {
+            let reply = try await exchange(["action": "screen_frame"])
+            guard !Task.isCancelled else { return }
+            guard reply["ok"] as? Bool == true else {
+                supportsScreenFrames = false
+                return
+            }
+            screenAvailable = reply["screenAvailable"] as? Bool ?? false
+            if !screenAvailable { screen = nil }
+            if let value = reply["screen"] as? String, let data = Data(base64Encoded: value) {
+                screen = UIImage(data: data)
+            }
+        } catch {
+            if !Task.isCancelled { await recoverTransport() }
         }
     }
 
@@ -422,6 +461,8 @@ final class PhoneLink: ObservableObject {
             guard value["ok"] as? Bool == true else {
                 throw LinkError.rejected(value["error"] as? String ?? PhoneCopy.text("Pairing with Mac was lost", "Потеряно сопряжение с Mac"))
             }
+            lastStateSync = Date()
+            supportsScreenFrames = value["screenFrames"] as? Bool ?? false
             if let history = value["chats"] as? [[String: String]], let selection = value["chatID"] as? String {
                 supportsHistory = true
                 chatID = selection
@@ -457,10 +498,12 @@ final class PhoneLink: ObservableObject {
     }
 
     private func recoverTransport() async {
-        guard autoReconnectEnabled else { return }
+        guard autoReconnectEnabled, foreground, !connecting, !Task.isCancelled else { return }
         connected = false
         connection?.cancel(); connection = nil
-        if let lastEndpoint { await resume(lastEndpoint) }
+        if let endpoint = macs.first(where: { serviceName($0) == savedMacName })?.endpoint ?? lastEndpoint {
+            await resume(endpoint)
+        }
     }
 
     private func serviceName(_ result: NWBrowser.Result) -> String {

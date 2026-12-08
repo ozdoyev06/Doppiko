@@ -259,13 +259,23 @@ final class MacPhoneBridge: ObservableObject {
                 model.page = .home
             }
             respond(["ok": true], to: connection)
+        case "screen_frame":
+            let image = model.capturePhoneScreen()
+            var response: [String: Any] = ["ok": true, "screenAvailable": image != nil]
+            if let image, image != lastScreenData[id] {
+                lastScreenData[id] = image
+                response["screen"] = image.base64EncodedString()
+            } else if image == nil {
+                lastScreenData.removeValue(forKey: id)
+            }
+            respond(response, to: connection)
         case "state":
             let image = (request["screen"] as? String) == "0" ? nil : model.capturePhoneScreen()
             let screenChanged = image.map { $0 != lastScreenData[id] } ?? false
             if screenChanged, let image { lastScreenData[id] = image }
             if image == nil { lastScreenData.removeValue(forKey: id) }
             let messages = model.messages.suffix(40).map { ["id": $0.id.uuidString, "role": $0.role.rawValue, "text": $0.text] }
-            var response: [String: Any] = ["ok": true, "busy": model.isBusy, "status": model.taskDetail,
+            var response: [String: Any] = ["ok": true, "screenFrames": true, "busy": model.isBusy, "status": model.taskDetail,
                                             "streaming": model.streamingReply, "messages": messages,
                                             "screenAvailable": image != nil, "transcript": model.transcriptPreview,
                                             "error": model.lastError ?? ""]
