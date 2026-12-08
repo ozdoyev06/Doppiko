@@ -64,6 +64,31 @@ final class PhoneLink: ObservableObject {
     private var manualDrain: Task<Void, Never>?
     private var manualKeepAlive: Task<Void, Never>?
 
+    @Published var replyOnMac = UserDefaults.standard.bool(forKey: "doppiko.phone.reply-on-mac") {
+        didSet { UserDefaults.standard.set(replyOnMac, forKey: "doppiko.phone.reply-on-mac") }
+    }
+    @Published private(set) var spokenReply: Message?
+    private var waitingForPhoneSpeech: (baseline: Set<String>, expires: Date)?
+
+    private func controllerIdentity() -> Curve25519.Signing.PrivateKey? {
+        let query: [String: Any] = [kSecClass as String: kSecClassGenericPassword,
+                                    kSecAttrService as String: "app.doppiko.phone.control",
+                                    kSecAttrAccount as String: "controller"]
+        var read = query
+        read[kSecReturnData as String] = true
+        var result: CFTypeRef?
+        let status = SecItemCopyMatching(read as CFDictionary, &result)
+        if status == errSecSuccess, let bytes = result as? Data {
+            return try? Curve25519.Signing.PrivateKey(rawRepresentation: bytes)
+        }
+        guard status == errSecItemNotFound else { return nil }
+        let key = Curve25519.Signing.PrivateKey()
+        var item = query
+        item[kSecValueData as String] = key.rawRepresentation
+        item[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
+        return SecItemAdd(item as CFDictionary, nil) == errSecSuccess ? key : nil
+    }
+
     func startManual() async {
         guard connected, manualKey == nil, !manualStarting else { return }
         manualError = nil
@@ -82,7 +107,13 @@ final class PhoneLink: ObservableObject {
             let key = try controlKey(local, remote, transcript: bytes + remote)
             guard generation == manualGeneration, foreground else { return }
             manualCode = controlCode(key)
-            let reveal = try await exchange(["action": "control_reveal", "key": bytes.base64EncodedString()])
+            var proof = ["action": "control_reveal", "key": bytes.base64EncodedString()]
+            if let signer = controllerIdentity() {
+                proof["identity"] = signer.publicKey.rawRepresentation.base64EncodedString()
+                let transcript = Data("Doppiko control identity v1".utf8) + bytes + remote
+                proof["signature"] = try signer.signature(for: transcript).base64EncodedString()
+            }
+            let reveal = try await exchange(proof)
             guard generation == manualGeneration, foreground else { return }
             guard reveal["ok"] as? Bool == true else {
                 resetManual()
@@ -369,7 +400,12 @@ final class PhoneLink: ObservableObject {
         sending = true
         defer { sending = false }
         do {
-            let result = try await exchange(["action": "send", "text": text])
+            let onMac = replyOnMac
+            let older = Set(messages.map(\.id))
+            let result = try await exchange(["action": "send", "text": text, "speaker": onMac ? "mac" : "phone"])
+            if result["ok"] as? Bool == true {
+                waitingForPhoneSpeech = onMac ? nil : (older, Date().addingTimeInterval(150))
+            }
             await refresh()
             if result["ok"] as? Bool != true {
                 requestError = result["error"] as? String ?? PhoneCopy.text("Request was not accepted", "Запрос не принят")
@@ -386,6 +422,7 @@ final class PhoneLink: ObservableObject {
     }
 
     func selectChat(_ id: String?) async -> Bool {
+        waitingForPhoneSpeech = nil
         guard connected, supportsHistory, !busy, !sending, !listening else { return false }
         sending = true
         defer { sending = false }
@@ -406,6 +443,7 @@ final class PhoneLink: ObservableObject {
     }
 
     func stopTask() async {
+        waitingForPhoneSpeech = nil
         guard paired else { return }
         do { _ = try await exchange(["action": "stop"]); await refresh() }
         catch {
@@ -422,6 +460,7 @@ final class PhoneLink: ObservableObject {
     }
 
     private func closeTransport() {
+        waitingForPhoneSpeech = nil
         resetManual()
         polling?.cancel(); polling = nil
         cancelRecording()
@@ -518,8 +557,13 @@ final class PhoneLink: ObservableObject {
         sending = true
         status = PhoneCopy.text("Sending recording to Mac…", "Отправляю запись на Mac…")
         do {
+            let onMac = replyOnMac
+            let older = Set(messages.map(\.id))
             let result = try await exchange(["action": "voice", "audio": data.base64EncodedString(),
-                                             "duration": String(duration)])
+                                             "duration": String(duration), "speaker": onMac ? "mac" : "phone"])
+            if result["ok"] as? Bool == true {
+                waitingForPhoneSpeech = onMac ? nil : (older, Date().addingTimeInterval(150))
+            }
             await refresh()
             if result["ok"] as? Bool != true {
                 requestError = result["error"] as? String ?? PhoneCopy.text("Voice request was not accepted", "Голосовой запрос не принят")
@@ -592,6 +636,15 @@ final class PhoneLink: ObservableObject {
                 messages = raw.compactMap { item in
                     guard let id = item["id"], let role = item["role"], let text = item["text"] else { return nil }
                     return Message(id: id, role: role, text: text)
+                }
+            }
+            if let pending = waitingForPhoneSpeech {
+                if pending.expires < Date() || requestError != nil {
+                    waitingForPhoneSpeech = nil
+                } else if !busy, let reply = messages.last, reply.role == "assistant",
+                          !pending.baseline.contains(reply.id), messages.contains(where: { $0.role == "user" && !pending.baseline.contains($0.id) }) {
+                    waitingForPhoneSpeech = nil
+                    spokenReply = reply
                 }
             }
             screenAvailable = value["screenAvailable"] as? Bool ?? false

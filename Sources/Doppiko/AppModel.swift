@@ -594,12 +594,15 @@ final class AppModel: ObservableObject {
         showingOnboarding = false
     }
 
-    func send(_ text: String? = nil, showConversation: Bool = true, inputOrigin: ScreenInputPolicy.Origin = .typed) {
+    private var playCurrentReplyOnMac = true
+
+    func send(_ text: String? = nil, showConversation: Bool = true, inputOrigin: ScreenInputPolicy.Origin = .typed, playOnMac: Bool = true) {
         let submitted = normalized(text ?? draft)
         guard !submitted.isEmpty else { return }
         guard allowAIRequest(showConversation: showConversation) else { return }
         let target = targetApplication()
         invalidateOperation()
+        playCurrentReplyOnMac = playOnMac
         desktop.beginTask()
         backgroundVoiceOperation = inputOrigin == .voice && !showConversation
         draft = ""
@@ -793,7 +796,7 @@ final class AppModel: ObservableObject {
                         self.answerLatency.acceptFinalAnswer(at: ProcessInfo.processInfo.systemUptime)
                         self.appendMessage(.init(role: .assistant, text: summary))
                         self.taskDetail = self.ui("Sources unavailable", "Источники недоступны")
-                        if self.soundEnabled { await self.finishAnswerSpeech(summary, token: token, voice: requestProfile.voice) }
+                        if (self.soundEnabled && self.playCurrentReplyOnMac) { await self.finishAnswerSpeech(summary, token: token, voice: requestProfile.voice) }
                         self.finishOperation(token)
                         return
                     }
@@ -921,7 +924,7 @@ final class AppModel: ObservableObject {
                     }
                     if computerAvailable {
                         activeInstructions += "\n" + Self.computerInstructions
-                        if self.soundEnabled {
+                        if (self.soundEnabled && self.playCurrentReplyOnMac) {
                             activeInstructions += "\nFor a narrated demonstration, speak in the user's language while using short native computer move or click actions to indicate only objects visible in the current screenshot. Do not claim to have drawn a highlight unless the returned screenshot shows it. Keep going while speech plays; avoid repeated introductions and filler."
                         }
                     }
@@ -958,7 +961,7 @@ final class AppModel: ObservableObject {
                         self.streamingReply = text
                     }
                     let onPublicSpeech: @MainActor (AISpeechTextUpdate) -> Void = { [weak self] update in
-                        guard let self, self.operationID == token, self.soundEnabled else { return }
+                        guard let self, self.operationID == token, (self.soundEnabled && self.playCurrentReplyOnMac) else { return }
                         guard !holdFinalSpeech || update.phase == .commentary else { return }
                         if computerAvailable && update.phase == .commentary {
                             guard !visual.requestsVisualMark else { return }
@@ -1123,10 +1126,10 @@ final class AppModel: ObservableObject {
                         self.streamingReply = ""
                         self.operationDeadlineTask?.cancel()
                         self.operationDeadlineTask = nil
-                        self.taskDetail = self.soundEnabled ? self.ui("Speaking", "Отвечаю") : self.ui("Done", "Готово")
-                        if self.soundEnabled { self.mode = .speaking }
+                        self.taskDetail = (self.soundEnabled && self.playCurrentReplyOnMac) ? self.ui("Speaking", "Отвечаю") : self.ui("Done", "Готово")
+                        if (self.soundEnabled && self.playCurrentReplyOnMac) { self.mode = .speaking }
                         let monitor: Task<Void, Never>? = observedWindow.flatMap { window in
-                            guard self.soundEnabled else { return nil }
+                            guard (self.soundEnabled && self.playCurrentReplyOnMac) else { return nil }
                             return Task { @MainActor in
                                 while !Task.isCancelled, self.operationID == token {
                                     do { try await Task.sleep(for: .milliseconds(350)) } catch { return }
@@ -1138,7 +1141,7 @@ final class AppModel: ObservableObject {
                                 }
                             }
                         }
-                        if self.soundEnabled { await self.finishAnswerSpeech(answerText, token: token, voice: requestProfile.voice) }
+                        if (self.soundEnabled && self.playCurrentReplyOnMac) { await self.finishAnswerSpeech(answerText, token: token, voice: requestProfile.voice) }
                         monitor?.cancel()
                         try self.check(token)
                         self.taskDetail = self.ui("Done", "Готово")
@@ -1704,7 +1707,7 @@ final class AppModel: ObservableObject {
         connectionStatus = OpenAIModels.displayName
         operationDeadlineTask?.cancel()
         operationDeadlineTask = nil
-        if soundEnabled {
+        if soundEnabled && playCurrentReplyOnMac {
             mode = .speaking
             taskDetail = ui("Speaking", "Отвечаю")
             await finishAnswerSpeech(reply.text, token: token, voice: profile.voice)
@@ -1715,6 +1718,7 @@ final class AppModel: ObservableObject {
     }
 
     func startListening(autoFinish: Bool = false, showConversation: Bool = true) {
+        playCurrentReplyOnMac = true
         guard allowAIRequest(showConversation: showConversation, voice: true) else { return }
         let previousGoal = isBusy ? messages.last(where: { $0.role == .user })?.text : nil
         invalidateOperation(preserveDesktop:desktop.hasRevealedDesktop)
@@ -1809,16 +1813,17 @@ final class AppModel: ObservableObject {
     }
 
     @discardableResult
-    func sendPhoneText(_ text: String) -> Bool {
+    func sendPhoneText(_ text: String, playOnMac: Bool = true) -> Bool {
         let previousMessage = messages.last?.id
-        send(text, showConversation: false, inputOrigin: .typed)
+        send(text, showConversation: false, inputOrigin: .typed, playOnMac: playOnMac)
         return messages.last?.id != previousMessage
     }
 
-    func receivePhoneRecording(_ recording: VoiceRecording) -> Bool {
+    func receivePhoneRecording(_ recording: VoiceRecording, playOnMac: Bool = true) -> Bool {
         guard !isBusy else { lastError = ui("Doppiko is already working", "Doppiko уже выполняет задачу"); return false }
         guard allowAIRequest(showConversation: true, voice: true) else { return false }
         invalidateOperation(preserveDesktop: desktop.hasRevealedDesktop)
+        playCurrentReplyOnMac = playOnMac
         interruptedGoal = nil
         lastError = nil
         backgroundVoiceOperation = false

@@ -99,6 +99,7 @@ struct DoppikoPhoneApp: App {
                                     }
                                 }
                                 Section(PhoneCopy.text("Assistant", "Ассистент")) {
+                                    Toggle(PhoneCopy.text("Play Mac replies on Mac", "Озвучивать ответы на Mac"), isOn: $link.replyOnMac)
                                     Button { showsKeyEditor = true } label: {
                                         Label(PhoneCopy.text("OpenAI key on iPhone", "Ключ OpenAI на iPhone"), systemImage: "key")
                                     }
@@ -124,6 +125,9 @@ struct DoppikoPhoneApp: App {
                 monitor(expanded: true)
             }
             .preferredColorScheme(.dark)
+            .onChange(of: link.spokenReply?.id) { _, _ in
+                if let reply = link.spokenReply { speakOnPhone(reply.text) }
+            }
             .alert(PhoneCopy.text("OpenAI key", "Ключ OpenAI"), isPresented: $showsKeyEditor) {
                 SecureField("sk-…", text: $keyDraft).textInputAutocapitalization(.never)
                 Button(PhoneCopy.text("Cancel", "Отмена"), role: .cancel) { keyDraft = "" }
@@ -283,10 +287,16 @@ struct DoppikoPhoneApp: App {
                         .padding(9).background(.thinMaterial, in: Capsule())
                 }
                 Spacer(minLength: 8)
+                Button { link.replyOnMac.toggle() } label: {
+                    Label(link.replyOnMac ? PhoneCopy.text("Speech on Mac", "Озвучка на Mac") : PhoneCopy.text("Speech on iPhone", "Озвучка на iPhone"),
+                          systemImage: link.replyOnMac ? "hifispeaker" : "iphone")
+                        .labelStyle(.iconOnly).font(.system(size: 18, weight: .medium))
+                        .frame(width: 48, height: 48).background(.thinMaterial, in: Circle())
+                }.buttonStyle(.plain)
                 if link.manualActive {
                     Button { inputFocused = false; remoteKeyboard.toggle() } label: {
                         Label(PhoneCopy.text("Mac keyboard", "Клавиатура Mac"), systemImage: "keyboard")
-                            .labelStyle(.iconOnly).frame(width: 44, height: 44)
+                            .labelStyle(.iconOnly).font(.system(size: 19, weight: .medium)).frame(width: 48, height: 48)
                             .background(.thinMaterial, in: Circle())
                     }.buttonStyle(.plain)
                 }
@@ -301,7 +311,7 @@ struct DoppikoPhoneApp: App {
                 } label: {
                     Label(link.manualActive ? PhoneCopy.text("End control", "Завершить управление") : PhoneCopy.text("Take control", "Взять управление"),
                           systemImage: link.manualActive ? "cursorarrow.rays" : "cursorarrow")
-                        .labelStyle(.iconOnly).frame(width: 44, height: 44)
+                        .labelStyle(.iconOnly).font(.system(size: 19, weight: .medium)).frame(width: 48, height: 48)
                         .foregroundStyle(link.manualActive ? PhoneTheme.accent : PhoneTheme.ink)
                         .background(.thinMaterial, in: Circle())
                 }
@@ -310,7 +320,7 @@ struct DoppikoPhoneApp: App {
                 Button { inputFocused = false; fullScreen.toggle() } label: {
                     Label(expanded ? PhoneCopy.text("Close full screen", "Выйти из полноэкранного режима") : PhoneCopy.text("Full screen", "Во весь экран"),
                           systemImage: expanded ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right")
-                        .labelStyle(.iconOnly).frame(width: 44, height: 44)
+                        .labelStyle(.iconOnly).font(.system(size: 19, weight: .medium)).frame(width: 48, height: 48)
                         .background(.thinMaterial, in: Circle())
                 }.buttonStyle(.plain)
             }
@@ -343,8 +353,8 @@ struct DoppikoPhoneApp: App {
                     .submitLabel(.send).onSubmit { sendMacText() }
                 Button { sendMacText() } label: {
                     Label(PhoneCopy.text("Send text to Mac", "Ввести текст на Mac"), systemImage: "arrow.up")
-                        .labelStyle(.iconOnly)
-                }.disabled(remoteText.isEmpty)
+                        .labelStyle(.iconOnly).font(.system(size: 19, weight: .semibold)).frame(width: 46, height: 44)
+                }.buttonStyle(.borderedProminent).disabled(remoteText.isEmpty)
             }
             HStack {
                 macKey("escape", "Esc")
@@ -363,9 +373,11 @@ struct DoppikoPhoneApp: App {
     }
 
     private func macKey(_ name: String, _ label: String) -> some View {
-        Button(label) { link.manualEvent("key", text: name) }
-            .buttonStyle(.bordered)
-            .frame(maxWidth: .infinity)
+        Button { link.manualEvent("key", text: name) } label: {
+            Text(label).font(.system(size: 16, weight: .medium, design: .monospaced))
+                .frame(maxWidth: .infinity, minHeight: 42)
+        }.buttonStyle(.plain)
+            .background(PhoneTheme.card, in: RoundedRectangle(cornerRadius: 8))
     }
 
     private func sendMacText() {
@@ -596,6 +608,11 @@ struct DoppikoPhoneApp: App {
             speech.stopSpeaking(at: .immediate)
             return
         }
+        speakOnPhone(text)
+    }
+
+    private func speakOnPhone(_ text: String) {
+        speech.stopSpeaking(at: .immediate)
         let utterance = AVSpeechUtterance(string: text)
         if let language = NLLanguageRecognizer.dominantLanguage(for: text) {
             utterance.voice = AVSpeechSynthesisVoice(language: language.rawValue)
@@ -890,7 +907,10 @@ private struct PhoneScreenViewport: UIViewRepresentable {
             scrollInput.maximumNumberOfTouches = 2
             dragInput.minimumPressDuration = 0.32
             tapInput.require(toFail: dragInput)
-            scrollInput.require(toFail: pinchGestureRecognizer!)
+            moveInput.require(toFail: dragInput)
+            dragInput.numberOfTouchesRequired = 1
+            dragInput.allowableMovement = 12
+            if let pinchGestureRecognizer { scrollInput.require(toFail: pinchGestureRecognizer) }
             for recognizer in [tapInput, moveInput, dragInput, scrollInput] { addGestureRecognizer(recognizer) }
             setControlling(false)
         }

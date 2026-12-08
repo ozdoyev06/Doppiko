@@ -45,7 +45,15 @@ final class MacPhoneBridge: ObservableObject {
         var expires = Date().addingTimeInterval(35)
     }
 
+    private static let trustedControlKey = "doppiko.phone.trusted-control-public-key"
+    @Published private(set) var hasTrustedController = UserDefaults.standard.data(forKey: trustedControlKey) != nil
     private var control: ControlSession?
+
+    func forgetTrustedController() {
+        UserDefaults.standard.removeObject(forKey: Self.trustedControlKey)
+        hasTrustedController = false
+        endControl()
+    }
     private var controlWatchdog: Timer?
     private var dragPoint: CGPoint?
 
@@ -73,7 +81,7 @@ final class MacPhoneBridge: ObservableObject {
         let denied: [String: Any] = ["ok": false, "error": model.ui("Open Doppiko on your Mac, enable Screen and Control, and wait for the current task to finish.", "Откройте Doppiko на Mac, включите «Экран» и «Управление» и дождитесь завершения текущей задачи.")]
         guard controlAllowed else { return denied }
         if action == "control_begin" {
-            guard control == nil, NSApp.keyWindow?.isVisible == true,
+            guard control == nil,
                   let value = request["commitment"] as? String,
                   let commitment = Data(base64Encoded: value), commitment.count == 32 else { return denied }
             let session = ControlSession(owner: id, commitment: commitment)
@@ -88,11 +96,30 @@ final class MacPhoneBridge: ObservableObject {
         }
         guard var session = control, session.owner == id, session.expires > Date() else { return denied }
         if action == "control_reveal" {
-            guard session.secret == nil, let window = NSApp.keyWindow, window.isVisible, window.attachedSheet == nil,
+            guard session.secret == nil,
                   let value = request["key"] as? String, let mobile = Data(base64Encoded: value),
                   Data(SHA256.hash(data: mobile)) == session.commitment,
                   let key = try? controlKey(session.exchange, mobile, transcript: mobile + session.exchange.publicKey.rawRepresentation) else { return denied }
+            let signingBytes = (request["identity"] as? String).flatMap { Data(base64Encoded: $0) }
+            let signature = (request["signature"] as? String).flatMap { Data(base64Encoded: $0) }
+            let transcript = Data("Doppiko control identity v1".utf8) + mobile + session.exchange.publicKey.rawRepresentation
+            let signedIdentity: Data? = {
+                guard let signingBytes, let signature,
+                      let publicKey = try? Curve25519.Signing.PublicKey(rawRepresentation: signingBytes),
+                      publicKey.isValidSignature(signature, for: transcript) else { return nil }
+                return signingBytes
+            }()
             session.secret = key
+            if let signedIdentity, signedIdentity == UserDefaults.standard.data(forKey: Self.trustedControlKey) {
+                session.verified = true
+                session.expires = Date().addingTimeInterval(4)
+                control = session
+                return ["ok": true]
+            }
+            guard let window = NSApp.keyWindow, window.isVisible, window.attachedSheet == nil else {
+                endControl()
+                return denied
+            }
             control = session
             let identity = session.id
             let alert = NSAlert()
@@ -104,6 +131,10 @@ final class MacPhoneBridge: ObservableObject {
                 Task { @MainActor in
                     guard let self, self.control?.id == identity else { return }
                     if choice == .alertFirstButtonReturn {
+                        if let signedIdentity {
+                            UserDefaults.standard.set(signedIdentity, forKey: Self.trustedControlKey)
+                            self.hasTrustedController = true
+                        }
                         self.control?.verified = true
                         self.control?.expires = Date().addingTimeInterval(4)
                     } else { self.endControl() }
@@ -373,7 +404,7 @@ final class MacPhoneBridge: ObservableObject {
             guard let text = request["text"] as? String, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
                   text.utf8.count <= 4_000 else { respond(["ok": false, "error": "Empty or oversized request"], to: connection); return }
             guard !model.isBusy else { respond(["ok": false, "error": model.ui("Doppiko is already working", "Doppiko уже выполняет задачу")], to: connection); return }
-            let accepted = model.sendPhoneText(text)
+            let accepted = model.sendPhoneText(text, playOnMac: request["speaker"] as? String != "phone")
             respond(["ok": accepted, "error": accepted ? "" : model.lastError ?? ""], to: connection)
         case "voice":
             guard !model.isBusy,
@@ -382,7 +413,7 @@ final class MacPhoneBridge: ObservableObject {
                   let duration = Double(request["duration"] as? String ?? ""), duration >= 0.25, duration <= 600 else {
                 respond(["ok": false, "error": model.ui("Voice request is invalid or Doppiko is busy", "Голосовая запись некорректна или Doppiko занят")], to: connection); return
             }
-            let accepted = model.receivePhoneRecording(VoiceRecording(data: audio, duration: duration, fileName: "phone-utterance.m4a"))
+            let accepted = model.receivePhoneRecording(VoiceRecording(data: audio, duration: duration, fileName: "phone-utterance.m4a"), playOnMac: request["speaker"] as? String != "phone")
             respond(["ok": accepted, "error": model.lastError ?? ""], to: connection)
         case "stop":
             model.stop()

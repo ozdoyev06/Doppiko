@@ -250,6 +250,11 @@ struct MainView: View {
                 }
                 }
             }
+            if phoneBridge.hasTrustedController {
+                Button(model.ui("Revoke trusted iPhone control", "Отозвать управление с iPhone"), role: .destructive) {
+                    phoneBridge.forgetTrustedController()
+                }
+            }
             section("OpenAI") { keySettings }
             section(model.ui("Interaction", "Управление")) {
                 VStack(spacing: 18) {
