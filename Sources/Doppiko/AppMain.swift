@@ -274,7 +274,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private var companionRevealID = UUID()
     private var hoverOpenID = UUID()
     private weak var aboutPanel: NSWindow?
-    private var addonAutomationActive = false
     private var hotkey: HotKeyController?
     private var keyMonitor: Any?
     private var globalKeyMonitor: Any?
@@ -317,20 +316,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             DistributedNotificationCenter.default().addObserver(self,
                 selector: #selector(showExistingMainWindow(_:)),
                 name: GUIInstanceGuard.showMainNotification, object: nil)
-        }
-        model.openKomekAddon = { [weak self] in
-            guard let self else { return "Откройте раздел «Дополнения»." }
-            self.model.page = .addons; self.showMain()
-            let manager = AddonManager.shared; manager.refresh()
-            if manager.installedURL != nil {
-                manager.launch()
-                return "Открываю Komek.AI. Камера и управление включаются кнопкой «Начать» в его окне."
-            }
-            return "Открыл раздел «Дополнения». Komek.AI скачивается и устанавливается отдельно."
-        }
-        if !isSnapshot {
-            DistributedNotificationCenter.default().addObserver(self, selector:#selector(komekBecameReady(_:)),
-                name:Notification.Name("ai.komek.headcontrol.ready"), object:"ai.komek.headcontrol")
         }
         model.prepareForDesktopAction = { [weak self] in
             self?.visualResultKeepsWindowsHidden = true
@@ -842,11 +827,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }.store(in: &subscriptions)
         model.$mode.removeDuplicates().sink { [weak self] mode in
             guard let self else { return }
-            let active = mode == .working
-            if active != self.addonAutomationActive {
-                self.addonAutomationActive = active
-                self.postKomekAutomation(active)
-            }
             self.updateStatusPanel(mode)
         }.store(in: &subscriptions)
         model.$speechIsPlaying.removeDuplicates().dropFirst().sink { [weak self] _ in
@@ -885,16 +865,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 self?.scheduleCompanionCollapse(allowUnentered: true)
             }
         }.store(in: &subscriptions)
-    }
-
-    private func postKomekAutomation(_ active: Bool) {
-        guard !isSnapshot else { return }
-        let name = active ? "app.doppiko.desktop.automation-start" : "app.doppiko.desktop.automation-end"
-        DistributedNotificationCenter.default().postNotificationName(Notification.Name(name),object:"app.doppiko.desktop",userInfo:nil,deliverImmediately:true)
-    }
-
-    @objc private func komekBecameReady(_ notification: Notification) {
-        postKomekAutomation(model.mode == .working)
     }
 
     func showMain() {
@@ -1180,7 +1150,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 throw snapshotFailure("Consent became interactive before its description was readable")
             }
             mainWindow.setContentSize(NSSize(width: 860, height: 640))
-            for (page, name) in [(AppPage.home, "01-home"), (.settings, "02-settings"), (.history, "03-history"), (.addons, "15-addons")] {
+            for (page, name) in [(AppPage.home, "01-home"), (.settings, "02-settings"), (.history, "03-history")] {
                 model.page = page
                 try await Task.sleep(for: .milliseconds(400))
                 try capture(mainWindow, name: name, to: directory)

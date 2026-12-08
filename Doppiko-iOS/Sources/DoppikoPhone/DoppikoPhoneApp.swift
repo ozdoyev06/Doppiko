@@ -59,14 +59,14 @@ struct DoppikoPhoneApp: App {
             }
             .preferredColorScheme(.dark)
             .sheet(isPresented: $showHistory) { history }
-            .confirmationDialog(PhoneCopy.text("Connect to Mac", "Подключить Mac"), isPresented: $showDevices, titleVisibility: .visible) {
-                ForEach(link.macs, id: \.endpoint) { mac in
-                    Button(serviceName(mac)) { selectMac(mac.endpoint) }
-                }
-                Button(PhoneCopy.text("Enter address", "Ввести адрес")) { selectMac(nil) }
-                Button(PhoneCopy.text("Refresh search", "Обновить поиск")) { link.refreshDiscovery() }
-            } message: {
-                Text(link.macs.isEmpty ? PhoneCopy.text("Open Doppiko on your Mac and use the same Wi-Fi network.", "Откройте Doppiko на Mac и проверьте, что оба устройства в одной сети Wi-Fi.") : link.status)
+            .sheet(isPresented: $showDevices, onDismiss: {
+                pairingTarget = nil
+                pairingCode = ""
+                macAddress = ""
+            }) {
+                devicePicker
+                    .presentationDetents([.large])
+                    .presentationDragIndicator(.visible)
             }
 
             .onChange(of: link.paired) { _, paired in
@@ -74,14 +74,7 @@ struct DoppikoPhoneApp: App {
             }
             .task { link.start() }
             .onChange(of: scenePhase) { _, phase in link.setForeground(phase == .active) }
-            .sheet(item: $pairingTarget) { selection in
-                pairingSheet(selection.endpoint)
-                    .presentationDetents([.large])
-                    .presentationDragIndicator(.visible)
-                    .task {
-                        if let endpoint = selection.endpoint { await link.beginPairing(endpoint) }
-                    }
-            }
+
         }
     }
 
@@ -148,20 +141,9 @@ struct DoppikoPhoneApp: App {
     }
 
     private var pairingContent: some View {
-        VStack(spacing: 0) {
-            Spacer(minLength: 24)
-            ShiningLabel(title: "Doppiko")
-                .font(.system(size: 62, weight: .regular, design: .serif)).tracking(-3)
-                .minimumScaleFactor(0.55).lineLimit(1)
-                .accessibilityAddTraits(.isHeader)
-            TesselMosaic()
-                .frame(height: 144)
-                .padding(.top, 28)
-            Spacer(minLength: 24)
-            Button {
-                if link.macs.count == 1, let mac = link.macs.first { selectMac(mac.endpoint) }
-                else { showDevices = true }
-            } label: {
+        VStack {
+            Spacer()
+            Button { showDevices = true } label: {
                 Label(PhoneCopy.text("Connect to Mac", "Подключить Mac"), systemImage: "laptopcomputer")
                     .font(.headline)
                     .frame(maxWidth: 320, minHeight: 50)
@@ -171,6 +153,59 @@ struct DoppikoPhoneApp: App {
         }
         .padding(.horizontal, 24)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    private var devicePicker: some View {
+        NavigationStack {
+            Group {
+                if let selection = pairingTarget {
+                    ScrollView { pairingSheet(selection.endpoint) }
+                        .scrollDismissesKeyboard(.interactively)
+                        .task(id: selection.id) {
+                            if let endpoint = selection.endpoint { await link.beginPairing(endpoint) }
+                        }
+                } else {
+                    List {
+                        Section(PhoneCopy.text("Macs on this network", "Mac в этой сети")) {
+                            if link.macs.isEmpty {
+                                Label(PhoneCopy.text("Open Doppiko on a Mac connected to this Wi-Fi network.",
+                                                     "Откройте Doppiko на Mac в этой же сети Wi-Fi."), systemImage: "wifi")
+                                    .foregroundStyle(.secondary)
+                            }
+                            ForEach(link.macs, id: \.endpoint) { mac in
+                                Button { selectMac(mac.endpoint) } label: {
+                                    Label(serviceName(mac), systemImage: "laptopcomputer")
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                }
+                            }
+                        }
+                        Section {
+                            Button { link.refreshDiscovery() } label: {
+                                Label(PhoneCopy.text("Refresh search", "Обновить поиск"), systemImage: "arrow.clockwise")
+                            }
+                            Button { selectMac(nil) } label: {
+                                Label(PhoneCopy.text("Enter address", "Ввести адрес"), systemImage: "network")
+                            }
+                        }
+                    }
+                    .listStyle(.insetGrouped)
+                    .scrollContentBackground(.hidden)
+                }
+            }
+            .background(PhoneTheme.canvas.ignoresSafeArea())
+            .navigationTitle(PhoneCopy.text("Connect to Mac", "Подключить Mac"))
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    if pairingTarget != nil {
+                        Button(PhoneCopy.text("Back", "Назад")) { pairingTarget = nil }
+                            .disabled(link.connecting)
+                    } else {
+                        Button(PhoneCopy.text("Close", "Закрыть")) { showDevices = false }
+                    }
+                }
+            }
+        }
     }
 
     private func selectMac(_ endpoint: NWEndpoint?) {
@@ -301,18 +336,25 @@ struct DoppikoPhoneApp: App {
                     .lineLimit(1).padding(.horizontal, 16).padding(.top, 8)
             }
             HStack(alignment: .bottom, spacing: 8) {
-                composerField
-                    .lineLimit(expanded ? 3...7 : 1...1)
-                    .padding(.vertical, expanded ? 10 : 12)
-                if expanded {
-                    if link.listening {
-                        Label(PhoneCopy.text("Recording", "Запись"), systemImage: "waveform")
-                            .font(.caption).foregroundStyle(.secondary)
+                if link.listening {
+                    HStack(spacing: 4) {
+                        ForEach(Array([0.45, 0.72, 1.0, 0.72, 0.45].enumerated()), id: \.offset) { _, weight in
+                            Capsule().fill(PhoneTheme.accent)
+                                .frame(width: 3, height: 5 + link.microphoneLevel * weight * 20)
+                        }
                     }
+                    .frame(height: 40)
+                    .animation(reduceMotion ? nil : .easeOut(duration: 0.08), value: link.microphoneLevel)
+                    .accessibilityLabel(PhoneCopy.text("Microphone active", "Микрофон включён"))
+                } else {
+                    composerField
+                        .lineLimit(expanded ? 3...7 : 1...1)
+                        .padding(.vertical, expanded ? 10 : 12)
                 }
                 Spacer(minLength: 0)
                 Button {
                     Task {
+                        inputFocused = false
                         if link.listening { await link.toggleListening() }
                         else if link.busy { await link.stopTask() }
                         else if text.isEmpty { await link.toggleListening() }
@@ -360,8 +402,8 @@ struct DoppikoPhoneApp: App {
         return VStack(alignment: .leading, spacing: 18) {
             Text(PhoneCopy.text("Connect your Mac", "Подключить Mac"))
                 .font(.system(size: 25, weight: .medium)).tracking(-0.5)
-            Text(PhoneCopy.text("Open Doppiko settings on your Mac and enter the one-time code shown there.",
-                                "Откройте настройки Doppiko на Mac и введите одноразовый код с этого экрана."))
+            Text(PhoneCopy.text("Enter the one-time code shown on your Mac.",
+                                "Введите одноразовый код, показанный на Mac."))
                 .font(.system(size: 14)).lineSpacing(3).foregroundStyle(.white.opacity(0.58))
             if endpoint == nil {
                 Text(PhoneCopy.text("Use the address shown in Mac settings.", "Введите адрес из настроек на Mac."))
@@ -369,11 +411,14 @@ struct DoppikoPhoneApp: App {
                 TextField("192.168.1.10:12345", text: $macAddress)
                     .keyboardType(.numbersAndPunctuation).textInputAutocapitalization(.never)
                     .padding(14).background(.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 14))
-                    .onChange(of: macAddress) { _, _ in
-                        guard let endpoint = manualEndpoint else { return }
-                        Task { await link.beginPairing(endpoint) }
-                    }
+
+                Button(PhoneCopy.text("Request code", "Запросить код")) {
+                    if let target { selectMac(target) }
+                }
+                .disabled(target == nil || link.connecting)
+
             }
+            if endpoint != nil {
             TextField("000000", text: $pairingCode).keyboardType(.numberPad)
                 .font(.system(size: 28, weight: .medium, design: .rounded).monospacedDigit())
                 .multilineTextAlignment(.center).padding(15)
@@ -384,7 +429,7 @@ struct DoppikoPhoneApp: App {
                 }
             Button(PhoneCopy.text("Connect", "Подключить")) {
                 guard let target else { return }
-                Task { await link.connect(target, code: pairingCode); if link.paired { pairingTarget = nil } }
+                Task { await link.connect(target, code: pairingCode); if link.paired { showDevices = false } }
             }
             .font(.system(size: 16, weight: .medium)).foregroundStyle(.black)
             .frame(maxWidth: .infinity).padding(14).background(.white, in: Capsule())
@@ -392,6 +437,7 @@ struct DoppikoPhoneApp: App {
             .opacity(pairingCode.count == 6 ? 1 : 0.42)
             .accessibilityHint(PhoneCopy.text("Enter the six-digit code shown in Doppiko settings on your Mac",
                                               "Введите шестизначный код, показанный в настройках Doppiko на Mac"))
+            }
             if link.connecting { ProgressView() }
             Text(link.status).font(.footnote).foregroundStyle(.secondary)
             Spacer(minLength: 0)
@@ -509,33 +555,5 @@ private struct ElasticGlassButton: View {
 
     private func resisted(_ amount: CGFloat) -> CGFloat {
         max(-16, min(16, amount * 0.22))
-    }
-}
-
-private struct TesselMosaic: View {
-    private let palette: [Color] = [
-        Color(red: 0.06, green: 0.09, blue: 0.39),
-        Color(red: 0.106, green: 0.212, blue: 0.949),
-        Color(red: 0.31, green: 0.42, blue: 1),
-        Color(red: 0.64, green: 0.7, blue: 1)
-    ]
-
-    var body: some View {
-        Canvas { context, size in
-            let tile: CGFloat = 10
-            let columns = Int(ceil(size.width / tile))
-            let rows = Int(ceil(size.height / tile))
-            for y in 0..<rows {
-                for x in 0..<columns {
-                    let wave = sin(Double(x) * 0.17 + Double(y) * 0.12)
-                    let noise = Double((x * 73 + y * 31 + x * y * 13) % 73) / 73
-                    let index = min(3, max(0, Int(1.35 + wave + noise * 2)))
-                    let frame = CGRect(x: CGFloat(x) * tile, y: CGFloat(y) * tile, width: tile, height: tile)
-                    context.fill(Path(frame), with: .color(palette[index]))
-                }
-            }
-        }
-        .accessibilityHidden(true)
-        .allowsHitTesting(false)
     }
 }

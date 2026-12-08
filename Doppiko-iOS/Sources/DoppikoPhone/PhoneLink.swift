@@ -47,7 +47,8 @@ final class PhoneLink: ObservableObject {
     @Published private(set) var screen: UIImage?
     @Published private(set) var screenAvailable = false
     @Published private(set) var sending = false
-    @Published private(set) var recordingSeconds: TimeInterval = 0
+    private var recordingSeconds: TimeInterval = 0
+    @Published private(set) var microphoneLevel: CGFloat = 0
     @Published private(set) var connecting = false
     private var browser: NWBrowser?
     private var connection: NWConnection?
@@ -319,18 +320,21 @@ final class PhoneLink: ObservableObject {
                 AVEncoderAudioQualityKey: AVAudioQuality.high.rawValue
             ]
             let recorder = try AVAudioRecorder(url: url, settings: settings)
+            recorder.isMeteringEnabled = true
             recorder.prepareToRecord()
             guard recorder.record(forDuration: Self.maximumRecordingSeconds) else {
                 throw LinkError.recordingUnavailable
             }
             audioRecorder = recorder; recordingURL = url; listening = true; recordingSeconds = 0
-            status = PhoneCopy.text("Recording · 0:00", "Записываю голос · 0:00")
-            recordingTimer = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak self] _ in
+            requestError = nil
+            microphoneLevel = 0
+            recordingTimer = Timer.scheduledTimer(withTimeInterval: 0.08, repeats: true) { [weak self] _ in
                 MainActor.assumeIsolated {
                     guard let self, let recorder = self.audioRecorder else { return }
                     self.recordingSeconds = recorder.currentTime
-                    let elapsed = String(format: "%d:%02d", Int(recorder.currentTime) / 60, Int(recorder.currentTime) % 60)
-                    self.status = PhoneCopy.text("Recording · \(elapsed)", "Записываю голос · \(elapsed)")
+                    recorder.updateMeters()
+                    let measured = CGFloat(max(0, min(1, (recorder.averagePower(forChannel: 0) + 55) / 55)))
+                    self.microphoneLevel += (measured - self.microphoneLevel) * 0.55
                     if !recorder.isRecording || recorder.currentTime >= Self.maximumRecordingSeconds - 0.1 { self.finishRecording() }
                 }
             }
@@ -347,6 +351,7 @@ final class PhoneLink: ObservableObject {
         recorder.stop(); audioRecorder = nil; recordingURL = nil; listening = false
         recordingTimer?.invalidate(); recordingTimer = nil
         recordingSeconds = duration
+        microphoneLevel = 0
         try? AVAudioSession.sharedInstance().setActive(false)
         guard duration >= 0.25 else {
             try? FileManager.default.removeItem(at: url)
@@ -372,7 +377,7 @@ final class PhoneLink: ObservableObject {
         audioRecorder?.stop(); audioRecorder = nil
         recordingTimer?.invalidate(); recordingTimer = nil
         if let recordingURL { try? FileManager.default.removeItem(at: recordingURL) }
-        recordingURL = nil; listening = false; recordingSeconds = 0
+        recordingURL = nil; listening = false; recordingSeconds = 0; microphoneLevel = 0
         try? AVAudioSession.sharedInstance().setActive(false)
     }
 

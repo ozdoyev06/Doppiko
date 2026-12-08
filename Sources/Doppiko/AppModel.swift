@@ -5,7 +5,7 @@ import AVFoundation
 import Combine
 
 enum AppPage: String, CaseIterable, Identifiable {
-    case home, history, addons, settings
+    case home, history, settings
     var id: String { rawValue }
 }
 
@@ -252,7 +252,6 @@ final class AppModel: ObservableObject {
     private var isShuttingDown = false
     private var wakeSubscriptions = Set<AnyCancellable>()
     private var wakeLockObservers: [NSObjectProtocol] = []
-    var openKomekAddon: (() -> String)?
     var prepareForDesktopAction: (() -> Void)?
     var prepareForScreenCapture: (() -> Void)?
     var finishScreenCapture: ((Bool) -> Void)?
@@ -598,7 +597,6 @@ final class AppModel: ObservableObject {
     func send(_ text: String? = nil, showConversation: Bool = true, inputOrigin: ScreenInputPolicy.Origin = .typed) {
         let submitted = normalized(text ?? draft)
         guard !submitted.isEmpty else { return }
-        if handleKomekCommand(submitted) { return }
         guard allowAIRequest(showConversation: showConversation) else { return }
         let target = targetApplication()
         invalidateOperation()
@@ -618,17 +616,6 @@ final class AppModel: ObservableObject {
         BudgetLedger.shared.beginTask()
         prepareVoice()
         runRequest(submitted, snapshot: initialScreen, target: target, token: token, origin:inputOrigin)
-    }
-
-    private func handleKomekCommand(_ text: String, alreadyRecorded: Bool = false) -> Bool {
-        guard KomekCommand.matches(text), let openKomekAddon else { return false }
-        invalidateOperation()
-        draft = ""; lastError = nil
-        if !alreadyRecorded { appendMessage(.init(role:.user,text:text)) }
-        let response = openKomekAddon()
-        appendMessage(.init(role:.assistant,text:response))
-        taskDetail = "Komek.AI"
-        return true
     }
 
     private func runRequest(_ text: String, snapshot: DesktopSnapshot?, target: NSRunningApplication?, token: UUID, origin: ScreenInputPolicy.Origin) {
@@ -1813,7 +1800,6 @@ final class AppModel: ObservableObject {
                 if phrase.isEmpty, stripWakeName { self.finishOperation(token); return }
                 guard !phrase.isEmpty else { throw LiveError.noSpeech }
                 self.appendMessage(.init(role: .user, text: phrase))
-                if self.handleKomekCommand(phrase, alreadyRecorded: true) { return }
                 let request = self.interruptedGoal.map { "Previous objective: " + $0 + "\nThe user interrupted. Inspect the current state before continuing and follow their latest direction: " + phrase } ?? phrase
                 self.interruptedGoal = nil
                 self.runRequest(request, snapshot: snapshot, target: target, token: token, origin: .voice)

@@ -87,7 +87,6 @@ struct MainView: View {
                         Group {
                             switch model.page {
                             case .history: history
-                            case .addons: AddonsView(model: model)
                             default: settings
                             }
                         }.padding(.horizontal, 25).padding(.top, 12).padding(.bottom, 32)
@@ -134,7 +133,6 @@ struct MainView: View {
                 }
             }
             Spacer(minLength: 10)
-            sideRow("square.stack.3d.up", model.ui("Add-ons", "Дополнения"), selected: model.page == .addons) { model.page = .addons }
             sideRow("slider.horizontal.3", model.ui("Settings", "Настройки"), selected: model.page == .settings) { model.page = .settings }
         }
         .padding(.horizontal, 10).padding(.top, 23).padding(.bottom, 16)
@@ -161,7 +159,6 @@ struct MainView: View {
         switch model.page {
         case .home: return model.sessions.first { $0.id == model.currentConversationID }?.title ?? ""
         case .history: return model.ui("History", "История")
-        case .addons: return model.ui("Add-ons", "Дополнения")
         case .settings: return model.ui("Settings", "Настройки")
         }
     }
