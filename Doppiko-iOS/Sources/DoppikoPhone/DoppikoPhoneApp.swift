@@ -1,6 +1,9 @@
 import SwiftUI
 import Network
 import UIKit
+import AVFoundation
+import Security
+import NaturalLanguage
 
 @main
 struct DoppikoPhoneApp: App {
@@ -10,6 +13,13 @@ struct DoppikoPhoneApp: App {
     @State private var pairingCode = ""
     @State private var macAddress = ""
     @State private var fullScreen = false
+    @State private var useMacChat = false
+    @State private var phoneDraft = ""
+    @State private var keyDraft = ""
+    @State private var showsKeyEditor = false
+    @StateObject private var phoneChat = StandalonePhoneChat()
+    @State private var speech = AVSpeechSynthesizer()
+    @FocusState private var phoneFocused: Bool
     @State private var section: SectionTab = .chat
     @AppStorage("doppiko.phone.introduction.v1") private var introduced = false
     @State private var introPage = 0
@@ -31,22 +41,29 @@ struct DoppikoPhoneApp: App {
                                 PhoneTheme.canvas.ignoresSafeArea().onTapGesture { inputFocused = false }
                                 VStack(spacing: 0) {
                                     if link.paired {
+                                        Picker(PhoneCopy.text("Chat destination", "Где выполнить"), selection: $useMacChat) {
+                                            Text("iPhone").tag(false)
+                                            Text("Mac").tag(true)
+                                        }
+                                        .pickerStyle(.segmented)
+                                        .padding(.horizontal, 18).padding(.bottom, 8)
+                                        .onChange(of: useMacChat) { _, _ in
+                                            inputFocused = false
+                                            phoneFocused = false
+                                        }
+                                    }
+                                    if useMacChat && link.paired {
                                         connectedContent.simultaneousGesture(TapGesture().onEnded { inputFocused = false })
                                         composer
                                     } else {
-                                        ContentUnavailableView {
-                                            Label(PhoneCopy.text("Doppiko chat", "Чат Doppiko"), systemImage: "bubble.left")
-                                        } actions: {
-                                            Button(PhoneCopy.text("Connect to Mac", "Подключить Mac")) { section = .mac }
-                                                .buttonStyle(.borderedProminent)
-                                        }
+                                        standaloneChat
                                     }
                                 }
                             }
                             .navigationTitle("Doppiko")
                             .navigationBarTitleDisplayMode(.inline)
                             .toolbar {
-                                if link.paired {
+                                if link.paired && useMacChat {
                                     ToolbarItem(placement: .topBarLeading) {
                                         Button { inputFocused = false; showHistory = true } label: {
                                             Label(PhoneCopy.text("History", "История"), systemImage: "clock")
@@ -79,7 +96,12 @@ struct DoppikoPhoneApp: App {
                                     }
                                 }
                                 Section(PhoneCopy.text("Assistant", "Ассистент")) {
-                                    Label(PhoneCopy.text("OpenAI key is configured on Mac", "Ключ OpenAI настраивается на Mac"), systemImage: "key")
+                                    Button { showsKeyEditor = true } label: {
+                                        Label(PhoneCopy.text("OpenAI key on iPhone", "Ключ OpenAI на iPhone"), systemImage: "key")
+                                    }
+                                    if phoneChat.hasKey {
+                                        Button(PhoneCopy.text("Remove iPhone key", "Удалить ключ с iPhone"), role: .destructive) { phoneChat.removeKey() }
+                                    }
                                     Button(PhoneCopy.text("Show introduction", "Показать знакомство")) { introPage = 0; introduced = false }
                                 }
                             }
@@ -99,6 +121,13 @@ struct DoppikoPhoneApp: App {
                 monitor(expanded: true)
             }
             .preferredColorScheme(.dark)
+            .alert(PhoneCopy.text("OpenAI key", "Ключ OpenAI"), isPresented: $showsKeyEditor) {
+                SecureField("sk-…", text: $keyDraft).textInputAutocapitalization(.never)
+                Button(PhoneCopy.text("Cancel", "Отмена"), role: .cancel) { keyDraft = "" }
+                Button(PhoneCopy.text("Save", "Сохранить")) { phoneChat.updateKey(keyDraft); keyDraft = "" }
+            } message: {
+                Text(PhoneCopy.text("Your key is stored in this iPhone’s Keychain.", "Ключ хранится в связке ключей этого iPhone."))
+            }
             .sheet(isPresented: $showHistory) { history }
             .sheet(isPresented: $showDevices, onDismiss: {
                 pairingTarget = nil
@@ -111,7 +140,7 @@ struct DoppikoPhoneApp: App {
             }
 
             .onChange(of: link.paired) { _, paired in
-                if !paired { fullScreen = false }
+                if !paired { fullScreen = false; useMacChat = false }
                 updateScreenSubscription()
             }
             .task { link.start() }
@@ -226,28 +255,98 @@ struct DoppikoPhoneApp: App {
     }
 
     private func monitor(expanded: Bool) -> some View {
-        VStack(spacing: 10) {
+        ZStack(alignment: .top) {
+            PhoneTheme.canvas.ignoresSafeArea()
+            if let frame = link.screen {
+                PhoneScreenViewport(image: frame)
+                    .ignoresSafeArea(edges: expanded ? .all : [])
+                    .onTapGesture { inputFocused = false }
+            } else {
+                ContentUnavailableView(PhoneCopy.text("Mac screen", "Экран Mac"), systemImage: "display",
+                    description: Text(link.connected
+                        ? PhoneCopy.text("Waiting for the Mac screen", "Ждём изображение с Mac")
+                        : PhoneCopy.text("Reconnecting…", "Переподключение…")))
+            }
             HStack {
-                Label(link.connected ? PhoneCopy.text("Connected", "Подключено") : PhoneCopy.text("Reconnecting", "Переподключение"),
-                      systemImage: link.connected ? "circle.fill" : "arrow.clockwise")
-                    .font(.caption).foregroundStyle(.secondary)
-                Spacer()
-                Button { fullScreen.toggle() } label: {
+                if !link.connected {
+                    Label(PhoneCopy.text("Reconnecting…", "Переподключение…"), systemImage: "arrow.clockwise")
+                        .font(.caption).padding(9).background(.thinMaterial, in: Capsule())
+                } else if link.busy && !link.listening {
+                    ShiningLabel(title: link.status).font(.caption).lineLimit(1)
+                        .padding(9).background(.thinMaterial, in: Capsule())
+                }
+                Spacer(minLength: 8)
+                Button { inputFocused = false; fullScreen.toggle() } label: {
                     Label(expanded ? PhoneCopy.text("Close full screen", "Выйти из полноэкранного режима") : PhoneCopy.text("Full screen", "Во весь экран"),
                           systemImage: expanded ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right")
                         .labelStyle(.iconOnly).frame(width: 44, height: 44)
+                        .background(.thinMaterial, in: Circle())
                 }.buttonStyle(.plain)
-            }.padding(.horizontal, 16)
-            if let screen = link.screen {
-                PhoneScreenViewport(image: screen)
-            } else {
-                ContentUnavailableView(PhoneCopy.text("Mac screen", "Экран Mac"), systemImage: "display",
-                    description: Text(PhoneCopy.text("Waiting for a frame. Check screen sharing permission on your Mac.",
-                                                    "Ждём кадр. Проверьте доступ к записи экрана на Mac.")))
             }
+            .padding(.horizontal, 14).padding(.top, 4)
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(PhoneTheme.canvas.ignoresSafeArea())
+        .overlay(alignment: .bottom) {
+            composer
+                .padding(.bottom, 4)
+        }
+    }
+
+    private var standaloneChat: some View {
+        VStack(spacing: 0) {
+            ScrollViewReader { proxy in
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 12) {
+                        if phoneChat.messages.isEmpty {
+                            VStack(alignment: .leading, spacing: 16) {
+                                mark(48)
+                                Text(PhoneCopy.text("How can I help?", "Чем помочь?"))
+                                    .font(.system(.largeTitle, design: .serif))
+                                if !phoneChat.hasKey {
+                                    Button { showsKeyEditor = true } label: {
+                                        Label(PhoneCopy.text("Add OpenAI key", "Добавить ключ OpenAI"), systemImage: "key")
+                                    }.buttonStyle(.bordered)
+                                }
+                            }.frame(maxWidth: .infinity, alignment: .leading).padding(.top, 38)
+                        }
+                        ForEach(phoneChat.messages) { message in
+                            messageBubble(message.role, message.text).id(message.id)
+                        }
+                        if phoneChat.busy {
+                            ShiningLabel(title: PhoneCopy.text("Thinking…", "Думаю…")).font(.footnote)
+                                .id("phone-thinking")
+                        }
+                        if let error = phoneChat.error {
+                            Text(error).font(.footnote).foregroundStyle(.secondary)
+                        }
+                    }.padding(18)
+                }
+                .scrollDismissesKeyboard(.interactively)
+                .simultaneousGesture(TapGesture().onEnded { phoneFocused = false })
+                .onChange(of: phoneChat.messages.last?.id, initial: true) { _, id in
+                    if let id { proxy.scrollTo(id, anchor: .bottom) }
+                }
+                .onChange(of: phoneChat.busy) { _, busy in
+                    if busy { proxy.scrollTo("phone-thinking", anchor: .bottom) }
+                }
+            }
+            HStack(spacing: 10) {
+                TextField(PhoneCopy.text("Ask Doppiko…", "Напишите задачу…"), text: $phoneDraft, axis: .vertical)
+                    .lineLimit(1...5).focused($phoneFocused)
+                Button {
+                    guard phoneChat.hasKey else { showsKeyEditor = true; return }
+                    let text = phoneDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+                    guard !text.isEmpty else { return }
+                    phoneDraft = ""
+                    phoneFocused = false
+                    Task { await phoneChat.send(text) }
+                } label: {
+                    Label(PhoneCopy.text("Send message", "Отправить сообщение"), systemImage: "arrow.up")
+                        .labelStyle(.iconOnly).frame(width: 42, height: 42)
+                }.buttonStyle(.bordered).disabled(phoneChat.busy || phoneDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            }
+            .padding(10).background(PhoneTheme.card, in: RoundedRectangle(cornerRadius: 8))
+            .padding(.horizontal, 14).padding(.bottom, 8)
+        }
     }
 
     private var pairingContent: some View {
@@ -385,12 +484,39 @@ struct DoppikoPhoneApp: App {
     private func messageBubble(_ role: String, _ text: String) -> some View {
         HStack {
             if role == "user" { Spacer(minLength: 35) }
-            Text(text).font(.system(size: 15)).foregroundStyle(PhoneTheme.ink).lineSpacing(4)
-                .padding(.horizontal, 14).padding(.vertical, 11)
-                .background(role == "user" ? .white.opacity(0.12) : .clear,
-                            in: RoundedRectangle(cornerRadius: 19, style: .continuous))
+            VStack(alignment: .leading, spacing: 4) {
+                Text(text).font(.system(size: 15)).foregroundStyle(PhoneTheme.ink).lineSpacing(4)
+                    .textSelection(.enabled)
+                    .padding(.horizontal, 14).padding(.vertical, 11)
+                    .background(role == "user" ? .white.opacity(0.12) : .clear,
+                                in: RoundedRectangle(cornerRadius: 8))
+                HStack(spacing: 4) {
+                    Button { UIPasteboard.general.string = text } label: {
+                        Label(PhoneCopy.text("Copy", "Копировать"), systemImage: "doc.on.doc")
+                            .labelStyle(.iconOnly).frame(width: 40, height: 34)
+                    }
+                    if role != "user" {
+                        Button { playMessage(text) } label: {
+                            Label(PhoneCopy.text("Read aloud", "Озвучить"), systemImage: "speaker.wave.2")
+                                .labelStyle(.iconOnly).frame(width: 40, height: 34)
+                        }
+                    }
+                }.buttonStyle(.plain).font(.system(size: 13)).foregroundStyle(.secondary)
+            }
             if role != "user" { Spacer(minLength: 28) }
         }
+    }
+
+    private func playMessage(_ text: String) {
+        if speech.isSpeaking {
+            speech.stopSpeaking(at: .immediate)
+            return
+        }
+        let utterance = AVSpeechUtterance(string: text)
+        if let language = NLLanguageRecognizer.dominantLanguage(for: text) {
+            utterance.voice = AVSpeechSynthesisVoice(language: language.rawValue)
+        }
+        speech.speak(utterance)
     }
 
     private var composer: some View {
@@ -424,6 +550,15 @@ struct DoppikoPhoneApp: App {
                         .padding(.vertical, expanded ? 10 : 12)
                 }
                 Spacer(minLength: 0)
+                if !text.isEmpty && !link.listening && !link.busy {
+                    Button {
+                        inputFocused = false
+                        Task { await link.toggleListening() }
+                    } label: {
+                        Label(PhoneCopy.text("Record voice", "Записать голос"), systemImage: "mic")
+                            .labelStyle(.iconOnly).frame(width: 38, height: 44)
+                    }.buttonStyle(.plain).disabled(!link.connected || link.sending)
+                }
                 Button {
                     Task {
                         inputFocused = false
@@ -666,4 +801,115 @@ private struct PhoneScreenViewport: UIViewRepresentable {
 
     func makeUIView(context: Context) -> Canvas { Canvas() }
     func updateUIView(_ view: Canvas, context: Context) { view.frameView.image = image }
+}
+
+@MainActor
+private final class StandalonePhoneChat: ObservableObject {
+    struct Entry: Identifiable, Codable {
+        let id: UUID
+        let role: String
+        let text: String
+
+        init(role: String, text: String) {
+            self.id = UUID()
+            self.role = role
+            self.text = text
+        }
+    }
+
+    @Published private(set) var messages: [Entry]
+    @Published private(set) var hasKey: Bool
+    @Published private(set) var busy = false
+    @Published private(set) var error: String?
+
+    private static let historyKey = "doppiko.phone.local-chat"
+    private static let keyQuery: [String: Any] = [
+        kSecClass as String: kSecClassGenericPassword,
+        kSecAttrService as String: "app.doppiko.phone.openai",
+        kSecAttrAccount as String: "user"
+    ]
+
+    init() {
+        messages = UserDefaults.standard.data(forKey: Self.historyKey)
+            .flatMap { try? JSONDecoder().decode([Entry].self, from: $0) } ?? []
+        hasKey = Self.apiKey() != nil
+    }
+
+    private static func apiKey() -> String? {
+        var query = keyQuery
+        query[kSecReturnData as String] = true
+        query[kSecMatchLimit as String] = kSecMatchLimitOne
+        var result: CFTypeRef?
+        guard SecItemCopyMatching(query as CFDictionary, &result) == errSecSuccess,
+              let data = result as? Data else { return nil }
+        return String(data: data, encoding: .utf8)
+    }
+
+    func updateKey(_ rawValue: String) {
+        let value = rawValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !value.isEmpty else { return }
+        let data = Data(value.utf8)
+        var status = SecItemUpdate(Self.keyQuery as CFDictionary, [kSecValueData as String: data] as CFDictionary)
+        if status == errSecItemNotFound {
+            var item = Self.keyQuery
+            item[kSecValueData as String] = data
+            item[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
+            status = SecItemAdd(item as CFDictionary, nil)
+        }
+        hasKey = Self.apiKey() != nil
+        error = status == errSecSuccess ? nil : PhoneCopy.text("Could not save the key", "Не удалось сохранить ключ")
+    }
+
+    func removeKey() {
+        SecItemDelete(Self.keyQuery as CFDictionary)
+        hasKey = Self.apiKey() != nil
+    }
+
+    func send(_ text: String) async {
+        guard !busy, let key = Self.apiKey() else { return }
+        busy = true
+        error = nil
+        defer { busy = false }
+        messages.append(Entry(role: "user", text: text))
+        saveHistory()
+        do {
+            var request = URLRequest(url: URL(string: "https://api.openai.com/v1/responses")!, timeoutInterval: 45)
+            request.httpMethod = "POST"
+            request.setValue("Bearer " + key, forHTTPHeaderField: "Authorization")
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            request.httpBody = try JSONSerialization.data(withJSONObject: [
+                "model": "gpt-5-mini",
+                "store": false,
+                "reasoning": ["effort": "minimal"],
+                "max_output_tokens": 1000,
+                "input": messages.suffix(20).map { ["role": $0.role, "content": $0.text] }
+            ])
+            let (data, response) = try await URLSession.shared.data(for: request)
+            guard let status = (response as? HTTPURLResponse)?.statusCode, (200...299).contains(status) else {
+                let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+                error = PhoneCopy.text("OpenAI request failed", "Ошибка запроса OpenAI") + " (\(status))"
+                return
+            }
+            let body = try JSONSerialization.jsonObject(with: data) as? [String: Any]
+            let output = body?["output"] as? [[String: Any]] ?? []
+            let answer = output.flatMap { $0["content"] as? [[String: Any]] ?? [] }
+                .compactMap { $0["text"] as? String ?? $0["refusal"] as? String }
+                .joined(separator: "\n")
+            guard !answer.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                error = PhoneCopy.text("OpenAI returned no text", "OpenAI не вернул текст")
+                return
+            }
+            messages.append(Entry(role: "assistant", text: answer))
+            saveHistory()
+        } catch {
+            self.error = PhoneCopy.text("Unable to connect to OpenAI", "Не удалось подключиться к OpenAI")
+        }
+    }
+
+    private func saveHistory() {
+        if messages.count > 100 { messages.removeFirst(messages.count - 100) }
+        if let data = try? JSONEncoder().encode(messages) {
+            UserDefaults.standard.set(data, forKey: Self.historyKey)
+        }
+    }
 }

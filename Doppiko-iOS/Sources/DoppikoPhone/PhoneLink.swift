@@ -113,7 +113,7 @@ final class PhoneLink: ObservableObject {
                 while !Task.isCancelled {
                     try? await Task.sleep(for: .seconds(1))
                     guard let self, !Task.isCancelled, self.foreground else { return }
-                    if !self.paired && !self.connected && !self.connecting && self.autoReconnectEnabled,
+                    if !self.connected && !self.connecting && self.autoReconnectEnabled,
                        let endpoint = self.macs.first(where: { self.serviceName($0) == self.savedMacName })?.endpoint ?? self.lastEndpoint {
                         await self.resume(endpoint)
                     }
@@ -440,7 +440,7 @@ final class PhoneLink: ObservableObject {
                 return
             }
             screenAvailable = reply["screenAvailable"] as? Bool ?? false
-            if !screenAvailable { screen = nil }
+            if screenVisible && !screenAvailable { screen = nil }
             if let value = reply["screen"] as? String, let data = Data(base64Encoded: value) {
                 screen = UIImage(data: data)
             }
@@ -485,14 +485,14 @@ final class PhoneLink: ObservableObject {
                 }
             }
             screenAvailable = value["screenAvailable"] as? Bool ?? false
-            if !screenAvailable { screen = nil }
+            if screenVisible && !screenAvailable { screen = nil }
             if let encoded = value["screen"] as? String, let data = Data(base64Encoded: encoded) {
                 screen = UIImage(data: data)
             }
         } catch {
             guard !Task.isCancelled else { return }
             status = PhoneCopy.text("Mac connection interrupted · reconnecting", "Соединение с Mac прервано · переподключаемся")
-            connected = false; screenAvailable = false; screen = nil
+            connected = false
             await recoverTransport()
         }
     }

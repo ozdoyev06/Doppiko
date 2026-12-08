@@ -131,7 +131,7 @@ fi
 ICON_CACHE="$PROJECT_ROOT/.build/AppIcon.icns"
 ICON_TOOL="$PROJECT_ROOT/scripts/make-icon.swift"
 ICON_MARKER="$PROJECT_ROOT/Sources/Doppiko/DoppikoMarker.swift"
-if [ ! -f "$ICON_CACHE" ] || [ "$ICON_TOOL" -nt "$ICON_CACHE" ] || [ "$ICON_MARKER" -nt "$ICON_CACHE" ]; then
+if [ ! -s "$ICON_CACHE" ] || [ "$ICON_TOOL" -nt "$ICON_CACHE" ] || [ "$ICON_MARKER" -nt "$ICON_CACHE" ]; then
     "$PROJECT_ROOT/scripts/swift.sh" compile -parse-as-library "$ICON_TOOL" "$ICON_MARKER" -o "$BUILD_STAGE/make-icon"
     "$BUILD_STAGE/make-icon" "$ICON_CACHE"
 fi
