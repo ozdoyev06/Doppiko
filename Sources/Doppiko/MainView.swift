@@ -37,6 +37,13 @@ struct MainView: View {
         .environment(\.doppikoMotionScale, model.motionDurationScale)
         .environment(\.doppikoDepthEnabled, model.profile.motion.showDepth && !ProcessInfo.processInfo.isLowPowerModeEnabled)
         .animation(model.reducedMotion ? nil : .easeInOut(duration: 0.22 * model.motionDurationScale), value: model.showingOnboarding)
+        .overlay {
+            if phoneBridge.pairingPromptVisible {
+                PhonePairingCodeCard(model: model, bridge: phoneBridge)
+                    .transition(.opacity.combined(with: .scale(scale: 0.97)))
+                    .zIndex(20)
+            }
+        }
     }
 
     private var shell: some View {
@@ -225,16 +232,11 @@ struct MainView: View {
                     VStack(alignment: .leading, spacing: 5) {
                         Text(phoneBridge.isRunning ? model.ui("Ready on this network", "Готов в этой сети") : model.ui("Starting local connection…", "Запускаю локальное подключение…"))
                             .font(DoppikoTheme.font(12, weight: .medium))
-                        Text(model.ui("Enter this one time code in Doppiko for iPhone.", "Введите этот одноразовый код в Doppiko для iPhone."))
+                        Text(model.ui("Connect from your iPhone to start secure pairing.", "Нажмите «Подключить» на iPhone, чтобы начать безопасное сопряжение."))
                             .font(DoppikoTheme.font(10)).foregroundStyle(DoppikoTheme.muted)
                     }
                     Spacer()
-                    Text(phoneBridge.pairingCode)
-                        .font(.system(size: 24, weight: .medium, design: .rounded).monospacedDigit())
-                        .tracking(3)
-                    Button { phoneBridge.rotateCode() } label: {
-                        Image(systemName: "arrow.clockwise").font(.system(size: 13)).foregroundStyle(DoppikoTheme.muted)
-                    }.buttonStyle(.plain).help(model.ui("Create a new pairing code", "Создать новый код"))
+                    Image(systemName: "iphone.and.arrow.forward").font(.system(size: 16)).foregroundStyle(DoppikoTheme.muted)
                 }
                 if let port = phoneBridge.port {
                     ForEach(phoneBridge.localAddresses, id: \.self) { address in
@@ -370,6 +372,44 @@ struct MainView: View {
             Text(title).font(DoppikoTheme.font(12))
             Spacer()
             Toggle(title, isOn: value).labelsHidden().toggleStyle(.switch).controlSize(.small)
+        }
+    }
+}
+
+private struct PhonePairingCodeCard: View {
+    @ObservedObject var model: AppModel
+    @ObservedObject var bridge: MacPhoneBridge
+    @State private var appeared = false
+    var body: some View {
+        ZStack {
+            Color.black.opacity(0.55).ignoresSafeArea()
+            VStack(spacing: 18) {
+                ZStack {
+                    Circle().stroke(.white.opacity(0.08), lineWidth: 1).frame(width: 54, height: 54)
+                    Image(systemName: "iphone.and.arrow.forward").font(.system(size: 21, weight: .regular))
+                }.foregroundStyle(DoppikoTheme.ink.opacity(0.9))
+                VStack(spacing: 6) {
+                    Text(model.ui("Connect iPhone", "Подключение iPhone")).font(DoppikoTheme.font(18, weight: .medium))
+                    Text(model.ui("Enter this code on your phone. It expires in 90 seconds.", "Введите этот код на iPhone. Он истечёт через 90 секунд."))
+                        .font(DoppikoTheme.font(12)).foregroundStyle(DoppikoTheme.secondary)
+                        .multilineTextAlignment(.center)
+                }
+                Text(bridge.pairingCode)
+                    .font(.system(size: 38, weight: .medium, design: .rounded).monospacedDigit())
+                    .tracking(8).contentTransition(.numericText())
+                    .scaleEffect(appeared ? 1 : 0.94).opacity(appeared ? 1 : 0.5)
+                    .animation(.spring(response: 0.55, dampingFraction: 0.76).repeatForever(autoreverses: true), value: appeared)
+                ProgressView(value: Double(bridge.pairingSecondsRemaining), total: 90)
+                    .tint(DoppikoTheme.ink.opacity(0.8)).frame(width: 220)
+                Text("\(bridge.pairingSecondsRemaining)s")
+                    .font(DoppikoTheme.font(11, weight: .medium).monospacedDigit()).foregroundStyle(DoppikoTheme.muted)
+                Button(model.ui("Cancel", "Отмена")) { withAnimation(.easeOut(duration: 0.2)) { bridge.endPairingPrompt() } }
+                    .buttonStyle(.plain).font(DoppikoTheme.font(12)).foregroundStyle(DoppikoTheme.secondary)
+            }
+            .padding(30).frame(width: 370)
+            .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 28, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 28, style: .continuous).stroke(.white.opacity(0.12), lineWidth: 0.8))
+            .onAppear { appeared = true }
         }
     }
 }

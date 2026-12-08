@@ -34,6 +34,9 @@ struct DoppikoPhoneApp: App {
                 pairingSheet(selection.endpoint)
                     .presentationDetents([.large])
                     .presentationDragIndicator(.visible)
+                    .task {
+                        if let endpoint = selection.endpoint { await link.beginPairing(endpoint) }
+                    }
             }
         }
     }
@@ -339,6 +342,10 @@ struct DoppikoPhoneApp: App {
                 TextField("192.168.1.10:12345", text: $macAddress)
                     .keyboardType(.numbersAndPunctuation).textInputAutocapitalization(.never)
                     .padding(14).background(.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 14))
+                    .onChange(of: macAddress) { _, _ in
+                        guard let endpoint = manualEndpoint else { return }
+                        Task { await link.beginPairing(endpoint) }
+                    }
             }
             TextField("000000", text: $pairingCode).keyboardType(.numberPad)
                 .font(.system(size: 28, weight: .medium, design: .rounded).monospacedDigit())

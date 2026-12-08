@@ -2,12 +2,15 @@ import AppKit
 import Foundation
 import Network
 import Darwin
+import Security
 
-/// Same-network companion transport. Requests are authenticated with a rotating
-/// six digit code shown in Doppiko Settings and are never sent to a cloud relay.
+/// Same-network companion transport. A short lived code bootstraps a persistent
+/// per-phone secret; normal reconnections use that secret over the local link.
 @MainActor
 final class MacPhoneBridge: ObservableObject {
-    @Published private(set) var pairingCode = String(format: "%06d", Int.random(in: 0...999_999))
+    @Published private(set) var pairingCode = ""
+    @Published private(set) var pairingPromptVisible = false
+    @Published private(set) var pairingSecondsRemaining = 0
     @Published private(set) var isRunning = false
     @Published private(set) var port: UInt16?
     var localAddresses: [String] {
@@ -38,6 +41,8 @@ final class MacPhoneBridge: ObservableObject {
     private var lastScreenData: [ObjectIdentifier: Data] = [:]
     private var globalPairingFailures = 0
     private var pairingLockedUntil: Date?
+    private var pairingExpiresAt: Date?
+    private var pairingTimer: Timer?
 
     init(model: AppModel) { self.model = model }
 
@@ -65,9 +70,52 @@ final class MacPhoneBridge: ObservableObject {
         }
     }
 
-    func rotateCode() {
+    func beginPairing() {
         pairingCode = String(format: "%06d", Int.random(in: 0...999_999))
-        paired.removeAll(); globalPairingFailures = 0; pairingLockedUntil = nil
+        pairingExpiresAt = Date().addingTimeInterval(90)
+        pairingPromptVisible = true
+        pairingSecondsRemaining = 90
+        pairingTimer?.invalidate()
+        pairingTimer = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self, let expiry = self.pairingExpiresAt else { return }
+                self.pairingSecondsRemaining = max(0, Int(ceil(expiry.timeIntervalSinceNow)))
+                if self.pairingSecondsRemaining == 0 { self.endPairingPrompt() }
+            }
+        }
+    }
+
+    func endPairingPrompt() {
+        pairingTimer?.invalidate(); pairingTimer = nil
+        pairingPromptVisible = false
+        pairingExpiresAt = nil
+        pairingCode = ""
+        pairingSecondsRemaining = 0
+    }
+
+    private func saveToken(_ token: String, for clientID: String) -> Bool {
+        let service = "app.doppiko.phone.peer"
+        let account = clientID as CFString
+        let query: [String: Any] = [kSecClass as String: kSecClassGenericPassword,
+                                    kSecAttrService as String: service,
+                                    kSecAttrAccount as String: account]
+        SecItemDelete(query as CFDictionary)
+        var item = query
+        item[kSecValueData as String] = Data(token.utf8)
+        item[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+        return SecItemAdd(item as CFDictionary, nil) == errSecSuccess
+    }
+
+    private func token(for clientID: String) -> String? {
+        let query: [String: Any] = [kSecClass as String: kSecClassGenericPassword,
+                                    kSecAttrService as String: "app.doppiko.phone.peer",
+                                    kSecAttrAccount as String: clientID,
+                                    kSecReturnData as String: true,
+                                    kSecMatchLimit as String: kSecMatchLimitOne]
+        var result: CFTypeRef?
+        guard SecItemCopyMatching(query as CFDictionary, &result) == errSecSuccess,
+              let data = result as? Data else { return nil }
+        return String(data: data, encoding: .utf8)
     }
 
     func stop() {
@@ -75,6 +123,7 @@ final class MacPhoneBridge: ObservableObject {
         for connection in peers.values { connection.cancel() }
         peers.removeAll(); paired.removeAll(); buffers.removeAll()
         failedPairings.removeAll(); lastScreenData.removeAll()
+        endPairingPrompt()
         isRunning = false
         port = nil
     }
@@ -136,7 +185,10 @@ final class MacPhoneBridge: ObservableObject {
                 respond(["ok": false, "error": "Too many pairing attempts. Rotate the code in Mac settings."], to: connection)
                 connection.cancel(); return
             }
-            guard request["code"] as? String == pairingCode else {
+            guard let expiry = pairingExpiresAt, expiry > Date(),
+                  let code = request["code"] as? String, code == pairingCode,
+                  let clientID = request["clientID"] as? String,
+                  (16...80).contains(clientID.count) else {
                 let attempts = (failedPairings[id] ?? 0) + 1
                 failedPairings[id] = attempts
                 globalPairingFailures += 1
@@ -147,8 +199,27 @@ final class MacPhoneBridge: ObservableObject {
             }
             failedPairings[id] = 0
             globalPairingFailures = 0
+            let credential = UUID().uuidString.replacingOccurrences(of: "-", with: "") + UUID().uuidString.replacingOccurrences(of: "-", with: "")
+            guard saveToken(credential, for: clientID) else {
+                respond(["ok": false, "error": "Could not save trusted device"], to: connection); return
+            }
             paired.insert(id)
-            pairingCode = String(format: "%06d", Int.random(in: 0...999_999))
+            endPairingPrompt()
+            respond(["ok": true, "name": Host.current().localizedName ?? "Doppiko Mac",
+                     "clientID": clientID, "token": credential], to: connection); return
+        }
+        if action == "beginPairing" {
+            beginPairing()
+            respond(["ok": true, "name": Host.current().localizedName ?? "Doppiko Mac"], to: connection)
+            return
+        }
+        if action == "resume" {
+            guard let clientID = request["clientID"] as? String,
+                  let supplied = request["token"] as? String,
+                  let saved = token(for: clientID), supplied == saved else {
+                respond(["ok": false, "error": "This phone is not paired"], to: connection); return
+            }
+            paired.insert(id)
             respond(["ok": true, "name": Host.current().localizedName ?? "Doppiko Mac"], to: connection); return
         }
         guard paired.contains(id) else { respond(["ok": false, "error": "Pair first"], to: connection); return }

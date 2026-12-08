@@ -677,7 +677,14 @@ final class AIPointerView: NSView {
         } else if preferences.style == .cursor {
             DoppikoMarker.draw(in: context, pose: pose.character)
         } else if preferences.style == .bird, let bird = Self.bird {
-            bird.draw(in: CGRect(x: -1.4, y: -2.2, width: 31, height: 30.42), from: .zero,
+            // The paper plane's visual tip is at roughly (5, 11) in its
+            // 160×157 source. Place that point on the real pointer hotspot;
+            // the old rectangle started at (-1.4, -2.2), shifting it visibly
+            // up-left of the input coordinate and making it oversized.
+            let width: CGFloat = 24
+            let height = width * 157 / 160
+            bird.draw(in: CGRect(x: -width * 5 / 160, y: -height * 11 / 157,
+                                 width: width, height: height), from: .zero,
                       operation: .sourceOver, fraction: 1, respectFlipped: true,
                       hints: [.interpolation: NSImageInterpolation.high.rawValue])
         } else {

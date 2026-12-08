@@ -3,6 +3,7 @@ import Network
 import UIKit
 import AVFoundation
 import Combine
+import Security
 
 private final class OneShotResumeGate: @unchecked Sendable {
     private let lock = NSLock()
@@ -46,6 +47,23 @@ final class PhoneLink: ObservableObject {
     private var exchangeWaiters: [CheckedContinuation<Void, Never>] = []
     private var foreground = true
     private var screenVisible = false
+    private var lastEndpoint: NWEndpoint?
+    private var reconnectAfter = Date.distantPast
+    private var reconnectDelay: TimeInterval = 0.5
+    private var autoReconnectEnabled = true
+    private var clientID: String { UserDefaults.standard.string(forKey: "doppiko.phone.clientID") ?? "" }
+    private var savedMacName: String { UserDefaults.standard.string(forKey: "doppiko.phone.macName") ?? "" }
+    private var savedToken: String? {
+        let query: [String: Any] = [kSecClass as String: kSecClassGenericPassword,
+                                    kSecAttrService as String: "app.doppiko.phone.session",
+                                    kSecAttrAccount as String: "primary",
+                                    kSecReturnData as String: true,
+                                    kSecMatchLimit as String: kSecMatchLimitOne]
+        var result: CFTypeRef?
+        guard SecItemCopyMatching(query as CFDictionary, &result) == errSecSuccess,
+              let data = result as? Data else { return nil }
+        return String(data: data, encoding: .utf8)
+    }
     @Published private(set) var requestError: String?
 
     func setScreenVisible(_ visible: Bool) { screenVisible = visible }
@@ -60,7 +78,12 @@ final class PhoneLink: ObservableObject {
         let browser = NWBrowser(for: .bonjour(type: "_doppiko._tcp", domain: "local."), using: .tcp)
         browser.browseResultsChangedHandler = { [weak self] results, _ in
             MainActor.assumeIsolated {
-                self?.macs = results.sorted { $0.endpoint.debugDescription < $1.endpoint.debugDescription }
+                guard let self else { return }
+                self.macs = results.sorted { $0.endpoint.debugDescription < $1.endpoint.debugDescription }
+                if self.foreground, self.autoReconnectEnabled, !self.connected, !self.connecting, self.savedToken != nil,
+                   let saved = results.first(where: { self.serviceName($0) == self.savedMacName }) {
+                    Task { await self.resume(saved.endpoint) }
+                }
             }
         }
         browser.stateUpdateHandler = { [weak self] state in
@@ -100,7 +123,88 @@ final class PhoneLink: ObservableObject {
         guard !connecting else { return }
         connecting = true
         defer { connecting = false }
-        disconnect()
+        closeTransport()
+        do {
+            try await openConnection(endpoint)
+            connected = true
+            let id = clientID.isEmpty ? UUID().uuidString.replacingOccurrences(of: "-", with: "") : clientID
+            UserDefaults.standard.set(id, forKey: "doppiko.phone.clientID")
+            let response = try await exchange(["action": "pair", "code": code, "clientID": id])
+            guard response["ok"] as? Bool == true else {
+                throw LinkError.rejected(response["error"] as? String ?? PhoneCopy.text("Code not accepted", "Код не принят"))
+            }
+            guard let token = response["token"] as? String, save(token: token) else {
+                throw LinkError.rejected(PhoneCopy.text("Could not save this secure session", "Не удалось сохранить защищённую сессию"))
+            }
+            paired = true
+            autoReconnectEnabled = true
+            connectedName = response["name"] as? String ?? endpoint.debugDescription
+            UserDefaults.standard.set(connectedName, forKey: "doppiko.phone.macName")
+            lastEndpoint = endpoint
+            status = PhoneCopy.text("Connected to ", "Подключено к ") + connectedName
+            startPolling()
+        } catch {
+            disconnect()
+            status = error.localizedDescription
+        }
+    }
+
+    func beginPairing(_ endpoint: NWEndpoint) async {
+        guard !connecting else { return }
+        connecting = true
+        autoReconnectEnabled = false
+        defer { connecting = false }
+        closeTransport()
+        do {
+            try await openConnection(endpoint)
+            let result = try await exchange(["action": "beginPairing"])
+            guard result["ok"] as? Bool == true else {
+                throw LinkError.rejected(result["error"] as? String ?? PhoneCopy.text("Could not start pairing", "Не удалось начать сопряжение"))
+            }
+            lastEndpoint = endpoint
+            status = PhoneCopy.text("Enter the code shown on your Mac", "Введите код, показанный на Mac")
+        } catch {
+            connection?.cancel(); connection = nil
+            status = error.localizedDescription
+        }
+    }
+
+    private func resume(_ endpoint: NWEndpoint) async {
+        guard !connecting, !connected, Date() >= reconnectAfter,
+              autoReconnectEnabled, let token = savedToken, !clientID.isEmpty else { return }
+        connecting = true
+        defer { connecting = false }
+        do {
+            try await openConnection(endpoint)
+            let response = try await exchange(["action": "resume", "clientID": clientID, "token": token])
+            guard response["ok"] as? Bool == true else { throw LinkError.disconnected }
+            paired = true; connected = true
+            reconnectDelay = 0.5; reconnectAfter = .distantPast
+            connectedName = response["name"] as? String ?? savedMacName
+            lastEndpoint = endpoint
+            status = PhoneCopy.text("Connected to ", "Подключено к ") + connectedName
+            startPolling()
+        } catch {
+            connection?.cancel(); connection = nil
+            connected = false
+            reconnectAfter = Date().addingTimeInterval(reconnectDelay)
+            reconnectDelay = min(8, reconnectDelay * 2)
+            status = PhoneCopy.text("Mac is offline · reconnecting automatically", "Mac не в сети · переподключаемся автоматически")
+        }
+    }
+
+    private func save(token: String) -> Bool {
+        let query: [String: Any] = [kSecClass as String: kSecClassGenericPassword,
+                                    kSecAttrService as String: "app.doppiko.phone.session",
+                                    kSecAttrAccount as String: "primary"]
+        SecItemDelete(query as CFDictionary)
+        var item = query
+        item[kSecValueData as String] = Data(token.utf8)
+        item[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+        return SecItemAdd(item as CFDictionary, nil) == errSecSuccess
+    }
+
+    private func openConnection(_ endpoint: NWEndpoint) async throws {
         let connection = NWConnection(to: endpoint, using: .tcp)
         self.connection = connection
         let deadline = Task { @MainActor [weak self] in
@@ -109,31 +213,17 @@ final class PhoneLink: ObservableObject {
             connection.cancel()
         }
         defer { deadline.cancel() }
-        do {
-            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
-                let gate = OneShotResumeGate()
-                connection.stateUpdateHandler = { state in
-                    switch state {
-                    case .ready: gate.resume(continuation)
-                    case .failed(let error): gate.resume(continuation, error: error)
-                    case .cancelled: gate.resume(continuation, error: LinkError.disconnected)
-                    default: break
-                    }
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+            let gate = OneShotResumeGate()
+            connection.stateUpdateHandler = { state in
+                switch state {
+                case .ready: gate.resume(continuation)
+                case .failed(let error): gate.resume(continuation, error: error)
+                case .cancelled: gate.resume(continuation, error: LinkError.disconnected)
+                default: break
                 }
-                connection.start(queue: .main)
             }
-            connected = true
-            let response = try await exchange(["action": "pair", "code": code])
-            guard response["ok"] as? Bool == true else {
-                throw LinkError.rejected(response["error"] as? String ?? PhoneCopy.text("Code not accepted", "Код не принят"))
-            }
-            paired = true
-            connectedName = response["name"] as? String ?? endpoint.debugDescription
-            status = PhoneCopy.text("Connected to ", "Подключено к ") + connectedName
-            startPolling()
-        } catch {
-            disconnect()
-            status = error.localizedDescription
+            connection.start(queue: .main)
         }
     }
 
@@ -152,16 +242,30 @@ final class PhoneLink: ObservableObject {
                 status = PhoneCopy.text("Request sent to Mac", "Запрос отправлен на Mac")
             }
             return true
-        } catch { requestError = error.localizedDescription; return false }
+        } catch {
+            requestError = PhoneCopy.text("Connection interrupted · checking the Mac link", "Соединение прервано · восстанавливаю связь с Mac")
+            await recoverTransport()
+            return false
+        }
     }
 
     func stopTask() async {
         guard paired else { return }
         do { _ = try await exchange(["action": "stop"]); await refresh() }
-        catch { status = error.localizedDescription }
+        catch {
+            status = PhoneCopy.text("Connection interrupted · reconnecting", "Соединение прервано · переподключаемся")
+            await recoverTransport()
+        }
     }
 
     func disconnect() {
+        autoReconnectEnabled = false
+        closeTransport()
+        connected = false; paired = false; connectedName = ""; screen = nil; screenAvailable = false
+        busy = false; streaming = ""
+    }
+
+    private func closeTransport() {
         polling?.cancel(); polling = nil
         cancelRecording()
         connection?.cancel(); connection = nil
@@ -259,7 +363,10 @@ final class PhoneLink: ObservableObject {
             if result["ok"] as? Bool != true {
                 requestError = result["error"] as? String ?? PhoneCopy.text("Voice request was not accepted", "Голосовой запрос не принят")
             }
-        } catch { requestError = error.localizedDescription }
+        } catch {
+            requestError = PhoneCopy.text("Connection interrupted · checking the Mac link", "Соединение прервано · восстанавливаю связь с Mac")
+            await recoverTransport()
+        }
     }
 
     private func pollState() async {
@@ -299,11 +406,22 @@ final class PhoneLink: ObservableObject {
             }
         } catch {
             guard !Task.isCancelled else { return }
-            status = error.localizedDescription
-            connected = false; paired = false; screenAvailable = false; screen = nil
-            polling?.cancel(); polling = nil
-            connection?.cancel(); connection = nil
+            status = PhoneCopy.text("Mac connection interrupted · reconnecting", "Соединение с Mac прервано · переподключаемся")
+            connected = false; screenAvailable = false; screen = nil
+            await recoverTransport()
         }
+    }
+
+    private func recoverTransport() async {
+        guard autoReconnectEnabled else { return }
+        connected = false
+        connection?.cancel(); connection = nil
+        if let lastEndpoint { await resume(lastEndpoint) }
+    }
+
+    private func serviceName(_ result: NWBrowser.Result) -> String {
+        if case let .service(name, _, _, _) = result.endpoint { return name }
+        return result.endpoint.debugDescription
     }
 
     private func exchange(_ object: [String: String]) async throws -> [String: Any] {
