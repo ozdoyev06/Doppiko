@@ -197,6 +197,9 @@ if [ "$INSTALL_APP" = true ]; then
     if [ -n "$BACKUP_APP" ]; then
         printf 'Previous build: %s\n' "$BACKUP_APP"
     fi
+    if ! /bin/bash "$PROJECT_ROOT/scripts/refresh-installed-app.sh"; then
+        printf 'Installed, but could not finish refreshing the Desktop shortcut or moving older copies.\n' >&2
+    fi
     if [ "$LAUNCH_APP" = true ]; then
         while read -r running_pid running_command; do
             if [ "$running_command" = "$INSTALLED_APP/Contents/MacOS/Doppiko" ]; then
