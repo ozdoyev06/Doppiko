@@ -26,6 +26,15 @@ final class PhoneLink: ObservableObject {
         let text: String
     }
 
+    struct Chat: Identifiable, Equatable {
+        let id: String
+        let title: String
+        let date: Date?
+    }
+
+    @Published private(set) var chats: [Chat] = []
+    @Published private(set) var chatID = ""
+    @Published private(set) var supportsHistory = false
     @Published private(set) var macs: [NWBrowser.Result] = []
     @Published private(set) var connectedName = ""
     @Published private(set) var connected = false
@@ -249,6 +258,26 @@ final class PhoneLink: ObservableObject {
         }
     }
 
+    func selectChat(_ id: String?) async -> Bool {
+        guard connected, supportsHistory, !busy, !sending, !listening else { return false }
+        sending = true
+        defer { sending = false }
+        do {
+            let result = try await exchange(id.map { ["action": "open_chat", "id": $0] } ?? ["action": "new_chat"])
+            guard result["ok"] as? Bool == true else {
+                requestError = result["error"] as? String
+                return false
+            }
+            requestError = nil
+            await refresh()
+            return true
+        } catch {
+            requestError = PhoneCopy.text("Connection interrupted", "Соединение прервано")
+            await recoverTransport()
+            return false
+        }
+    }
+
     func stopTask() async {
         guard paired else { return }
         do { _ = try await exchange(["action": "stop"]); await refresh() }
@@ -262,7 +291,7 @@ final class PhoneLink: ObservableObject {
         autoReconnectEnabled = false
         closeTransport()
         connected = false; paired = false; connectedName = ""; screen = nil; screenAvailable = false
-        busy = false; streaming = ""
+        busy = false; streaming = ""; chats = []; chatID = ""; supportsHistory = false; messages = []
     }
 
     private func closeTransport() {
@@ -270,7 +299,7 @@ final class PhoneLink: ObservableObject {
         cancelRecording()
         connection?.cancel(); connection = nil
         connected = false; paired = false; connectedName = ""; screen = nil; screenAvailable = false
-        busy = false; streaming = ""
+        busy = false; streaming = ""; chats = []; chatID = ""; supportsHistory = false; messages = []
     }
 
     func toggleListening() async {
@@ -387,6 +416,16 @@ final class PhoneLink: ObservableObject {
             let value = try await exchange(["action": "state", "screen": screenVisible ? "1" : "0"])
             guard value["ok"] as? Bool == true else {
                 throw LinkError.rejected(value["error"] as? String ?? PhoneCopy.text("Pairing with Mac was lost", "Потеряно сопряжение с Mac"))
+            }
+            if let history = value["chats"] as? [[String: String]], let selection = value["chatID"] as? String {
+                supportsHistory = true
+                chatID = selection
+                let formatter = ISO8601DateFormatter()
+                let updated: [Chat] = history.compactMap {
+                    guard let id = $0["id"], let title = $0["title"] else { return nil }
+                    return Chat(id: id, title: title, date: $0["date"].flatMap { formatter.date(from: $0) })
+                }
+                if chats != updated { chats = updated }
             }
             busy = value["busy"] as? Bool ?? busy
             if let error = value["error"] as? String, !error.isEmpty { requestError = error }

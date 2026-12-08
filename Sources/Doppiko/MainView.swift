@@ -61,7 +61,6 @@ struct MainView: View {
                                 .font(DoppikoTheme.display(38)).tracking(-1.0)
                                 .accessibilityAddTraits(.isHeader)
                             ChatComposer(model: model, expandedInput: true)
-                                .background { Ellipse().fill(Color.indigo.opacity(0.19)).blur(radius: 32).allowsHitTesting(false) }
                             ViewThatFits(in: .horizontal) {
                                 HStack { suggestions }
                                 VStack(alignment: .leading) { suggestions }

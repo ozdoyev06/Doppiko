@@ -242,6 +242,23 @@ final class MacPhoneBridge: ObservableObject {
         case "stop":
             model.stop()
             respond(["ok": true], to: connection)
+        case "open_chat", "new_chat":
+            guard !model.isBusy else {
+                respond(["ok": false, "error": model.ui("Wait for the current task to finish.", "Дождитесь завершения задачи.")], to: connection)
+                return
+            }
+            if action == "open_chat" {
+                guard let raw = request["id"], let chatID = UUID(uuidString: raw as? String ?? ""),
+                      let session = model.sessions.first(where: { $0.id == chatID }) else {
+                    respond(["ok": false, "error": model.ui("Chat unavailable", "Чат недоступен")], to: connection)
+                    return
+                }
+                model.openSession(session, showCompanion: false)
+            } else {
+                model.newConversation(showCompanion: false)
+                model.page = .home
+            }
+            respond(["ok": true], to: connection)
         case "state":
             let image = (request["screen"] as? String) == "0" ? nil : model.capturePhoneScreen()
             let screenChanged = image.map { $0 != lastScreenData[id] } ?? false
@@ -252,6 +269,11 @@ final class MacPhoneBridge: ObservableObject {
                                             "streaming": model.streamingReply, "messages": messages,
                                             "screenAvailable": image != nil, "transcript": model.transcriptPreview,
                                             "error": model.lastError ?? ""]
+            let dateFormatter = ISO8601DateFormatter()
+            response["chats"] = model.sessions.map {
+                ["id": $0.id.uuidString, "title": $0.title, "date": dateFormatter.string(from: $0.date)]
+            }
+            response["chatID"] = model.currentConversationID?.uuidString ?? ""
             if screenChanged, let image { response["screen"] = image.base64EncodedString() }
             respond(response, to: connection)
         default: respond(["ok": false, "error": "Unknown action"], to: connection)

@@ -10,21 +10,48 @@ struct DoppikoPhoneApp: App {
     @State private var pairingCode = ""
     @State private var macAddress = ""
     @State private var showScreen = false
+    @State private var showHistory = false
     @Environment(\.scenePhase) private var scenePhase
 
     var body: some Scene {
         WindowGroup {
+            NavigationStack {
             ZStack {
                 Color(red: 20/255, green: 20/255, blue: 25/255).ignoresSafeArea()
                 VStack(spacing: 0) {
-                    header
                     if link.paired { connectedContent } else { pairingContent }
                     if link.paired { composer }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .foregroundStyle(PhoneTheme.ink)
             }
+            .navigationTitle("Doppiko")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                if link.paired {
+                    ToolbarItem(placement: .topBarLeading) {
+                        Button { showHistory = true } label: {
+                            Label(PhoneCopy.text("History", "История"), systemImage: "sidebar.left")
+                        }
+                    }
+                    ToolbarItemGroup(placement: .topBarTrailing) {
+                        Button { showScreen.toggle(); link.setScreenVisible(showScreen) } label: {
+                            Label(PhoneCopy.text("Mac screen", "Экран Mac"), systemImage: showScreen ? "bubble.left" : "display")
+                        }
+                        Menu {
+                            Button { link.disconnect() } label: {
+                                Label(PhoneCopy.text("Disconnect", "Отключиться"), systemImage: "rectangle.portrait.and.arrow.right")
+                            }
+                        } label: {
+                            Label(PhoneCopy.text("Mac connection", "Подключение Mac"), systemImage: "ellipsis")
+                        }
+                    }
+                }
+            }
+            }
             .preferredColorScheme(.dark)
+            .sheet(isPresented: $showHistory) { history }
+
             .onChange(of: link.paired) { _, paired in
                 if !paired { showScreen = false; link.setScreenVisible(false) }
             }
@@ -46,25 +73,61 @@ struct DoppikoPhoneApp: App {
             .frame(width: size, height: size).accessibilityHidden(true)
     }
 
-    private var header: some View {
-        HStack(spacing: 10) {
-            mark(26)
-                .foregroundStyle(.white.opacity(0.92))
-            Text("Doppiko").font(.system(size: 19, weight: .semibold)).tracking(-0.35)
-            Spacer()
-            Circle().fill(link.paired ? Color.green : Color.white.opacity(0.34)).frame(width: 6, height: 6)
-            Text(link.paired ? link.connectedName : PhoneCopy.text("Mac not connected", "Mac не подключён"))
-                .font(.system(size: 12, weight: .medium)).foregroundStyle(.white.opacity(0.66))
-                .lineLimit(1).truncationMode(.middle)
-            if link.paired {
-                Button { withAnimation(.easeInOut(duration: 0.22)) { showScreen.toggle(); link.setScreenVisible(showScreen) } } label: {
-                    Image(systemName: "display").frame(width: 36, height: 44)
-                }.buttonStyle(.plain).accessibilityLabel(PhoneCopy.text("Mac screen", "Экран Mac"))
-                Button { link.disconnect() } label: { Image(systemName: "rectangle.portrait.and.arrow.right") }
-                    .buttonStyle(.plain).foregroundStyle(.white.opacity(0.7)).padding(.leading, 6)
+    private var history: some View {
+        NavigationStack {
+            List {
+                if !link.supportsHistory {
+                    Text(PhoneCopy.text("Update Doppiko on Mac to sync chats.", "Обновите Doppiko на Mac, чтобы видеть историю."))
+                } else if link.chats.isEmpty {
+                    Text(PhoneCopy.text("No saved chats yet.", "Сохранённых чатов пока нет."))
+                }
+                ForEach(link.chats) { chat in
+                    Button { selectChat(chat.id) } label: {
+                        HStack(spacing: 12) {
+                            Image(systemName: "bubble.left").foregroundStyle(.secondary)
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(chat.title).lineLimit(2)
+                                if let date = chat.date {
+                                    Text(date, style: .date).font(.caption).foregroundStyle(.secondary)
+                                }
+                            }
+                            Spacer()
+                            if chat.id == link.chatID {
+                                Image(systemName: "checkmark").foregroundStyle(.secondary)
+                            }
+                        }.padding(.vertical, 4)
+                    }
+                }
+                if let error = link.requestError {
+                    Text(error).foregroundStyle(.secondary)
+                }
+            }
+            .listStyle(.plain)
+            .disabled(link.busy || link.sending || link.listening || !link.connected)
+            .navigationTitle(PhoneCopy.text("History", "История"))
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button(PhoneCopy.text("Done", "Готово")) { showHistory = false }
+                }
+                ToolbarItem(placement: .primaryAction) {
+                    Button { selectChat(nil) } label: {
+                        Label(PhoneCopy.text("New chat", "Новый чат"), systemImage: "square.and.pencil")
+                    }
+                    .disabled(!link.supportsHistory || !link.connected || link.busy || link.sending || link.listening)
+                }
             }
         }
-        .padding(.horizontal, 22).padding(.top, 10).padding(.bottom, 12)
+    }
+
+    private func selectChat(_ id: String?) {
+        Task {
+            guard await link.selectChat(id) else { return }
+            request = ""
+            showScreen = false
+            link.setScreenVisible(false)
+            showHistory = false
+        }
     }
 
     private var pairingContent: some View {
@@ -247,7 +310,7 @@ struct DoppikoPhoneApp: App {
             ScrollViewReader { proxy in
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 14) {
-                        if link.messages.isEmpty && link.streaming.isEmpty {
+                        if !link.messages.contains(where: { $0.role == "user" }) && link.streaming.isEmpty {
                             VStack(alignment: .leading, spacing: 18) {
                                 mark(66)
                                 Text(PhoneCopy.text("How can I help?", "Чем помочь?"))
@@ -262,13 +325,16 @@ struct DoppikoPhoneApp: App {
                                 }
                             }.padding(.top, 35)
                         }
-                        ForEach(link.messages.suffix(36)) { message in
+                        ForEach(link.messages.contains(where: { $0.role == "user" }) ? Array(link.messages.suffix(36)) : []) { message in
                             messageBubble(message.role, message.text).id(message.id)
                         }
                         if !link.streaming.isEmpty { messageBubble("assistant", link.streaming).id("streaming-message") }
                     }.padding(.horizontal, 18).padding(.vertical, 12)
                 }
                 .scrollIndicators(.hidden)
+                .onChange(of: link.messages.last?.id, initial: true) { _, id in
+                    if let id { proxy.scrollTo(id, anchor: .bottom) }
+                }
                 .onChange(of: link.messages.count) { _, _ in
                     if let last = link.messages.last { withAnimation(.easeOut(duration: 0.2)) { proxy.scrollTo(last.id, anchor: .bottom) } }
                 }
@@ -299,12 +365,12 @@ struct DoppikoPhoneApp: App {
                     .font(.system(size: 17, weight: .medium))
                     .foregroundStyle(link.listening ? Color.orange : Color.white.opacity(0.78))
                     .frame(width: 42, height: 46)
-            }.buttonStyle(.plain).disabled((link.busy || link.sending) && !link.listening)
+            }.buttonStyle(.plain).disabled((link.busy || link.sending || !link.connected) && !link.listening)
             TextField(link.listening
                       ? PhoneCopy.text("Listening · tap ■ to send", "Говорите · нажмите ⏹ для отправки")
                       : PhoneCopy.text("Ask Doppiko…", "Скажите Doppiko…"), text: $request, axis: .vertical)
                 .lineLimit(1...4).font(.system(size: 15)).padding(.vertical, 12)
-                .disabled(link.listening || link.busy || link.sending)
+                .disabled(link.listening || link.busy || link.sending || !link.connected)
                 .padding(.leading, 4)
             Button {
                 let text = request.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -313,12 +379,10 @@ struct DoppikoPhoneApp: App {
             } label: {
                 Image(systemName: "arrow.up").font(.system(size: 16, weight: .semibold))
                     .foregroundStyle(.black).frame(width: 42, height: 42).background(.white, in: Circle())
-            }.buttonStyle(.plain).disabled(request.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || link.busy || link.sending)
+            }.buttonStyle(.plain).disabled(request.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || link.busy || link.sending || !link.connected)
                 .padding(4).accessibilityLabel(PhoneCopy.text("Send message", "Отправить сообщение"))
         }
-        .background(RoundedRectangle(cornerRadius: 26, style: .continuous).fill(.white.opacity(0.035)))
         .modifier(AdaptiveGlassSurface(shape: RoundedRectangle(cornerRadius: 26, style: .continuous)))
-        .overlay(RoundedRectangle(cornerRadius: 26, style: .continuous).stroke(.white.opacity(0.085), lineWidth: 0.7))
         .overlay(alignment: .topLeading) {
             if !link.transcriptPreview.isEmpty {
                 Text(link.transcriptPreview).font(.system(size: 11)).foregroundStyle(.white.opacity(0.56))
@@ -402,7 +466,7 @@ private struct AdaptiveGlassSurface<S: Shape>: ViewModifier {
     @ViewBuilder
     func body(content: Content) -> some View {
         if #available(iOS 26, *) {
-            content.glassEffect(.regular, in: shape)
+            content.glassEffect(.regular.interactive(), in: shape)
         } else {
             content.background(.white.opacity(0.065), in: shape)
         }
