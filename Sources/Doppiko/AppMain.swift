@@ -213,6 +213,14 @@ final class CompanionPanel: NSPanel {
     var acceptsKeyboard = true
     override var canBecomeKey: Bool { acceptsKeyboard }
     override var canBecomeMain: Bool { false }
+
+    override func sendEvent(_ event: NSEvent) {
+        if event.type == .leftMouseDown, acceptsKeyboard,
+           event.locationInWindow.y < 84, !isKeyWindow {
+            makeKey()
+        }
+        super.sendEvent(event)
+    }
     // These panels have their own safe-area geometry. AppKit's ordinary
     // window constraint would push the top anchor below the menu bar.
     override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect { frameRect }

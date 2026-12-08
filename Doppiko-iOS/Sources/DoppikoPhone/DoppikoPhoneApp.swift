@@ -20,9 +20,13 @@ struct DoppikoPhoneApp: App {
         WindowGroup {
             NavigationStack {
             ZStack {
-                Color(red: 20/255, green: 20/255, blue: 25/255).ignoresSafeArea()
+                PhoneTheme.canvas.ignoresSafeArea().onTapGesture { inputFocused = false }
                 VStack(spacing: 0) {
-                    if link.paired { connectedContent } else { pairingContent }
+                    if link.paired {
+                        connectedContent.simultaneousGesture(TapGesture().onEnded { inputFocused = false })
+                    } else {
+                        pairingContent
+                    }
                     if link.paired { composer }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -34,12 +38,12 @@ struct DoppikoPhoneApp: App {
             .toolbar {
                 if link.paired {
                     ToolbarItem(placement: .topBarLeading) {
-                        Button { showHistory = true } label: {
+                        Button { inputFocused = false; showHistory = true } label: {
                             Label(PhoneCopy.text("History", "История"), systemImage: "sidebar.left")
                         }
                     }
                     ToolbarItemGroup(placement: .topBarTrailing) {
-                        Button { showScreen.toggle(); link.setScreenVisible(showScreen) } label: {
+                        Button { inputFocused = false; showScreen.toggle(); link.setScreenVisible(showScreen) } label: {
                             Label(PhoneCopy.text("Mac screen", "Экран Mac"), systemImage: showScreen ? "bubble.left" : "display")
                         }
                         Menu {
@@ -147,9 +151,12 @@ struct DoppikoPhoneApp: App {
         VStack(spacing: 0) {
             Spacer(minLength: 24)
             ShiningLabel(title: "Doppiko")
-                .font(.system(size: 68, weight: .medium)).tracking(-3)
+                .font(.system(size: 62, weight: .regular, design: .serif)).tracking(-3)
                 .minimumScaleFactor(0.55).lineLimit(1)
                 .accessibilityAddTraits(.isHeader)
+            TesselMosaic()
+                .frame(height: 144)
+                .padding(.top, 28)
             Spacer(minLength: 24)
             Button {
                 if link.macs.count == 1, let mac = link.macs.first { selectMac(mac.endpoint) }
@@ -234,7 +241,7 @@ struct DoppikoPhoneApp: App {
                             VStack(alignment: .leading, spacing: 18) {
                                 mark(66)
                                 Text(PhoneCopy.text("How can I help?", "Чем помочь?"))
-                                    .font(.system(size: 38, weight: .medium)).tracking(-1)
+                                    .font(.system(size: 38, weight: .regular, design: .serif)).tracking(-1)
                                 ForEach([PhoneCopy.text("Explain my screen", "Объясни экран"),
                                          PhoneCopy.text("Compare two items", "Сравни два объекта"),
                                          PhoneCopy.text("Help me draw", "Помоги с рисунком")], id: \.self) { title in
@@ -252,6 +259,7 @@ struct DoppikoPhoneApp: App {
                     }.padding(.horizontal, 18).padding(.vertical, 12)
                 }
                 .scrollIndicators(.hidden)
+                .scrollDismissesKeyboard(.interactively)
                 .onChange(of: link.messages.last?.id, initial: true) { _, id in
                     if let id { proxy.scrollTo(id, anchor: .bottom) }
                 }
@@ -318,7 +326,7 @@ struct DoppikoPhoneApp: App {
                         .contentTransition(.symbolEffect(.replace))
                         .frame(width: 32, height: 32)
                         .foregroundStyle(.black)
-                        .background(.white, in: Circle())
+                        .background(PhoneTheme.ink, in: RoundedRectangle(cornerRadius: 3))
                         .frame(width: 44, height: 44)
                         .contentShape(Circle())
                 }
@@ -328,8 +336,13 @@ struct DoppikoPhoneApp: App {
             }
             .padding(.leading, 16).padding(.trailing, 3).padding(.vertical, 2)
         }
-        .modifier(AdaptiveGlassSurface(shape: RoundedRectangle(cornerRadius: 24, style: .continuous)))
-        .frame(maxWidth: expanded ? 480 : 320)
+        .background(PhoneTheme.card, in: RoundedRectangle(cornerRadius: 8))
+        .overlay {
+            RoundedRectangle(cornerRadius: 8)
+                .strokeBorder(inputFocused ? PhoneTheme.accent : .white.opacity(0.14))
+                .allowsHitTesting(false)
+        }
+        .frame(maxWidth: 560)
         .animation(reduceMotion ? nil : .spring(response: 0.4, dampingFraction: 0.78), value: expanded)
         .padding(.horizontal, 14).padding(.vertical, 8)
         .frame(maxWidth: .infinity)
@@ -407,7 +420,10 @@ struct DoppikoPhoneApp: App {
 }
 
 private enum PhoneTheme {
-    static let ink = Color(red: 246/255, green: 241/255, blue: 231/255)
+    static let canvas = Color(red: 11/255, green: 12/255, blue: 15/255)
+    static let card = Color(red: 20/255, green: 22/255, blue: 28/255)
+    static let ink = Color(red: 242/255, green: 243/255, blue: 246/255)
+    static let accent = Color(red: 163/255, green: 178/255, blue: 1)
 }
 
 private struct AdaptiveGlassSurface<S: Shape>: ViewModifier {
@@ -493,5 +509,33 @@ private struct ElasticGlassButton: View {
 
     private func resisted(_ amount: CGFloat) -> CGFloat {
         max(-16, min(16, amount * 0.22))
+    }
+}
+
+private struct TesselMosaic: View {
+    private let palette: [Color] = [
+        Color(red: 0.06, green: 0.09, blue: 0.39),
+        Color(red: 0.106, green: 0.212, blue: 0.949),
+        Color(red: 0.31, green: 0.42, blue: 1),
+        Color(red: 0.64, green: 0.7, blue: 1)
+    ]
+
+    var body: some View {
+        Canvas { context, size in
+            let tile: CGFloat = 10
+            let columns = Int(ceil(size.width / tile))
+            let rows = Int(ceil(size.height / tile))
+            for y in 0..<rows {
+                for x in 0..<columns {
+                    let wave = sin(Double(x) * 0.17 + Double(y) * 0.12)
+                    let noise = Double((x * 73 + y * 31 + x * y * 13) % 73) / 73
+                    let index = min(3, max(0, Int(1.35 + wave + noise * 2)))
+                    let frame = CGRect(x: CGFloat(x) * tile, y: CGFloat(y) * tile, width: tile, height: tile)
+                    context.fill(Path(frame), with: .color(palette[index]))
+                }
+            }
+        }
+        .accessibilityHidden(true)
+        .allowsHitTesting(false)
     }
 }

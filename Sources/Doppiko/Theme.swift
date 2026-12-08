@@ -11,17 +11,17 @@ final class FirstMouseHostingView<Content: View>: NSHostingView<Content> {
 
 /// Light paper in the workspace, warm ink in the floating desktop panel.
 enum DoppikoTheme {
-    static let canvas = adaptive(0xf7f4ec, 0x141419)
-    static let paper = adaptive(0xfffdf7, 0x292930)
-    static let sidebar = adaptive(0xece8de, 0x202027)
-    static let ink = adaptive(0x292620, 0xf6f1e7)
-    static let muted = adaptive(0x615b51, 0xc1b9ab)
+    static let canvas = adaptive(0xffffff, 0x0b0c0f)
+    static let paper = adaptive(0xffffff, 0x14161c)
+    static let sidebar = adaptive(0xf6f6f8, 0x111318)
+    static let ink = adaptive(0x0a0a0b, 0xf2f3f6)
+    static let muted = adaptive(0x3b3c42, 0xc5c7cf)
     static let secondary = muted
-    static let tertiary = adaptive(0x70695e, 0xaaa192)
+    static let tertiary = adaptive(0x6a6c74, 0x8e919b)
     static let smoke = muted
     static let line = ink.opacity(0.12)
     static let frost = ink.opacity(0.065)
-    static let accent = adaptive(0x93472f, 0xbcc2ee)
+    static let accent = adaptive(0x2f4dff, 0xa3b2ff)
     static let violet = accent
     static let white = Color.white
 
@@ -42,11 +42,11 @@ enum DoppikoTheme {
     }
 
     static func display(_ size: CGFloat) -> Font {
-        .system(size: size, weight: .medium)
+         .system(size: size, weight: .regular, design: .serif)
     }
 
     static func brand(_ size: CGFloat) -> Font {
-        .system(size: size, weight: .semibold)
+         .system(size: size, weight: .regular, design: .serif)
     }
 }
 

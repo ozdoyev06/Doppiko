@@ -12,7 +12,7 @@ struct WorkspaceGlass: View {
     var radius: CGFloat = 12
     var polished = false
     var body: some View {
-        RoundedRectangle(cornerRadius: min(radius, 14), style: .continuous)
+        RoundedRectangle(cornerRadius: min(radius, 8), style: .continuous)
             .fill(polished ? DoppikoTheme.paper : DoppikoTheme.sidebar)
             .allowsHitTesting(false).accessibilityHidden(true)
     }
