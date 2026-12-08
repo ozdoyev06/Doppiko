@@ -478,7 +478,7 @@ struct LiveTaskStatus: View {
                 HStack(spacing: 9) {
                     if model.reducedMotion { DoppikoSymbol(.motion, size: 12) }
                     else { ProgressView().controlSize(.mini) }
-                    Text(model.statusText).font(DoppikoTheme.font(12))
+                    ShiningLabel(title: model.statusText, active: !model.reducedMotion).font(DoppikoTheme.font(12))
                 }.foregroundStyle(DoppikoTheme.muted).transition(.opacity)
             }
             if !model.transcriptPreview.isEmpty {
@@ -501,4 +501,31 @@ struct LiveTaskStatus: View {
         }
         .animation(model.reducedMotion ? nil : .easeInOut(duration: 0.18 * model.motionDurationScale), value: model.mode)
     }
+}
+
+private struct ShiningLabel: View {
+    let title: String
+    var active = true
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        if active && !reduceMotion {
+            TimelineView(.animation(minimumInterval: 1.0 / 30)) { frame in
+                let phase = frame.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 2) / 2
+                label.overlay {
+                    GeometryReader { geometry in
+                        let width = geometry.size.width
+                        LinearGradient(colors: [.clear, .white, .clear], startPoint: .leading, endPoint: .trailing)
+                            .frame(width: width * 0.76)
+                            .rotationEffect(.degrees(-20))
+                            .offset(x: width * (2 * phase - 0.85))
+                    }.mask { label }.allowsHitTesting(false).accessibilityHidden(true)
+                }
+            }
+        } else {
+            label
+        }
+    }
+
+    private var label: some View { Text(title).foregroundStyle(.white.opacity(0.68)) }
 }

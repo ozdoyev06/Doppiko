@@ -135,54 +135,80 @@ struct ChatComposer: View {
     @ObservedObject var model: AppModel
     var compact = false
     var expandedInput = false
-    var autofocus = true
+    var autofocus = false
     @FocusState private var inputFocused: Bool
-    private var sendLabel: String {
-        if model.mode == .listening { return model.ui("Send recording", "Отправить запись") }
-        return stopAction ? model.ui("Stop", "Остановить") : model.ui("Send", "Отправить")
+    @State private var opening = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    private var recording: Bool { model.mode == .listening }
+    private var hasDraft: Bool { !model.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+    private var expanded: Bool { inputFocused || opening || hasDraft || recording }
+    private var symbol: String { recording || model.isBusy ? "stop.fill" : hasDraft ? "arrow.up" : "mic" }
+    private var actionTitle: String {
+        if recording { return model.ui("Send recording", "Отправить запись") }
+        if model.isBusy { return model.ui("Stop", "Остановить") }
+        return hasDraft ? model.ui("Send", "Отправить") : model.ui("Start recording", "Начать запись")
     }
-    private var stopAction: Bool { model.isBusy && model.mode != .listening && !model.canSend }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: expandedInput ? 14 : 6) {
-            TextField(model.ui("Ask Doppiko…", "Напишите задачу…"), text: $model.draft, axis: .vertical)
-                .font(DoppikoTheme.font(compact ? 14 : 15)).textFieldStyle(.plain)
-                .lineLimit(expandedInput ? 2...6 : 1...6)
-                .focused($inputFocused)
-                .onSubmit { if model.canSend { model.send() } }
-                .padding(.horizontal, 4).padding(.top, 3)
-            HStack(spacing: 6) {
-                IconButton(symbol: model.mode == .listening ? "mic.slash" : "mic",
-                           label: (model.mode == .listening ? model.ui("Cancel recording", "Отменить запись") : model.ui("Start recording", "Начать запись")) + " · " + model.activationChord.displayName,
-                           size: 30) {
-                    if model.mode == .listening { model.stop() }
-                    else { model.startListening(autoFinish: false) }
-                }
-                if expandedInput { VoiceShortcutKeys(chord: model.activationChord) }
-                Spacer(minLength: 8)
-                Button {
-                    if model.mode == .listening { model.finishListening() }
-                    else if stopAction { model.stop() }
-                    else { model.send() }
-                } label: {
-                    Image(systemName: stopAction ? "stop.fill" : "arrow.up")
-                        .font(.system(size: 14, weight: .semibold)).frame(width: 31, height: 29)
-                        .foregroundStyle(model.isBusy || model.canSend ? DoppikoTheme.paper : DoppikoTheme.muted)
-                        .background(model.isBusy || model.canSend ? DoppikoTheme.ink : DoppikoTheme.ink.opacity(0.06),
-                                    in: RoundedRectangle(cornerRadius: 7))
-                }
-                .buttonStyle(.plain).disabled(!model.isBusy && !model.canSend)
-                .help(sendLabel).accessibilityLabel(sendLabel)
+        VStack(alignment: .leading, spacing: 0) {
+            if expanded {
+                TextField(model.ui("Ask Doppiko…", "Напишите задачу…"), text: $model.draft, axis: .vertical)
+                    .font(.system(size: 14)).textFieldStyle(.plain).lineLimit(3...7)
+                    .focused($inputFocused)
+                    .task {
+                        if opening {
+                            inputFocused = true
+                            opening = false
+                        }
+                    }
+                    .onSubmit { if !model.isBusy && model.canSend { model.send() } }
+                    .padding(.horizontal, 16).padding(.top, 12)
+                    .transition(.opacity)
             }
+            HStack(spacing: 8) {
+                if expanded {
+                    if recording {
+                        Label(model.ui("Recording", "Запись"), systemImage: "waveform")
+                            .font(.caption).foregroundStyle(DoppikoTheme.secondary)
+                    } else {
+                        VoiceShortcutKeys(chord: model.activationChord)
+                    }
+                } else {
+                    Button { opening = true } label: {
+                        Text(model.ui("Ask Doppiko…", "Напишите задачу…"))
+                            .font(.system(size: 14)).foregroundStyle(DoppikoTheme.secondary)
+                            .frame(maxWidth: .infinity, minHeight: 32, alignment: .leading)
+                            .contentShape(Rectangle())
+                    }.buttonStyle(.plain)
+                }
+                Spacer(minLength: 0)
+                Button {
+                    if recording { model.finishListening() }
+                    else if model.isBusy { model.stop() }
+                    else if hasDraft { model.send(); inputFocused = false }
+                    else { model.startListening(autoFinish: false) }
+                } label: {
+                    Image(systemName: symbol).font(.system(size: 13, weight: .semibold))
+                        .contentTransition(.symbolEffect(.replace))
+                        .frame(width: 32, height: 32)
+                        .foregroundStyle(DoppikoTheme.paper)
+                        .background(DoppikoTheme.ink, in: Circle())
+                }
+                .buttonStyle(.plain).disabled(hasDraft && !model.isBusy && !model.canSend)
+                .help(actionTitle).accessibilityLabel(actionTitle)
+            }
+            .padding(.leading, 16).padding(.trailing, 8).padding(.vertical, 8)
         }
-        .padding(compact ? 10 : 13)
-        .background(WorkspaceGlass(radius: 12, polished: true))
-        .overlay { RoundedRectangle(cornerRadius: 12).strokeBorder(DoppikoTheme.ink.opacity(inputFocused ? 0.16 : 0.075), lineWidth: 1).allowsHitTesting(false) }
+        .background(WorkspaceGlass(radius: 24, polished: true))
+        .frame(maxWidth: expanded ? 480 : 320)
+        .animation(reduceMotion || model.reducedMotion ? nil : .spring(response: 0.4, dampingFraction: 0.78), value: expanded)
         .padding(.horizontal, compact ? 16 : 0).padding(.bottom, compact ? 15 : 0)
-        .frame(maxWidth: 690).frame(maxWidth: .infinity)
-        .onAppear { if autofocus { inputFocused = true } }
-        .onChange(of: model.isConversationVisible) { _, visible in if visible && autofocus { inputFocused = true } }
-        .onChange(of: autofocus) { _, focus in if focus { inputFocused = true } }
+        .frame(maxWidth: .infinity)
+        .onAppear { if autofocus { opening = true } }
+        .onChange(of: autofocus) { _, shouldFocus in if shouldFocus { opening = true } }
+        .onChange(of: model.isConversationVisible) { _, visible in
+            if !visible { inputFocused = false; opening = false }
+        }
     }
 }
 
