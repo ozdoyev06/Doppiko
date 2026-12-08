@@ -4,6 +4,7 @@ import UIKit
 import AVFoundation
 import Combine
 import Security
+import CryptoKit
 
 private final class OneShotResumeGate: @unchecked Sendable {
     private let lock = NSLock()
@@ -52,6 +53,113 @@ final class PhoneLink: ObservableObject {
     @Published private(set) var connecting = false
     private var browser: NWBrowser?
     private var connection: NWConnection?
+    @Published private(set) var manualActive = false
+    @Published private(set) var manualCode: String?
+    @Published private(set) var manualError: String?
+    private var manualKey: SymmetricKey?
+    private var manualGeneration = UUID()
+    private var manualStarting = false
+    private var manualSequence = 0
+    private var manualQueue: [[String: Any]] = []
+    private var manualDrain: Task<Void, Never>?
+    private var manualKeepAlive: Task<Void, Never>?
+
+    func startManual() async {
+        guard connected, manualKey == nil, !manualStarting else { return }
+        manualError = nil
+        manualStarting = true
+        defer { manualStarting = false }
+        let generation = manualGeneration
+        let local = Curve25519.KeyAgreement.PrivateKey()
+        let bytes = local.publicKey.rawRepresentation
+        do {
+            let response = try await exchange(["action": "control_begin", "commitment": Data(SHA256.hash(data: bytes)).base64EncodedString()])
+            guard response["ok"] as? Bool == true,
+                  let encoded = response["key"] as? String, let remote = Data(base64Encoded: encoded) else {
+                manualError = response["error"] as? String ?? PhoneCopy.text("Update Doppiko on Mac", "Обновите Doppiko на Mac")
+                return
+            }
+            let key = try controlKey(local, remote, transcript: bytes + remote)
+            guard generation == manualGeneration, foreground else { return }
+            manualCode = controlCode(key)
+            let reveal = try await exchange(["action": "control_reveal", "key": bytes.base64EncodedString()])
+            guard generation == manualGeneration, foreground else { return }
+            guard reveal["ok"] as? Bool == true else {
+                resetManual()
+                manualError = reveal["error"] as? String
+                return
+            }
+            manualKey = key
+            manualKeepAlive = Task { [weak self] in
+                while !Task.isCancelled {
+                    self?.manualEvent("ping")
+                    do { try await Task.sleep(for: .milliseconds(850)) } catch { return }
+                }
+            }
+        } catch {
+            resetManual()
+            manualError = PhoneCopy.text("Control link unavailable", "Управление недоступно")
+        }
+    }
+
+    func manualEvent(_ kind: String, x: Double = 0, y: Double = 0, delta: Double = 0, text: String = "") {
+        guard manualKey != nil, manualActive || kind == "ping" || kind == "end" else { return }
+        if kind == "end" { manualKeepAlive?.cancel(); manualQueue.removeAll() }
+        let input: [String: Any] = ["kind": kind, "x": x, "y": y, "delta": delta, "text": text]
+        if kind == "move", manualQueue.last?["kind"] as? String == "move" {
+            manualQueue[manualQueue.count - 1] = input
+        } else {
+            guard manualQueue.count < 18 || kind == "release" || kind == "end" else { return }
+            manualQueue.append(input)
+        }
+        guard manualDrain == nil else { return }
+        let generation = manualGeneration
+        manualDrain = Task {
+            defer { if manualGeneration == generation { manualDrain = nil } }
+            while generation == manualGeneration, let key = manualKey, !manualQueue.isEmpty {
+                var input = manualQueue.removeFirst()
+                manualSequence += 1
+                input["seq"] = manualSequence
+                do {
+                    let data = try JSONSerialization.data(withJSONObject: input)
+                    let box = try AES.GCM.seal(data, using: key)
+                    guard let packet = box.combined else { resetManual(); return }
+                    let result = try await exchange(["action": "control_event", "event": packet.base64EncodedString()])
+                    guard generation == manualGeneration else { return }
+                    if input["kind"] as? String == "end" { resetManual(); return }
+                    guard result["ok"] as? Bool == true else {
+                        resetManual()
+                        manualError = PhoneCopy.text("Mac control has ended", "Управление Mac завершено")
+                        return
+                    }
+                    manualActive = result["ready"] as? Bool == true
+                    if manualActive { manualCode = nil }
+                } catch {
+                    if generation == manualGeneration { resetManual() }
+                    return
+                }
+            }
+        }
+    }
+
+    func stopManual() {
+        if manualKey == nil { resetManual() }
+        else { manualEvent("end") }
+    }
+
+    private func resetManual() {
+        manualGeneration = UUID()
+        manualKeepAlive?.cancel()
+        manualKeepAlive = nil
+        manualDrain?.cancel()
+        manualDrain = nil
+        manualQueue.removeAll()
+        manualKey = nil
+        manualSequence = 0
+        manualActive = false
+        manualCode = nil
+    }
+
     private var polling: Task<Void, Never>?
     private var discoveryRecovery: Task<Void, Never>?
     private var supportsScreenFrames = false
@@ -139,6 +247,7 @@ final class PhoneLink: ObservableObject {
             start()
             if paired { startPolling() }
         } else {
+            stopManual()
             polling?.cancel(); polling = nil
             discoveryRecovery?.cancel(); discoveryRecovery = nil
             browser?.cancel(); browser = nil
@@ -313,6 +422,7 @@ final class PhoneLink: ObservableObject {
     }
 
     private func closeTransport() {
+        resetManual()
         polling?.cancel(); polling = nil
         cancelRecording()
         connection?.cancel(); connection = nil
@@ -500,6 +610,7 @@ final class PhoneLink: ObservableObject {
     private func recoverTransport() async {
         guard autoReconnectEnabled, foreground, !connecting, !Task.isCancelled else { return }
         connected = false
+        resetManual()
         connection?.cancel(); connection = nil
         if let endpoint = macs.first(where: { serviceName($0) == savedMacName })?.endpoint ?? lastEndpoint {
             await resume(endpoint)
@@ -575,4 +686,18 @@ final class PhoneLink: ObservableObject {
             }
         }
     }
+}
+
+private func controlKey(_ local: Curve25519.KeyAgreement.PrivateKey, _ remote: Data,
+                        transcript: Data) throws -> SymmetricKey {
+    let peer = try Curve25519.KeyAgreement.PublicKey(rawRepresentation: remote)
+    return try local.sharedSecretFromKeyAgreement(with: peer)
+        .hkdfDerivedSymmetricKey(using: SHA256.self, salt: transcript,
+                                sharedInfo: Data("Doppiko manual control v1".utf8), outputByteCount: 32)
+}
+
+private func controlCode(_ key: SymmetricKey) -> String {
+    let code = HMAC<SHA256>.authenticationCode(for: Data("compare".utf8), using: key)
+    let value = code.prefix(4).reduce(UInt32(0)) { ($0 << 8) | UInt32($1) }
+    return String(format: "%06d", value % 1_000_000)
 }

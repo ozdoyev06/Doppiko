@@ -2572,10 +2572,10 @@ final class AppModel: ObservableObject {
     /// A passive thumbnail for the paired iPhone. Unlike task captures this
     /// must never hide or reorder Doppiko's windows, since it is polled while
     /// the phone's live view is open.
-    func capturePhoneScreen() -> Data? {
+    func capturePhoneScreen(primary: Bool = false) -> Data? {
         guard screenEnabled, liveEnabled, DesktopPermissions.screenGranted,
               !DesktopPermissions.screenLocked else { return nil }
-        return try? desktop.capture(includePointing: false).jpegData
+        return try? desktop.capture(includePointing: false, on: primary ? CGMainDisplayID() : nil).jpegData
     }
     private let diagnosticWriter = DispatchQueue(label:"app.doppiko.diagnostics",qos:.utility)
     private func writeDiagnostics(capture: String? = nil) {

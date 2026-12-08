@@ -13,6 +13,9 @@ struct DoppikoPhoneApp: App {
     @State private var pairingCode = ""
     @State private var macAddress = ""
     @State private var fullScreen = false
+    @State private var remoteKeyboard = false
+    @State private var remoteText = ""
+    @FocusState private var remoteTextFocused: Bool
     @State private var useMacChat = false
     @State private var phoneDraft = ""
     @State private var keyDraft = ""
@@ -211,7 +214,9 @@ struct DoppikoPhoneApp: App {
     }
 
     private func updateScreenSubscription() {
-        link.setScreenVisible(introduced && link.paired && section == .mac)
+        let viewing = introduced && link.paired && section == .mac
+        if !viewing { link.stopManual(); remoteKeyboard = false }
+        link.setScreenVisible(viewing)
     }
 
     private var introduction: some View {
@@ -258,7 +263,9 @@ struct DoppikoPhoneApp: App {
         ZStack(alignment: .top) {
             PhoneTheme.canvas.ignoresSafeArea()
             if let frame = link.screen {
-                PhoneScreenViewport(image: frame)
+                PhoneScreenViewport(image: frame, controlling: link.manualActive) { kind, point, delta in
+                    link.manualEvent(kind, x: point.x, y: point.y, delta: delta)
+                }
                     .ignoresSafeArea(edges: expanded ? .all : [])
                     .onTapGesture { inputFocused = false }
             } else {
@@ -276,6 +283,30 @@ struct DoppikoPhoneApp: App {
                         .padding(9).background(.thinMaterial, in: Capsule())
                 }
                 Spacer(minLength: 8)
+                if link.manualActive {
+                    Button { inputFocused = false; remoteKeyboard.toggle() } label: {
+                        Label(PhoneCopy.text("Mac keyboard", "Клавиатура Mac"), systemImage: "keyboard")
+                            .labelStyle(.iconOnly).frame(width: 44, height: 44)
+                            .background(.thinMaterial, in: Circle())
+                    }.buttonStyle(.plain)
+                }
+                Button {
+                    if link.manualActive || link.manualCode != nil {
+                        link.stopManual()
+                        remoteKeyboard = false
+                    } else {
+                        inputFocused = false
+                        Task { await link.startManual() }
+                    }
+                } label: {
+                    Label(link.manualActive ? PhoneCopy.text("End control", "Завершить управление") : PhoneCopy.text("Take control", "Взять управление"),
+                          systemImage: link.manualActive ? "cursorarrow.rays" : "cursorarrow")
+                        .labelStyle(.iconOnly).frame(width: 44, height: 44)
+                        .foregroundStyle(link.manualActive ? PhoneTheme.accent : PhoneTheme.ink)
+                        .background(.thinMaterial, in: Circle())
+                }
+                .buttonStyle(.plain)
+                .disabled(!link.connected || link.busy)
                 Button { inputFocused = false; fullScreen.toggle() } label: {
                     Label(expanded ? PhoneCopy.text("Close full screen", "Выйти из полноэкранного режима") : PhoneCopy.text("Full screen", "Во весь экран"),
                           systemImage: expanded ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right")
@@ -286,9 +317,62 @@ struct DoppikoPhoneApp: App {
             .padding(.horizontal, 14).padding(.top, 4)
         }
         .overlay(alignment: .bottom) {
-            composer
-                .padding(.bottom, 4)
+            VStack(spacing: 8) {
+                if let code = link.manualCode {
+                    VStack(spacing: 4) {
+                        Text(code).font(.title2.monospacedDigit())
+                        Text(PhoneCopy.text("Compare the code on your Mac, then approve there.", "Сравните код и подтвердите на Mac."))
+                            .font(.caption)
+                    }.padding(12).background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12))
+                }
+                if let error = link.manualError, !link.manualActive {
+                    Text(error).font(.caption).multilineTextAlignment(.center)
+                        .padding(8).background(.regularMaterial, in: RoundedRectangle(cornerRadius: 8))
+                }
+                if link.manualActive && remoteKeyboard { macKeyboard }
+                else { composer }
+            }.padding(.bottom, 4)
         }
+    }
+
+    private var macKeyboard: some View {
+        VStack(spacing: 8) {
+            HStack(spacing: 8) {
+                TextField(PhoneCopy.text("Type on your Mac", "Текст для Mac"), text: $remoteText)
+                    .focused($remoteTextFocused).textInputAutocapitalization(.never).autocorrectionDisabled()
+                    .submitLabel(.send).onSubmit { sendMacText() }
+                Button { sendMacText() } label: {
+                    Label(PhoneCopy.text("Send text to Mac", "Ввести текст на Mac"), systemImage: "arrow.up")
+                        .labelStyle(.iconOnly)
+                }.disabled(remoteText.isEmpty)
+            }
+            HStack {
+                macKey("escape", "Esc")
+                macKey("tab", "Tab")
+                macKey("delete", "⌫")
+                macKey("left", "←")
+                macKey("right", "→")
+                macKey("return", "↵")
+            }.font(.caption.monospaced())
+        }
+        .padding(12)
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12))
+        .padding(.horizontal, 12)
+        .onAppear { remoteTextFocused = true }
+        .onDisappear { remoteTextFocused = false }
+    }
+
+    private func macKey(_ name: String, _ label: String) -> some View {
+        Button(label) { link.manualEvent("key", text: name) }
+            .buttonStyle(.bordered)
+            .frame(maxWidth: .infinity)
+    }
+
+    private func sendMacText() {
+        guard link.manualActive, !remoteText.isEmpty else { return }
+        let text = String(remoteText.prefix(240))
+        link.manualEvent("text", text: text)
+        remoteText.removeFirst(text.count)
     }
 
     private var standaloneChat: some View {
@@ -767,10 +851,20 @@ private struct ElasticGlassButton: View {
 
 private struct PhoneScreenViewport: UIViewRepresentable {
     let image: UIImage
+    var controlling: Bool
+    var event: (String, CGPoint, Double) -> Void
 
     final class Canvas: UIScrollView, UIScrollViewDelegate {
         let frameView = UIImageView()
+        var event: ((String, CGPoint, Double) -> Void)?
+        private let cursor = UIImageView(image: UIImage(systemName: "location.north.fill"))
+        private var cursorPoint: CGPoint?
         private var lastSize = CGSize.zero
+        private var lastScrollY: CGFloat = 0
+        private lazy var tapInput = UITapGestureRecognizer(target: self, action: #selector(inputTap(_:)))
+        private lazy var moveInput = UIPanGestureRecognizer(target: self, action: #selector(inputMove(_:)))
+        private lazy var dragInput = UILongPressGestureRecognizer(target: self, action: #selector(inputDrag(_:)))
+        private lazy var scrollInput = UIPanGestureRecognizer(target: self, action: #selector(inputScroll(_:)))
 
         init() {
             super.init(frame: .zero)
@@ -782,9 +876,87 @@ private struct PhoneScreenViewport: UIViewRepresentable {
             contentInsetAdjustmentBehavior = .never
             frameView.contentMode = .scaleAspectFit
             addSubview(frameView)
+            cursor.tintColor = UIColor(red: 0.65, green: 0.73, blue: 1, alpha: 1)
+            cursor.bounds.size = CGSize(width: 26, height: 26)
+            cursor.transform = CGAffineTransform(rotationAngle: -.pi / 4)
+            cursor.layer.shadowColor = UIColor.black.cgColor
+            cursor.layer.shadowOpacity = 0.9
+            cursor.layer.shadowRadius = 3
+            cursor.isUserInteractionEnabled = false
+            cursor.isHidden = true
+            addSubview(cursor)
+            moveInput.maximumNumberOfTouches = 1
+            scrollInput.minimumNumberOfTouches = 2
+            scrollInput.maximumNumberOfTouches = 2
+            dragInput.minimumPressDuration = 0.32
+            tapInput.require(toFail: dragInput)
+            scrollInput.require(toFail: pinchGestureRecognizer!)
+            for recognizer in [tapInput, moveInput, dragInput, scrollInput] { addGestureRecognizer(recognizer) }
+            setControlling(false)
         }
 
         required init?(coder: NSCoder) { nil }
+
+        func setControlling(_ enabled: Bool) {
+            for recognizer in [tapInput, moveInput, dragInput, scrollInput] where recognizer.isEnabled != enabled {
+                recognizer.isEnabled = enabled
+            }
+            if panGestureRecognizer.isEnabled == enabled { panGestureRecognizer.isEnabled = !enabled }
+            cursor.isHidden = !enabled || cursorPoint == nil
+            updateCursor()
+        }
+
+        private var imageRect: CGRect {
+            guard let image = frameView.image else { return .zero }
+            return AVMakeRect(aspectRatio: image.size, insideRect: frameView.bounds)
+        }
+
+        private func updateCursor() {
+            guard let point = cursorPoint else { return }
+            let rect = imageRect
+            let position = CGPoint(x: rect.minX + point.x * rect.width, y: rect.minY + point.y * rect.height)
+            cursor.center = frameView.convert(position, to: self)
+            bringSubviewToFront(cursor)
+        }
+
+        private func send(_ kind: String, at location: CGPoint, clamp: Bool = false, delta: Double = 0) {
+            let rect = imageRect
+            guard rect.width > 0, rect.height > 0, clamp || rect.contains(location) else { return }
+            let point = CGPoint(x: min(1, max(0, (location.x - rect.minX) / rect.width)),
+                                y: min(1, max(0, (location.y - rect.minY) / rect.height)))
+            cursorPoint = point
+            cursor.isHidden = false
+            updateCursor()
+            event?(kind, point, delta)
+        }
+
+        @objc private func inputTap(_ gesture: UITapGestureRecognizer) {
+            if gesture.state == .ended { send("click", at: gesture.location(in: frameView)) }
+        }
+
+        @objc private func inputMove(_ gesture: UIPanGestureRecognizer) {
+            if gesture.state == .changed || gesture.state == .began {
+                send("move", at: gesture.location(in: frameView), clamp: true)
+            }
+        }
+
+        @objc private func inputDrag(_ gesture: UILongPressGestureRecognizer) {
+            switch gesture.state {
+            case .began: send("hold", at: gesture.location(in: frameView))
+            case .changed: send("move", at: gesture.location(in: frameView), clamp: true)
+            case .ended, .cancelled, .failed: event?("release", .zero, 0)
+            default: break
+            }
+        }
+
+        @objc private func inputScroll(_ gesture: UIPanGestureRecognizer) {
+            if gesture.state == .began { lastScrollY = 0 }
+            if gesture.state == .changed {
+                let y = gesture.translation(in: self).y
+                send("scroll", at: gesture.location(in: frameView), clamp: true, delta: Double(y - lastScrollY))
+                lastScrollY = y
+            }
+        }
 
         override func layoutSubviews() {
             super.layoutSubviews()
@@ -794,13 +966,18 @@ private struct PhoneScreenViewport: UIViewRepresentable {
                 frameView.frame = CGRect(origin: .zero, size: bounds.size)
                 contentSize = bounds.size
             }
+            updateCursor()
         }
 
         func viewForZooming(in scrollView: UIScrollView) -> UIView? { frameView }
     }
 
     func makeUIView(context: Context) -> Canvas { Canvas() }
-    func updateUIView(_ view: Canvas, context: Context) { view.frameView.image = image }
+    func updateUIView(_ view: Canvas, context: Context) {
+        view.frameView.image = image
+        view.event = event
+        view.setControlling(controlling)
+    }
 }
 
 @MainActor

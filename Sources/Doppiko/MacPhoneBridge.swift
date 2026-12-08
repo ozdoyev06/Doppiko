@@ -3,6 +3,8 @@ import Foundation
 import Network
 import Darwin
 import Security
+import ApplicationServices
+import CryptoKit
 
 /// Same-network companion transport. A short lived code bootstraps a persistent
 /// per-phone secret; normal reconnections use that secret over the local link.
@@ -30,6 +32,145 @@ final class MacPhoneBridge: ObservableObject {
             }
         }
         return addresses.sorted()
+    }
+
+    private struct ControlSession {
+        let id = UUID()
+        let owner: ObjectIdentifier
+        let commitment: Data
+        let exchange = Curve25519.KeyAgreement.PrivateKey()
+        var secret: SymmetricKey?
+        var sequence = 0
+        var verified = false
+        var expires = Date().addingTimeInterval(35)
+    }
+
+    private var control: ControlSession?
+    private var controlWatchdog: Timer?
+    private var dragPoint: CGPoint?
+
+    private var controlAllowed: Bool {
+        AXIsProcessTrusted() && !DesktopPermissions.screenLocked && model.computerEnabled && model.screenEnabled && !model.isBusy
+    }
+
+    private func postMouse(_ type: CGEventType, _ point: CGPoint) {
+        CGEvent(mouseEventSource: nil, mouseType: type, mouseCursorPosition: point, mouseButton: .left)?.post(tap: .cghidEventTap)
+    }
+
+    private func releaseDrag() {
+        if let point = dragPoint { postMouse(.leftMouseUp, point) }
+        dragPoint = nil
+    }
+
+    private func endControl() {
+        releaseDrag()
+        control = nil
+        controlWatchdog?.invalidate()
+        controlWatchdog = nil
+    }
+
+    private func handleControl(_ action: String, request: [String: Any], id: ObjectIdentifier) -> [String: Any] {
+        let denied: [String: Any] = ["ok": false, "error": model.ui("Open Doppiko on your Mac, enable Screen and Control, and wait for the current task to finish.", "Откройте Doppiko на Mac, включите «Экран» и «Управление» и дождитесь завершения текущей задачи.")]
+        guard controlAllowed else { return denied }
+        if action == "control_begin" {
+            guard control == nil, NSApp.keyWindow?.isVisible == true,
+                  let value = request["commitment"] as? String,
+                  let commitment = Data(base64Encoded: value), commitment.count == 32 else { return denied }
+            let session = ControlSession(owner: id, commitment: commitment)
+            control = session
+            controlWatchdog = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    guard let self, let current = self.control else { return }
+                    if current.expires <= Date() || !self.controlAllowed { self.endControl() }
+                }
+            }
+            return ["ok": true, "key": session.exchange.publicKey.rawRepresentation.base64EncodedString()]
+        }
+        guard var session = control, session.owner == id, session.expires > Date() else { return denied }
+        if action == "control_reveal" {
+            guard session.secret == nil, let window = NSApp.keyWindow, window.isVisible, window.attachedSheet == nil,
+                  let value = request["key"] as? String, let mobile = Data(base64Encoded: value),
+                  Data(SHA256.hash(data: mobile)) == session.commitment,
+                  let key = try? controlKey(session.exchange, mobile, transcript: mobile + session.exchange.publicKey.rawRepresentation) else { return denied }
+            session.secret = key
+            control = session
+            let identity = session.id
+            let alert = NSAlert()
+            alert.messageText = model.ui("Allow control from iPhone?", "Разрешить управление с iPhone?")
+            alert.informativeText = model.ui("Compare this code with the code on your iPhone: ", "Сравните этот код с кодом на iPhone: ") + controlCode(key)
+            alert.addButton(withTitle: model.ui("Allow", "Разрешить"))
+            alert.addButton(withTitle: model.ui("Cancel", "Отмена"))
+            alert.beginSheetModal(for: window) { [weak self] choice in
+                Task { @MainActor in
+                    guard let self, self.control?.id == identity else { return }
+                    if choice == .alertFirstButtonReturn {
+                        self.control?.verified = true
+                        self.control?.expires = Date().addingTimeInterval(4)
+                    } else { self.endControl() }
+                }
+            }
+            return ["ok": true]
+        }
+        guard let key = session.secret, let value = request["event"] as? String, value.utf8.count < 8192,
+              let data = Data(base64Encoded: value), let box = try? AES.GCM.SealedBox(combined: data),
+              let plain = try? AES.GCM.open(box, using: key),
+              let input = try? JSONSerialization.jsonObject(with: plain) as? [String: Any],
+              let sequence = input["seq"] as? Int, sequence > session.sequence,
+              let kind = input["kind"] as? String else { return denied }
+        session.sequence = sequence
+        control = session
+        if kind == "end" { endControl(); return ["ok": true] }
+        guard session.verified else { return ["ok": true, "ready": false] }
+        control?.expires = Date().addingTimeInterval(4)
+        let success = applyManualInput(kind, input)
+        return ["ok": success, "ready": true]
+    }
+
+    private func applyManualInput(_ kind: String, _ input: [String: Any]) -> Bool {
+        if kind == "ping" { return true }
+        if kind == "release" { releaseDrag(); return true }
+        if kind == "text", let text = input["text"] as? String, (1...512).contains(text.utf16.count) {
+            for character in text {
+                let units = Array(String(character).utf16)
+                for down in [true, false] {
+                    let event = CGEvent(keyboardEventSource: nil, virtualKey: 0, keyDown: down)
+                    event?.keyboardSetUnicodeString(stringLength: units.count, unicodeString: units)
+                    event?.post(tap: .cghidEventTap)
+                }
+            }
+            return true
+        }
+        if kind == "key", let name = input["text"] as? String {
+            let codes: [String: CGKeyCode] = ["return": 36, "delete": 51, "escape": 53, "tab": 48,
+                                               "left": 123, "right": 124, "down": 125, "up": 126]
+            guard let code = codes[name] else { return false }
+            for down in [true, false] {
+                CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: down)?.post(tap: .cghidEventTap)
+            }
+            return true
+        }
+        guard let x = input["x"] as? Double, let y = input["y"] as? Double,
+              (0...1).contains(x), (0...1).contains(y) else { return false }
+        let bounds = CGDisplayBounds(CGMainDisplayID())
+        let point = CGPoint(x: bounds.minX + x * (bounds.width - 1), y: bounds.minY + y * (bounds.height - 1))
+        switch kind {
+        case "move":
+            if dragPoint != nil { postMouse(.leftMouseDragged, point); dragPoint = point }
+            else { postMouse(.mouseMoved, point) }
+        case "hold":
+            if dragPoint == nil {
+                postMouse(.mouseMoved, point); postMouse(.leftMouseDown, point); dragPoint = point
+            }
+        case "click":
+            releaseDrag(); postMouse(.mouseMoved, point); postMouse(.leftMouseDown, point); postMouse(.leftMouseUp, point)
+        case "scroll":
+            guard let delta = input["delta"] as? Double, delta.isFinite else { return false }
+            postMouse(.mouseMoved, point)
+            CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 1,
+                    wheel1: Int32(min(160, max(-160, delta))), wheel2: 0, wheel3: 0)?.post(tap: .cghidEventTap)
+        default: return false
+        }
+        return true
     }
 
     private let model: AppModel
@@ -119,6 +260,7 @@ final class MacPhoneBridge: ObservableObject {
     }
 
     func stop() {
+        endControl()
         listener?.cancel(); listener = nil
         for connection in peers.values { connection.cancel() }
         peers.removeAll(); paired.removeAll(); buffers.removeAll()
@@ -138,6 +280,7 @@ final class MacPhoneBridge: ObservableObject {
             case .failed, .cancelled:
                 MainActor.assumeIsolated {
                 let id = ObjectIdentifier(connection)
+                if self?.control?.owner == id { self?.endControl() }
                 self?.peers.removeValue(forKey: id); self?.paired.remove(id); self?.buffers.removeValue(forKey: id)
                 self?.failedPairings.removeValue(forKey: id); self?.lastScreenData.removeValue(forKey: id)
                 }
@@ -224,6 +367,8 @@ final class MacPhoneBridge: ObservableObject {
         }
         guard paired.contains(id) else { respond(["ok": false, "error": "Pair first"], to: connection); return }
         switch action {
+        case "control_begin", "control_reveal", "control_event":
+            respond(handleControl(action, request: request, id: id), to: connection)
         case "send":
             guard let text = request["text"] as? String, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
                   text.utf8.count <= 4_000 else { respond(["ok": false, "error": "Empty or oversized request"], to: connection); return }
@@ -260,7 +405,7 @@ final class MacPhoneBridge: ObservableObject {
             }
             respond(["ok": true], to: connection)
         case "screen_frame":
-            let image = model.capturePhoneScreen()
+            let image = model.capturePhoneScreen(primary: control?.owner == id)
             var response: [String: Any] = ["ok": true, "screenAvailable": image != nil]
             if let image, image != lastScreenData[id] {
                 lastScreenData[id] = image
@@ -270,7 +415,7 @@ final class MacPhoneBridge: ObservableObject {
             }
             respond(response, to: connection)
         case "state":
-            let image = (request["screen"] as? String) == "0" ? nil : model.capturePhoneScreen()
+            let image = (request["screen"] as? String) == "0" ? nil : model.capturePhoneScreen(primary: control?.owner == id)
             let screenChanged = image.map { $0 != lastScreenData[id] } ?? false
             if screenChanged, let image { lastScreenData[id] = image }
             if image == nil { lastScreenData.removeValue(forKey: id) }
@@ -295,4 +440,18 @@ final class MacPhoneBridge: ObservableObject {
         data.append(10)
         connection.send(content: data, completion: .contentProcessed { _ in })
     }
+}
+
+private func controlKey(_ local: Curve25519.KeyAgreement.PrivateKey, _ remote: Data,
+                        transcript: Data) throws -> SymmetricKey {
+    let peer = try Curve25519.KeyAgreement.PublicKey(rawRepresentation: remote)
+    return try local.sharedSecretFromKeyAgreement(with: peer)
+        .hkdfDerivedSymmetricKey(using: SHA256.self, salt: transcript,
+                                sharedInfo: Data("Doppiko manual control v1".utf8), outputByteCount: 32)
+}
+
+private func controlCode(_ key: SymmetricKey) -> String {
+    let code = HMAC<SHA256>.authenticationCode(for: Data("compare".utf8), using: key)
+    let value = code.prefix(4).reduce(UInt32(0)) { ($0 << 8) | UInt32($1) }
+    return String(format: "%06d", value % 1_000_000)
 }
