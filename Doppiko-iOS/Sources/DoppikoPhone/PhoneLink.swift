@@ -21,7 +21,7 @@ private final class OneShotResumeGate: @unchecked Sendable {
 
 @MainActor
 final class PhoneLink: ObservableObject {
-    struct Message: Identifiable, Decodable {
+    struct Message: Identifiable, Codable {
         let id: String
         let role: String
         let text: String
@@ -56,6 +56,10 @@ final class PhoneLink: ObservableObject {
     @Published private(set) var manualActive = false
     @Published private(set) var manualPaused = false
     @Published private(set) var controlBlocker: String?
+    @Published private(set) var controlStateKnown = false
+    private var supportsSilentControl = false
+    private var nextControlAttempt = Date.distantPast
+    private var wantsManual = UserDefaults.standard.bool(forKey: "doppiko.phone.resume-control")
     @Published private(set) var macPointer: CGPoint?
     @Published private(set) var assistantPointer: CGPoint?
     private(set) var speechVoice = "marin"
@@ -91,7 +95,28 @@ final class PhoneLink: ObservableObject {
         didSet { UserDefaults.standard.set(replyOnMac, forKey: "doppiko.phone.reply-on-mac") }
     }
     @Published private(set) var spokenReply: Message?
-    private var waitingForPhoneSpeech: (baseline: Set<String>, expires: Date)?
+    private struct SpeechReceipt: Codable {
+        let baseline: Set<String>
+        let expires: Date
+    }
+    private static let receiptKey = "doppiko.phone.pending-mac-speech"
+    private var waitingForPhoneSpeech: SpeechReceipt? = UserDefaults.standard.data(forKey: receiptKey)
+        .flatMap { try? JSONDecoder().decode(SpeechReceipt.self, from: $0) } {
+        didSet {
+            UserDefaults.standard.set(waitingForPhoneSpeech.flatMap { try? JSONEncoder().encode($0) }, forKey: Self.receiptKey)
+        }
+    }
+
+    func acknowledgeSpeech(_ id: String) {
+        guard spokenReply?.id == id else { return }
+        waitingForPhoneSpeech = nil
+        spokenReply = nil
+    }
+
+    private func rememberControl(_ enabled: Bool) {
+        wantsManual = enabled
+        UserDefaults.standard.set(enabled, forKey: "doppiko.phone.resume-control")
+    }
 
     private func controllerIdentity() -> Curve25519.Signing.PrivateKey? {
         let query: [String: Any] = [kSecClass as String: kSecClassGenericPassword,
@@ -112,8 +137,10 @@ final class PhoneLink: ObservableObject {
         return SecItemAdd(item as CFDictionary, nil) == errSecSuccess ? key : nil
     }
 
-    func startManual() async {
-        guard connected, manualKey == nil, !manualStarting, controlBlocker == nil else { return }
+    func startManual(automatically: Bool = false) async {
+        guard foreground, screenVisible, connected, controlStateKnown, manualKey == nil,
+              !manualStarting, controlBlocker == nil else { return }
+        if !automatically { rememberControl(true) }
         manualError = nil
         manualStarting = true
         defer { manualStarting = false }
@@ -121,27 +148,34 @@ final class PhoneLink: ObservableObject {
         let local = Curve25519.KeyAgreement.PrivateKey()
         let bytes = local.publicKey.rawRepresentation
         do {
-            let response = try await exchange(["action": "control_begin", "commitment": Data(SHA256.hash(data: bytes)).base64EncodedString()])
+            let response = try await exchange(["action": "control_begin", "commitment": Data(SHA256.hash(data: bytes)).base64EncodedString()], timeoutSeconds: 4)
             guard response["ok"] as? Bool == true,
                   let encoded = response["key"] as? String, let remote = Data(base64Encoded: encoded) else {
                 controlBlocker = response["controlBlocker"] as? String
-                manualError = controlHelp ?? response["error"] as? String ?? PhoneCopy.text("Update Doppiko on Mac", "Обновите Doppiko на Mac")
+                if response["controlRetry"] as? Bool == true || automatically {
+                    nextControlAttempt = Date().addingTimeInterval(0.75)
+                } else {
+                    manualError = controlHelp ?? response["error"] as? String
+                }
                 return
             }
             let key = try controlKey(local, remote, transcript: bytes + remote)
             guard generation == manualGeneration, foreground else { return }
-            manualCode = controlCode(key)
+            if !automatically { manualCode = controlCode(key) }
             var proof = ["action": "control_reveal", "key": bytes.base64EncodedString()]
+            if automatically { proof["silent"] = "1" }
             if let signer = controllerIdentity() {
                 proof["identity"] = signer.publicKey.rawRepresentation.base64EncodedString()
                 let transcript = Data("Doppiko control identity v1".utf8) + bytes + remote
                 proof["signature"] = try signer.signature(for: transcript).base64EncodedString()
             }
-            let reveal = try await exchange(proof)
+            let reveal = try await exchange(proof, timeoutSeconds: 4)
             guard generation == manualGeneration, foreground else { return }
             guard reveal["ok"] as? Bool == true else {
                 resetManual()
-                manualError = reveal["error"] as? String
+                if reveal["controlApprovalRequired"] as? Bool == true { rememberControl(false) }
+                else if automatically { nextControlAttempt = Date().addingTimeInterval(0.75) }
+                else { manualError = reveal["error"] as? String }
                 return
             }
             manualKey = key
@@ -152,8 +186,10 @@ final class PhoneLink: ObservableObject {
                 }
             }
         } catch {
+            guard generation == manualGeneration else { return }
             resetManual()
-            manualError = PhoneCopy.text("Control link unavailable", "Управление недоступно")
+            nextControlAttempt = Date().addingTimeInterval(0.75)
+            await recoverTransport()
         }
     }
 
@@ -187,8 +223,7 @@ final class PhoneLink: ObservableObject {
                     guard result["ok"] as? Bool == true else {
                         resetManual()
                         controlBlocker = result["controlBlocker"] as? String
-                        manualError = result["error"] as? String ?? (controlHelp == nil
-                            ? PhoneCopy.text("The Mac control link was interrupted.", "Связь с управлением Mac прервалась.") : nil)
+                        if controlBlocker == nil { nextControlAttempt = Date().addingTimeInterval(0.35) }
                         return
                     }
                     manualActive = result["ready"] as? Bool == true
@@ -209,7 +244,9 @@ final class PhoneLink: ObservableObject {
         }
     }
 
-    func stopManual() {
+    func stopManual(preserveChoice: Bool = false) {
+        if !preserveChoice { rememberControl(false) }
+        manualError = nil
         if manualKey == nil { resetManual() }
         else { manualEvent("end") }
     }
@@ -280,7 +317,18 @@ final class PhoneLink: ObservableObject {
     }
     @Published private(set) var requestError: String?
 
-    func setScreenVisible(_ visible: Bool) { screenVisible = visible }
+    func setScreenVisible(_ visible: Bool) {
+        screenVisible = visible
+        if !visible { stopManual(preserveChoice: true) }
+        else { restoreControlIfNeeded() }
+    }
+
+    private func restoreControlIfNeeded() {
+        if supportsSilentControl && wantsManual && foreground && screenVisible && connected && controlStateKnown && controlBlocker == nil
+            && manualKey == nil && !manualStarting && Date() >= nextControlAttempt {
+            Task { await startManual(automatically: true) }
+        }
+    }
     private var standaloneVoiceHandler: ((Data) async -> Void)?
     private var audioRecorder: AVAudioRecorder?
     private var recordingURL: URL?
@@ -347,18 +395,21 @@ final class PhoneLink: ObservableObject {
             start()
             if connected { startPolling() }
         } else {
-            stopManual()
+            stopManual(preserveChoice: true)
+            controlStateKnown = false
             discoveryRecovery?.cancel(); discoveryRecovery = nil
             browser?.cancel(); browser = nil
             cancelRecording()
             // Keep observing a running task while iOS still schedules the app.
             // A later foreground handshake revalidates any suspended connection.
-            if !busy {
-                polling?.cancel(); polling = nil
-                connection?.cancel(); connection = nil
-                connected = false
-            }
+            if !busy && !sending && waitingForPhoneSpeech == nil { suspendTransport() }
         }
+    }
+
+    private func suspendTransport() {
+        polling?.cancel(); polling = nil
+        connection?.cancel(); connection = nil
+        connected = false
     }
 
     func connect(_ endpoint: NWEndpoint, code: String) async {
@@ -427,6 +478,10 @@ final class PhoneLink: ObservableObject {
             guard foreground, autoReconnectEnabled else { throw CancellationError() }
             let response = try await exchange(["action": "resume", "clientID": clientID, "token": token], timeoutSeconds: 3)
             guard foreground, autoReconnectEnabled, response["ok"] as? Bool == true else { throw LinkError.disconnected }
+            controlStateKnown = false
+            controlBlocker = nil
+            manualError = nil
+            lastStateSync = .distantPast
             paired = true; connected = true
             reconnectDelay = 0.5; reconnectAfter = .distantPast
             connectedName = response["name"] as? String ?? savedMacName
@@ -486,7 +541,7 @@ final class PhoneLink: ObservableObject {
             let older = Set(messages.map(\.id))
             let result = try await exchange(["action": "send", "text": text, "speaker": onMac ? "mac" : "phone"])
             if result["ok"] as? Bool == true {
-                waitingForPhoneSpeech = onMac ? nil : (older, Date().addingTimeInterval(150))
+                waitingForPhoneSpeech = onMac ? nil : .init(baseline: older, expires: Date().addingTimeInterval(86_400))
             }
             await refresh()
             if result["ok"] as? Bool != true {
@@ -504,7 +559,6 @@ final class PhoneLink: ObservableObject {
     }
 
     func selectChat(_ id: String?) async -> Bool {
-        waitingForPhoneSpeech = nil
         guard connected, supportsHistory, !busy, !sending, !listening else { return false }
         sending = true
         defer { sending = false }
@@ -536,6 +590,7 @@ final class PhoneLink: ObservableObject {
 
     func disconnect() {
         autoReconnectEnabled = false
+        rememberControl(false)
         UserDefaults.standard.set(true, forKey: "doppiko.phone.disconnected")
         closeTransport()
         connected = false; paired = false; connectedName = ""; screen = nil; screenAvailable = false
@@ -659,7 +714,7 @@ final class PhoneLink: ObservableObject {
             let result = try await exchange(["action": "voice", "audio": data.base64EncodedString(),
                                              "duration": String(duration), "speaker": onMac ? "mac" : "phone"])
             if result["ok"] as? Bool == true {
-                waitingForPhoneSpeech = onMac ? nil : (older, Date().addingTimeInterval(150))
+                waitingForPhoneSpeech = onMac ? nil : .init(baseline: older, expires: Date().addingTimeInterval(86_400))
             }
             await refresh()
             if result["ok"] as? Bool != true {
@@ -672,7 +727,7 @@ final class PhoneLink: ObservableObject {
     }
 
     private func pollState() async {
-        while !Task.isCancelled, paired, foreground || busy {
+        while !Task.isCancelled, paired, foreground || busy || waitingForPhoneSpeech != nil {
             if foreground && screenVisible && supportsScreenFrames && connected && Date().timeIntervalSince(lastStateSync) < 0.65 {
                 await refreshFrame()
             } else {
@@ -712,6 +767,9 @@ final class PhoneLink: ObservableObject {
             supportsScreenFrames = value["screenFrames"] as? Bool ?? false
             let blocker = (value["controlBlocker"] as? String).flatMap { $0.isEmpty ? nil : $0 }
             if controlBlocker != blocker { controlBlocker = blocker }
+            supportsSilentControl = value["controlResume"] as? Bool == true
+            if !controlStateKnown { controlStateKnown = true }
+            restoreControlIfNeeded()
             speechVoice = value["speechVoice"] as? String ?? "marin"
             if let history = value["chats"] as? [[String: String]], let selection = value["chatID"] as? String {
                 supportsHistory = true
@@ -735,12 +793,12 @@ final class PhoneLink: ObservableObject {
                 }
             }
             if let pending = waitingForPhoneSpeech {
-                if pending.expires < Date() || requestError != nil {
+                if pending.expires < Date() {
                     waitingForPhoneSpeech = nil
                 } else if !busy, let reply = messages.last, reply.role == "assistant",
                           !pending.baseline.contains(reply.id), messages.contains(where: { $0.role == "user" && !pending.baseline.contains($0.id) }) {
-                    waitingForPhoneSpeech = nil
-                    spokenReply = reply
+                    if (value["error"] as? String ?? "").isEmpty { spokenReply = reply }
+                    else { waitingForPhoneSpeech = nil }
                 }
             }
             applyScreen(value)
@@ -773,6 +831,9 @@ final class PhoneLink: ObservableObject {
     private func recoverTransport() async {
         guard autoReconnectEnabled, foreground, !connecting, !Task.isCancelled else { return }
         connected = false
+        controlStateKnown = false
+        controlBlocker = nil
+        manualError = nil
         resetManual()
         connection?.cancel(); connection = nil
         if let endpoint = lastEndpoint ?? savedEndpoint {

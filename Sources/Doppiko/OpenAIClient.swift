@@ -975,7 +975,7 @@ final class OpenAIClient {
                     onTranscript: (@MainActor (String) -> Void)? = nil) async throws -> String {
         let diagnosticID = UUID()
         transcriptionDiagnosticID = diagnosticID
-        let useStream = onTranscript != nil && durationSeconds > 8
+        let useStream = onTranscript != nil
         var diagnostic: [String: Any] = ["time": Date().timeIntervalSince1970, "phase": "starting", "attempt": 1,
             "httpstatus": 0, "contentType": useStream ? "text/event-stream" : "application/json",
             "lines": 0, "events": 0, "complete": false, "errorCode": 0, "audioBytes": data.count,

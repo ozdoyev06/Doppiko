@@ -25,6 +25,7 @@ targets:
     platform: iOS
     sources:
       - Sources/DoppikoPhone
+      - ../Sources/Doppiko/ChatPresentation.swift
       - Assets.xcassets
       - Resources
     dependencies:
@@ -39,13 +40,14 @@ targets:
         PRODUCT_BUNDLE_IDENTIFIER: app.doppiko.phone
         TARGETED_DEVICE_FAMILY: "1"
         MARKETING_VERSION: "0.1.0"
-        CURRENT_PROJECT_VERSION: "14"
+        CURRENT_PROJECT_VERSION: "15"
   DoppikoPhoneWidgets:
     type: app-extension
     platform: iOS
     sources:
       - Sources/DoppikoPhoneWidgets
       - Sources/DoppikoPhone/Shared
+      - Assets.xcassets
     settings:
       base:
         APPLICATION_EXTENSION_API_ONLY: YES
@@ -56,4 +58,4 @@ targets:
         SKIP_INSTALL: YES
         TARGETED_DEVICE_FAMILY: "1"
         MARKETING_VERSION: "0.1.0"
-        CURRENT_PROJECT_VERSION: "14"
+        CURRENT_PROJECT_VERSION: "15"

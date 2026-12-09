@@ -93,9 +93,14 @@ final class MacPhoneBridge: ObservableObject {
         }
         let denied: [String: Any] = ["ok": false, "error": model.ui("The control session is unavailable. Choose Take control to reconnect.", "Сеанс недоступен. Нажмите «Взять управление», чтобы подключиться снова.")]
         if action == "control_begin" {
-            guard control == nil,
-                  let value = request["commitment"] as? String,
+            guard let value = request["commitment"] as? String,
                   let commitment = Data(base64Encoded: value), commitment.count == 32 else { return denied }
+            if let existing = control {
+                guard existing.owner == id || existing.expires <= Date() else {
+                    return ["ok": false, "controlRetry": true]
+                }
+                endControl()
+            }
             let session = ControlSession(owner: id, commitment: commitment)
             control = session
             controlWatchdog = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak self] _ in
@@ -127,6 +132,10 @@ final class MacPhoneBridge: ObservableObject {
                 session.expires = Date().addingTimeInterval(4)
                 control = session
                 return ["ok": true]
+            }
+            if request["silent"] as? String == "1" {
+                endControl()
+                return ["ok": false, "controlApprovalRequired": true]
             }
             guard let window = NSApp.keyWindow, window.isVisible, window.attachedSheet == nil else {
                 endControl()
@@ -494,7 +503,7 @@ final class MacPhoneBridge: ObservableObject {
             var response: [String: Any] = ["ok": true, "screenFrames": true, "busy": model.isBusy, "status": model.taskDetail,
                                             "streaming": model.streamingReply, "messages": messages,
                                             "transcript": model.transcriptPreview, "speechVoice": model.profile.voice,
-                                            "controlBlocker": controlBlocker ?? "", "error": model.lastError ?? ""]
+                                            "controlBlocker": controlBlocker ?? "", "controlResume": true, "error": model.lastError ?? ""]
             let image = (request["screen"] as? String) == "0" ? nil : model.capturePhoneScreen(primary: control?.owner == id)
             addScreen(image, to: &response, for: id)
             let dateFormatter = ISO8601DateFormatter()

@@ -192,6 +192,8 @@ struct ChatComposer: View {
                 .strokeBorder(DoppikoTheme.accent.opacity(inputFocused || recording ? 0.9 : 0.45))
                 .allowsHitTesting(false)
         }
+        .padding(4)
+        .background(VioletComposerArtwork(active: inputFocused || recording))
         .frame(maxWidth: compact ? .infinity : 560)
         .animation(reduceMotion || model.reducedMotion ? nil : .spring(response: 0.4, dampingFraction: 0.78), value: expanded)
         .padding(.horizontal, compact ? 16 : 0).padding(.bottom, compact ? 15 : 0)
@@ -212,7 +214,7 @@ private struct StreamingAssistantRow: View {
                 DoppikoCursorMark(size: 12, reducedMotion: true)
                 Spacer(minLength: 0)
             }
-            Text(text + " ▏").font(DoppikoTheme.font(14)).lineSpacing(5)
+            Text(ChatPresentation.text(text) + AttributedString(" ▏")).font(DoppikoTheme.font(14)).lineSpacing(5)
                 .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -233,7 +235,7 @@ struct MessageBubble: View {
             if message.role == .user {
                 HStack {
                     Spacer(minLength: 36)
-                    Text(message.text).font(DoppikoTheme.font(14)).lineSpacing(4)
+                    Text(ChatPresentation.text(message.text)).font(DoppikoTheme.font(14)).lineSpacing(4)
                         .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
                         .padding(.horizontal, 16).padding(.vertical, 12)
                         .background(DoppikoTheme.ink.opacity(0.075), in: RoundedRectangle(cornerRadius: 19, style: .continuous))
@@ -244,7 +246,7 @@ struct MessageBubble: View {
                         DoppikoCursorMark(size: 12)
                         Spacer(minLength: 0)
                     }
-                    Text(AICitation.attributedText(message.text, citations: message.citations))
+                    Text(message.citations.isEmpty ? ChatPresentation.text(message.text) : AICitation.attributedText(message.text, citations: message.citations))
                         .font(DoppikoTheme.font(14)).lineSpacing(5)
                         .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
                     HStack(alignment: .center, spacing: 8) {

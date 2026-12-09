@@ -5,6 +5,19 @@ import WidgetKit
 private let accent = Color(red: 163 / 255, green: 178 / 255, blue: 1)
 private let canvas = Color(red: 11 / 255, green: 12 / 255, blue: 15 / 255)
 
+private struct CursorMark: View {
+    let size: CGFloat
+    var done = false
+    var body: some View {
+        Image("GlassFold").resizable().scaledToFit()
+            .frame(width: size, height: size)
+            .scaleEffect(done ? 0.86 : 1)
+            .opacity(done ? 0.7 : 1)
+            .animation(.spring(response: 0.32, dampingFraction: 0.74), value: done)
+            .accessibilityHidden(true)
+    }
+}
+
 private func label(_ english: String, _ russian: String) -> String {
     Locale.preferredLanguages.first?.hasPrefix("ru") == true ? russian : english
 }
@@ -58,7 +71,10 @@ private struct ShortcutFace: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
             default:
                 VStack(alignment: .leading, spacing: 10) {
-                    Text("Doppiko").font(.headline).foregroundStyle(.white)
+                    HStack(spacing: 6) {
+                        CursorMark(size: 21)
+                        Text("Doppiko").font(.headline).foregroundStyle(.white)
+                    }
                     Spacer(minLength: 0)
                     Image(systemName: destination.icon).font(.title2.weight(.light))
                         .foregroundStyle(accent).widgetAccentable()
@@ -98,7 +114,10 @@ private struct ShortcutsWidget: Widget {
     var body: some WidgetConfiguration {
         StaticConfiguration(kind: "DoppikoShortcuts", provider: ShortcutsTimeline()) { _ in
             VStack(alignment: .leading, spacing: 14) {
-                Text("Doppiko").font(.headline)
+                HStack(spacing: 7) {
+                    CursorMark(size: 22)
+                    Text("Doppiko").font(.headline)
+                }
                 HStack(spacing: 8) {
                     ForEach(Destination.allCases) { destination in
                         Link(destination: destination.url) {
@@ -126,9 +145,7 @@ private struct MacTaskWidget: Widget {
     var body: some WidgetConfiguration {
         ActivityConfiguration(for: MacTaskActivity.self) { context in
             HStack(spacing: 12) {
-                Image(systemName: context.state.complete ? "checkmark.circle" : "display")
-                    .contentTransition(.symbolEffect(.replace))
-                    .font(.title2).foregroundStyle(accent)
+                CursorMark(size: 37, done: context.state.complete)
                 VStack(alignment: .leading, spacing: 4) {
                     Text("Doppiko · Mac").font(.headline)
                     status(context).font(.caption)
@@ -143,18 +160,18 @@ private struct MacTaskWidget: Widget {
         } dynamicIsland: { context in
             DynamicIsland {
                 DynamicIslandExpandedRegion(.leading) {
-                    Label("Doppiko", systemImage: "display").foregroundStyle(accent)
+                    HStack(spacing: 6) { CursorMark(size: 24, done: context.state.complete); Text("Doppiko") }
                 }
                 DynamicIslandExpandedRegion(.trailing) {
                     if !context.state.complete { timer(context).font(.subheadline) }
                 }
                 DynamicIslandExpandedRegion(.bottom) { status(context) }
             } compactLeading: {
-                Image(systemName: context.state.complete ? "checkmark" : "display").foregroundStyle(accent)
+                CursorMark(size: 17, done: context.state.complete)
             } compactTrailing: {
                 if !context.state.complete { timer(context).font(.caption).frame(width: 46) }
             } minimal: {
-                Image(systemName: context.state.complete ? "checkmark" : "display").foregroundStyle(accent)
+                CursorMark(size: 17, done: context.state.complete)
             }
             .widgetURL(Destination.mac.url)
             .keylineTint(accent)
