@@ -3,7 +3,6 @@ import Network
 import UIKit
 import AVFoundation
 import Security
-import NaturalLanguage
 
 @main
 struct DoppikoPhoneApp: App {
@@ -21,7 +20,7 @@ struct DoppikoPhoneApp: App {
     @State private var keyDraft = ""
     @State private var showsKeyEditor = false
     @StateObject private var phoneChat = StandalonePhoneChat()
-    @State private var speech = AVSpeechSynthesizer()
+    @StateObject private var speech = PhoneSpeech()
     @FocusState private var phoneFocused: Bool
     @State private var section: SectionTab = .chat
     @AppStorage("doppiko.phone.introduction.v1") private var introduced = false
@@ -29,6 +28,8 @@ struct DoppikoPhoneApp: App {
 
     private enum SectionTab: Hashable { case chat, mac, settings }
     @State private var showHistory = false
+    @State private var copiedMessage: String?
+    @State private var copyFeedback: Task<Void, Never>?
     @State private var showDevices = false
     @FocusState private var inputFocused: Bool
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -57,7 +58,7 @@ struct DoppikoPhoneApp: App {
                                     }
                                     if useMacChat && link.paired {
                                         connectedContent.simultaneousGesture(TapGesture().onEnded { inputFocused = false })
-                                        composer
+                                        composer(mosaic: macChatEmpty)
                                     } else {
                                         standaloneChat
                                     }
@@ -69,13 +70,13 @@ struct DoppikoPhoneApp: App {
                                 if link.paired && useMacChat {
                                     ToolbarItem(placement: .topBarLeading) {
                                         Button { inputFocused = false; showHistory = true } label: {
-                                            Label(PhoneCopy.text("History", "История"), systemImage: "clock")
+                                            Label(PhoneCopy.text("History", "История"), systemImage: "clock.arrow.circlepath")
                                         }
                                     }
                                 }
                             }
                         }
-                        .tabItem { Label(PhoneCopy.text("Chat", "Чат"), systemImage: "bubble.left") }.tag(SectionTab.chat)
+                        .tabItem { Label(PhoneCopy.text("Chat", "Чат"), systemImage: "text.bubble") }.tag(SectionTab.chat)
 
                         NavigationStack {
                             if link.paired {
@@ -98,17 +99,37 @@ struct DoppikoPhoneApp: App {
                                         Button(PhoneCopy.text("Disconnect", "Отключить"), role: .destructive) { link.disconnect() }
                                     }
                                 }
-                                Section(PhoneCopy.text("Assistant", "Ассистент")) {
+                                if link.paired {
+                                    Section(PhoneCopy.text("Mac access", "Доступ к Mac")) {
+                                        if let help = link.controlHelp {
+                                            Label(help, systemImage: "lock")
+                                        } else {
+                                            Label(link.connected ? PhoneCopy.text("Control available", "Управление доступно")
+                                                  : PhoneCopy.text("Mac offline", "Mac не в сети"),
+                                                  systemImage: link.connected ? "lock.open" : "wifi.slash")
+                                        }
+                                    }
+                                }
+                                Section {
                                     Toggle(PhoneCopy.text("Play Mac replies on Mac", "Озвучивать ответы на Mac"), isOn: $link.replyOnMac)
                                     Button { showsKeyEditor = true } label: {
                                         Label(PhoneCopy.text("OpenAI key on iPhone", "Ключ OpenAI на iPhone"), systemImage: "key")
                                     }
                                     if phoneChat.hasKey {
-                                        Button(PhoneCopy.text("Remove iPhone key", "Удалить ключ с iPhone"), role: .destructive) { phoneChat.removeKey() }
+                                        Button(PhoneCopy.text("Remove iPhone key", "Удалить ключ с iPhone"), role: .destructive) {
+                                            speech.stop()
+                                            phoneChat.removeKey()
+                                        }
                                     }
                                     Button(PhoneCopy.text("Show introduction", "Показать знакомство")) { introPage = 0; introduced = false }
+                                } header: {
+                                    Text(PhoneCopy.text("Assistant", "Ассистент"))
+                                } footer: {
+                                    Text(PhoneCopy.text("iPhone playback uses an AI-generated OpenAI voice.", "На iPhone звучит синтезированный голос OpenAI."))
                                 }
                             }
+                            .scrollContentBackground(.hidden)
+                            .background(PhoneTheme.canvas.ignoresSafeArea())
                             .navigationTitle(PhoneCopy.text("Settings", "Настройки"))
                         }
                         .tabItem { Label(PhoneCopy.text("Settings", "Настройки"), systemImage: "slider.horizontal.3") }.tag(SectionTab.settings)
@@ -126,7 +147,17 @@ struct DoppikoPhoneApp: App {
             }
             .preferredColorScheme(.dark)
             .onChange(of: link.spokenReply?.id) { _, _ in
-                if let reply = link.spokenReply { speakOnPhone(reply.text) }
+                if let reply = link.spokenReply { speakOnPhone(reply.text, id: reply.id, voice: link.speechVoice) }
+            }
+            .alert(PhoneCopy.text("OpenAI voice", "Озвучка OpenAI"), isPresented: Binding(
+                get: { speech.error != nil }, set: { if !$0 { speech.error = nil } }
+            )) {
+                if !phoneChat.hasKey {
+                    Button(PhoneCopy.text("Add key", "Добавить ключ")) { showsKeyEditor = true }
+                }
+                Button(PhoneCopy.text("OK", "ОК"), role: .cancel) {}
+            } message: {
+                Text(speech.error ?? "")
             }
             .alert(PhoneCopy.text("OpenAI key", "Ключ OpenAI"), isPresented: $showsKeyEditor) {
                 SecureField("sk-…", text: $keyDraft).textInputAutocapitalization(.never)
@@ -151,7 +182,10 @@ struct DoppikoPhoneApp: App {
                 updateScreenSubscription()
             }
             .task { link.start() }
-            .onChange(of: scenePhase) { _, phase in link.setForeground(phase == .active) }
+            .onChange(of: scenePhase) { _, phase in
+                link.setForeground(phase == .active)
+                if phase == .background { speech.stop() }
+            }
 
         }
     }
@@ -172,7 +206,7 @@ struct DoppikoPhoneApp: App {
                 ForEach(link.chats) { chat in
                     Button { selectChat(chat.id) } label: {
                         HStack(spacing: 12) {
-                            Image(systemName: "bubble.left").foregroundStyle(.secondary)
+                            Image(systemName: "text.bubble").foregroundStyle(.secondary)
                             VStack(alignment: .leading, spacing: 4) {
                                 Text(chat.title).lineLimit(2)
                                 if let date = chat.date {
@@ -267,7 +301,8 @@ struct DoppikoPhoneApp: App {
         ZStack(alignment: .top) {
             PhoneTheme.canvas.ignoresSafeArea()
             if let frame = link.screen {
-                PhoneScreenViewport(image: frame, controlling: link.manualActive) { kind, point, delta in
+                PhoneScreenViewport(image: frame, controlling: link.manualActive, paused: link.manualPaused,
+                                    macPointer: link.macPointer, assistantPointer: link.assistantPointer) { kind, point, delta in
                     link.manualEvent(kind, x: point.x, y: point.y, delta: delta)
                 }
                     .ignoresSafeArea(edges: expanded ? .all : [])
@@ -316,7 +351,7 @@ struct DoppikoPhoneApp: App {
                         .background(.thinMaterial, in: Circle())
                 }
                 .buttonStyle(.plain)
-                .disabled(!link.connected || link.busy)
+                .disabled(!link.connected || link.controlBlocker != nil)
                 Button { inputFocused = false; fullScreen.toggle() } label: {
                     Label(expanded ? PhoneCopy.text("Close full screen", "Выйти из полноэкранного режима") : PhoneCopy.text("Full screen", "Во весь экран"),
                           systemImage: expanded ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right")
@@ -335,12 +370,16 @@ struct DoppikoPhoneApp: App {
                             .font(.caption)
                     }.padding(12).background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12))
                 }
-                if let error = link.manualError, !link.manualActive {
-                    Text(error).font(.caption).multilineTextAlignment(.center)
-                        .padding(8).background(.regularMaterial, in: RoundedRectangle(cornerRadius: 8))
+                if let note = link.controlHelp ?? link.manualError {
+                    Label(note, systemImage: "lock").font(.caption)
+                        .padding(10).background(.regularMaterial, in: RoundedRectangle(cornerRadius: 8))
+                        .padding(.horizontal, 14)
+                } else if link.manualPaused {
+                    Label(PhoneCopy.text("Doppiko is using Mac controls", "Doppiko управляет Mac"), systemImage: "pause.circle")
+                        .font(.caption).padding(8).background(.regularMaterial, in: Capsule())
                 }
                 if link.manualActive && remoteKeyboard { macKeyboard }
-                else { composer }
+                else { composer() }
             }.padding(.bottom, 4)
         }
     }
@@ -394,18 +433,17 @@ struct DoppikoPhoneApp: App {
                     LazyVStack(alignment: .leading, spacing: 12) {
                         if phoneChat.messages.isEmpty {
                             VStack(alignment: .leading, spacing: 16) {
-                                mark(48)
-                                Text(PhoneCopy.text("How can I help?", "Чем помочь?"))
-                                    .font(.system(.largeTitle, design: .serif))
+                                chatWelcome
                                 if !phoneChat.hasKey {
                                     Button { showsKeyEditor = true } label: {
                                         Label(PhoneCopy.text("Add OpenAI key", "Добавить ключ OpenAI"), systemImage: "key")
-                                    }.buttonStyle(.bordered)
+                                    }.buttonStyle(.plain).font(.system(size: 12))
+                                        .foregroundStyle(PhoneTheme.muted)
                                 }
                             }.frame(maxWidth: .infinity, alignment: .leading).padding(.top, 38)
                         }
                         ForEach(phoneChat.messages) { message in
-                            messageBubble(message.role, message.text).id(message.id)
+                            messageBubble(message.role, message.text, id: message.id.uuidString).id(message.id)
                         }
                         if phoneChat.busy {
                             ShiningLabel(title: PhoneCopy.text("Thinking…", "Думаю…")).font(.footnote)
@@ -425,23 +463,25 @@ struct DoppikoPhoneApp: App {
                     if busy { proxy.scrollTo("phone-thinking", anchor: .bottom) }
                 }
             }
-            HStack(spacing: 10) {
-                TextField(PhoneCopy.text("Ask Doppiko…", "Напишите задачу…"), text: $phoneDraft, axis: .vertical)
-                    .lineLimit(1...5).focused($phoneFocused)
-                Button {
-                    guard phoneChat.hasKey else { showsKeyEditor = true; return }
-                    let text = phoneDraft.trimmingCharacters(in: .whitespacesAndNewlines)
-                    guard !text.isEmpty else { return }
-                    phoneDraft = ""
-                    phoneFocused = false
-                    Task { await phoneChat.send(text) }
-                } label: {
-                    Label(PhoneCopy.text("Send message", "Отправить сообщение"), systemImage: "arrow.up")
-                        .labelStyle(.iconOnly).frame(width: 42, height: 42)
-                }.buttonStyle(.bordered).disabled(phoneChat.busy || phoneDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            let text = phoneDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+            let expanded = phoneChat.messages.isEmpty || phoneFocused || !text.isEmpty
+            composerShell(focused: phoneFocused, expanded: expanded, mosaic: phoneChat.messages.isEmpty) {
+                HStack(alignment: .bottom, spacing: 8) {
+                    TextField(PhoneCopy.text("Ask Doppiko…", "Напишите задачу…"), text: $phoneDraft, axis: .vertical)
+                        .font(.system(size: 14)).textFieldStyle(.plain).tint(PhoneTheme.accent)
+                        .lineLimit(expanded ? 2...6 : 1...6).focused($phoneFocused)
+                        .padding(.vertical, 8)
+                    composerAction(symbol: "arrow.up", label: PhoneCopy.text("Send message", "Отправить сообщение")) {
+                        guard phoneChat.hasKey else { showsKeyEditor = true; return }
+                        speech.stop()
+                        phoneDraft = ""
+                        phoneFocused = false
+                        Task { await phoneChat.send(text) }
+                    }
+                    .disabled(phoneChat.busy || text.isEmpty)
+                }
+                .padding(.leading, 14).padding(.trailing, 3).padding(.vertical, 2)
             }
-            .padding(10).background(PhoneTheme.card, in: RoundedRectangle(cornerRadius: 8))
-            .padding(.horizontal, 14).padding(.bottom, 8)
         }
     }
 
@@ -519,10 +559,22 @@ struct DoppikoPhoneApp: App {
         pairingTarget = PairingSelection(endpoint: endpoint)
     }
 
+    private var macChatEmpty: Bool {
+        !link.messages.contains(where: { $0.role == "user" }) && link.streaming.isEmpty
+    }
+
+    private var chatWelcome: some View {
+        VStack(alignment: .leading, spacing: 18) {
+            mark(66)
+            Text(PhoneCopy.text("How can I help?", "Чем помочь?"))
+                .font(.system(size: 38, weight: .regular, design: .serif)).tracking(-1)
+                .accessibilityAddTraits(.isHeader)
+        }
+    }
+
     private var connectedContent: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 7) {
-                Circle().fill(link.busy ? Color.orange : Color.green).frame(width: 6, height: 6)
                 ShiningLabel(title: link.requestError ?? link.status, active: link.busy && link.requestError == nil).font(.system(size: 12, weight: .medium))
                     .foregroundStyle(.white.opacity(0.76)).lineLimit(3)
                 Spacer(minLength: 4)
@@ -540,11 +592,9 @@ struct DoppikoPhoneApp: App {
             ScrollViewReader { proxy in
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 14) {
-                        if !link.messages.contains(where: { $0.role == "user" }) && link.streaming.isEmpty {
+                        if macChatEmpty {
                             VStack(alignment: .leading, spacing: 18) {
-                                mark(66)
-                                Text(PhoneCopy.text("How can I help?", "Чем помочь?"))
-                                    .font(.system(size: 38, weight: .regular, design: .serif)).tracking(-1)
+                                chatWelcome
                                 ForEach([PhoneCopy.text("Explain my screen", "Объясни экран"),
                                          PhoneCopy.text("Compare two items", "Сравни два объекта"),
                                          PhoneCopy.text("Help me draw", "Помоги с рисунком")], id: \.self) { title in
@@ -556,9 +606,9 @@ struct DoppikoPhoneApp: App {
                             }.padding(.top, 35)
                         }
                         ForEach(link.messages.contains(where: { $0.role == "user" }) ? Array(link.messages.suffix(36)) : []) { message in
-                            messageBubble(message.role, message.text).id(message.id)
+                            messageBubble(message.role, message.text, id: message.id, voice: link.speechVoice).id(message.id)
                         }
-                        if !link.streaming.isEmpty { messageBubble("assistant", link.streaming).id("streaming-message") }
+                        if !link.streaming.isEmpty { messageBubble("assistant", link.streaming, id: nil).id("streaming-message") }
                     }.padding(.horizontal, 18).padding(.vertical, 12)
                 }
                 .scrollIndicators(.hidden)
@@ -577,131 +627,145 @@ struct DoppikoPhoneApp: App {
         .padding(.top, 6).frame(maxHeight: .infinity, alignment: .top)
     }
 
-    private func messageBubble(_ role: String, _ text: String) -> some View {
-        HStack {
-            if role == "user" { Spacer(minLength: 35) }
-            VStack(alignment: .leading, spacing: 4) {
-                Text(text).font(.system(size: 15)).foregroundStyle(PhoneTheme.ink).lineSpacing(4)
-                    .textSelection(.enabled)
-                    .padding(.horizontal, 14).padding(.vertical, 11)
-                    .background(role == "user" ? .white.opacity(0.12) : .clear,
-                                in: RoundedRectangle(cornerRadius: 8))
-                HStack(spacing: 4) {
-                    Button { UIPasteboard.general.string = text } label: {
-                        Label(PhoneCopy.text("Copy", "Копировать"), systemImage: "doc.on.doc")
-                            .labelStyle(.iconOnly).frame(width: 40, height: 34)
-                    }
-                    if role != "user" {
-                        Button { playMessage(text) } label: {
-                            Label(PhoneCopy.text("Read aloud", "Озвучить"), systemImage: "speaker.wave.2")
-                                .labelStyle(.iconOnly).frame(width: 40, height: 34)
+    private func messageBubble(_ role: String, _ text: String, id: String?, voice: String = "marin") -> some View {
+        let isUser = role == "user"
+        return VStack(alignment: isUser ? .trailing : .leading, spacing: 3) {
+            if !isUser { mark(12).padding(.bottom, 5) }
+            Text(text).font(.system(size: 14)).lineSpacing(isUser ? 4 : 5)
+                .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+                .padding(.horizontal, isUser ? 16 : 0).padding(.vertical, isUser ? 12 : 0)
+                .background(isUser ? PhoneTheme.ink.opacity(0.075) : .clear,
+                            in: RoundedRectangle(cornerRadius: 19))
+            if let id {
+                HStack(spacing: 2) {
+                    Button {
+                        UIPasteboard.general.string = text
+                        copiedMessage = id
+                        copyFeedback?.cancel()
+                        copyFeedback = Task {
+                            do { try await Task.sleep(for: .milliseconds(1500)); copiedMessage = nil }
+                            catch { }
                         }
+                    } label: {
+                        Image(systemName: copiedMessage == id ? "checkmark" : "doc.on.doc")
+                            .contentTransition(.symbolEffect(.replace))
+                            .frame(width: 44, height: 44)
                     }
-                }.buttonStyle(.plain).font(.system(size: 13)).foregroundStyle(.secondary)
+                    .accessibilityLabel(copiedMessage == id ? PhoneCopy.text("Copied", "Скопировано") : PhoneCopy.text("Copy", "Копировать"))
+                    if !isUser {
+                        Button {
+                            if speech.activeID == id { speech.stop() }
+                            else { speakOnPhone(text, id: id, voice: voice) }
+                        } label: {
+                            Image(systemName: speech.activeID == id ? "stop.fill" : "waveform")
+                                .contentTransition(.symbolEffect(.replace))
+                                .frame(width: 44, height: 44)
+                        }
+                        .accessibilityLabel(speech.activeID == id ? PhoneCopy.text("Stop playing", "Остановить озвучку") : PhoneCopy.text("Read aloud", "Озвучить"))
+                        .disabled(link.listening)
+                    }
+                }.buttonStyle(.plain).font(.system(size: 15)).foregroundStyle(PhoneTheme.muted)
             }
-            if role != "user" { Spacer(minLength: 28) }
         }
+        .padding(.leading, isUser ? 34 : 0)
+        .frame(maxWidth: .infinity, alignment: isUser ? .trailing : .leading)
+        .foregroundStyle(PhoneTheme.ink)
     }
 
-    private func playMessage(_ text: String) {
-        if speech.isSpeaking {
-            speech.stopSpeaking(at: .immediate)
-            return
-        }
-        speakOnPhone(text)
+    private func speakOnPhone(_ text: String, id: String, voice: String) {
+        speech.play(text, id: id, voice: voice, key: StandalonePhoneChat.apiKey())
     }
 
-    private func speakOnPhone(_ text: String) {
-        speech.stopSpeaking(at: .immediate)
-        let utterance = AVSpeechUtterance(string: text)
-        if let language = NLLanguageRecognizer.dominantLanguage(for: text) {
-            utterance.voice = AVSpeechSynthesisVoice(language: language.rawValue)
-        }
-        speech.speak(utterance)
+    private func toggleMacRecording() async {
+        if !link.listening { speech.stop() }
+        await link.toggleListening()
     }
 
-    private var composer: some View {
+    private func composer(mosaic: Bool = false) -> some View {
         let text = request.trimmingCharacters(in: .whitespacesAndNewlines)
-        let expanded = inputFocused || !text.isEmpty || link.listening
+        let expanded = mosaic || inputFocused || !text.isEmpty || link.listening
         let symbol = link.listening || link.busy ? "stop.fill" : text.isEmpty ? "mic" : "arrow.up"
         let label = link.listening ? PhoneCopy.text("Send recording", "Отправить запись")
             : link.busy ? PhoneCopy.text("Stop task", "Остановить задачу")
             : text.isEmpty ? PhoneCopy.text("Start recording", "Начать запись")
             : PhoneCopy.text("Send message", "Отправить сообщение")
 
-        return VStack(alignment: .leading, spacing: 0) {
-            if !link.transcriptPreview.isEmpty {
-                Text(link.transcriptPreview).font(.caption).foregroundStyle(.secondary)
-                    .lineLimit(1).padding(.horizontal, 16).padding(.top, 8)
-            }
-            HStack(alignment: .bottom, spacing: 8) {
-                if link.listening {
-                    HStack(spacing: 4) {
-                        ForEach(Array([0.45, 0.72, 1.0, 0.72, 0.45].enumerated()), id: \.offset) { _, weight in
-                            Capsule().fill(PhoneTheme.accent)
-                                .frame(width: 3, height: 5 + link.microphoneLevel * weight * 20)
+        return composerShell(focused: inputFocused, expanded: expanded, mosaic: mosaic) {
+            VStack(alignment: .leading, spacing: 0) {
+                if !link.transcriptPreview.isEmpty {
+                    Text(link.transcriptPreview).font(.caption).foregroundStyle(PhoneTheme.muted)
+                        .lineLimit(1).padding(.horizontal, 14).padding(.top, 8)
+                }
+                HStack(alignment: .bottom, spacing: 8) {
+                    if link.listening {
+                        HStack(spacing: 4) {
+                            ForEach(Array([0.45, 0.72, 1.0, 0.72, 0.45].enumerated()), id: \.offset) { _, weight in
+                                Capsule().fill(PhoneTheme.accent)
+                                    .frame(width: 3, height: 5 + link.microphoneLevel * weight * 20)
+                            }
+                        }
+                        .frame(height: 44)
+                        .animation(reduceMotion ? nil : .easeOut(duration: 0.08), value: link.microphoneLevel)
+                        .accessibilityLabel(PhoneCopy.text("Microphone active", "Микрофон включён"))
+                    } else {
+                        composerField
+                            .lineLimit(expanded ? 2...6 : 1...6)
+                            .padding(.vertical, 8)
+                    }
+                    Spacer(minLength: 0)
+                    composerAction(symbol: symbol, label: label) {
+                        inputFocused = false
+                        Task {
+                            if link.listening { await toggleMacRecording() }
+                            else if link.busy { await link.stopTask() }
+                            else if text.isEmpty { await toggleMacRecording() }
+                            else if await link.send(text), request.trimmingCharacters(in: .whitespacesAndNewlines) == text { request = "" }
                         }
                     }
-                    .frame(height: 40)
-                    .animation(reduceMotion ? nil : .easeOut(duration: 0.08), value: link.microphoneLevel)
-                    .accessibilityLabel(PhoneCopy.text("Microphone active", "Микрофон включён"))
-                } else {
-                    composerField
-                        .lineLimit(expanded ? 3...7 : 1...1)
-                        .padding(.vertical, expanded ? 10 : 12)
+                    .disabled(!link.connected || link.sending)
                 }
-                Spacer(minLength: 0)
-                if !text.isEmpty && !link.listening && !link.busy {
-                    Button {
-                        inputFocused = false
-                        Task { await link.toggleListening() }
-                    } label: {
-                        Label(PhoneCopy.text("Record voice", "Записать голос"), systemImage: "mic")
-                            .labelStyle(.iconOnly).frame(width: 38, height: 44)
-                    }.buttonStyle(.plain).disabled(!link.connected || link.sending)
-                }
-                Button {
-                    Task {
-                        inputFocused = false
-                        if link.listening { await link.toggleListening() }
-                        else if link.busy { await link.stopTask() }
-                        else if text.isEmpty { await link.toggleListening() }
-                        else if await link.send(text), request.trimmingCharacters(in: .whitespacesAndNewlines) == text {
-                            request = ""
-                            inputFocused = false
-                        }
-                    }
-                } label: {
-                    Image(systemName: symbol).font(.system(size: 13, weight: .semibold))
-                        .contentTransition(.symbolEffect(.replace))
-                        .frame(width: 32, height: 32)
-                        .foregroundStyle(.black)
-                        .background(PhoneTheme.ink, in: RoundedRectangle(cornerRadius: 3))
-                        .frame(width: 44, height: 44)
-                        .contentShape(Circle())
-                }
-                .buttonStyle(.plain)
-                .disabled(!link.connected || link.sending)
-                .accessibilityLabel(label)
+                .padding(.leading, 14).padding(.trailing, 3).padding(.vertical, 2)
             }
-            .padding(.leading, 16).padding(.trailing, 3).padding(.vertical, 2)
         }
-        .background(PhoneTheme.card, in: RoundedRectangle(cornerRadius: 8))
-        .overlay {
-            RoundedRectangle(cornerRadius: 8)
-                .strokeBorder(inputFocused ? PhoneTheme.accent : .white.opacity(0.14))
-                .allowsHitTesting(false)
+    }
+
+    private func composerShell<Content: View>(focused: Bool, expanded: Bool, mosaic: Bool,
+                                               @ViewBuilder content: () -> Content) -> some View {
+        content()
+            .background(PhoneTheme.card, in: RoundedRectangle(cornerRadius: 8))
+            .overlay {
+                RoundedRectangle(cornerRadius: 8)
+                    .strokeBorder(focused ? PhoneTheme.accent : PhoneTheme.line)
+                    .allowsHitTesting(false)
+            }
+            .padding(mosaic ? 14 : 0)
+            .background {
+                if mosaic { PhoneMosaic().clipShape(RoundedRectangle(cornerRadius: 8)) }
+            }
+            .frame(maxWidth: 560)
+            .animation(reduceMotion ? nil : .spring(response: 0.4, dampingFraction: 0.78), value: expanded)
+            .padding(.horizontal, 18).padding(.vertical, 8)
+            .frame(maxWidth: .infinity)
+    }
+
+    private func composerAction(symbol: String, label: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: symbol).font(.system(size: 13, weight: .semibold))
+                .contentTransition(.symbolEffect(.replace))
+                .frame(width: 32, height: 32)
+                .foregroundStyle(PhoneTheme.card)
+                .background(PhoneTheme.ink, in: RoundedRectangle(cornerRadius: 3))
+                .frame(width: 44, height: 44)
+                .contentShape(Rectangle())
         }
-        .frame(maxWidth: 560)
-        .animation(reduceMotion ? nil : .spring(response: 0.4, dampingFraction: 0.78), value: expanded)
-        .padding(.horizontal, 14).padding(.vertical, 8)
-        .frame(maxWidth: .infinity)
+        .buttonStyle(.plain)
+        .accessibilityLabel(label)
     }
 
     private var composerField: some View {
         TextField(PhoneCopy.text("Ask Doppiko…", "Напишите задачу…"), text: $request, axis: .vertical)
             .font(.system(size: 14)).textFieldStyle(.plain)
-            .focused($inputFocused)
+            .tint(PhoneTheme.accent).focused($inputFocused)
             .disabled(link.listening || link.busy || link.sending || !link.connected)
     }
 
@@ -778,6 +842,32 @@ private enum PhoneTheme {
     static let card = Color(red: 20/255, green: 22/255, blue: 28/255)
     static let ink = Color(red: 242/255, green: 243/255, blue: 246/255)
     static let accent = Color(red: 163/255, green: 178/255, blue: 1)
+    static let muted = Color(red: 197/255, green: 199/255, blue: 207/255)
+    static let line = ink.opacity(0.12)
+}
+
+private struct PhoneMosaic: View {
+    private let palette: [Color] = [
+        Color(red: 0.06, green: 0.09, blue: 0.39),
+        Color(red: 0.106, green: 0.212, blue: 0.949),
+        Color(red: 0.31, green: 0.42, blue: 1),
+        PhoneTheme.accent
+    ]
+
+    var body: some View {
+        Canvas { context, size in
+            let tile: CGFloat = 10
+            for y in 0..<Int(ceil(size.height / tile)) {
+                for x in 0..<Int(ceil(size.width / tile)) {
+                    let wave = sin(Double(x) * 0.17 + Double(y) * 0.12)
+                    let noise = Double((x * 73 + y * 31 + x * y * 13) % 73) / 73
+                    let index = min(3, max(0, Int(1.35 + wave + noise * 2)))
+                    let rect = CGRect(x: CGFloat(x) * tile, y: CGFloat(y) * tile, width: tile, height: tile)
+                    context.fill(Path(rect), with: .color(palette[index]))
+                }
+            }
+        }.accessibilityHidden(true).allowsHitTesting(false)
+    }
 }
 
 private struct AdaptiveGlassSurface<S: Shape>: ViewModifier {
@@ -869,13 +959,20 @@ private struct ElasticGlassButton: View {
 private struct PhoneScreenViewport: UIViewRepresentable {
     let image: UIImage
     var controlling: Bool
+    var paused: Bool
+    var macPointer: CGPoint?
+    var assistantPointer: CGPoint?
     var event: (String, CGPoint, Double) -> Void
 
     final class Canvas: UIScrollView, UIScrollViewDelegate {
         let frameView = UIImageView()
         var event: ((String, CGPoint, Double) -> Void)?
-        private let cursor = UIImageView(image: UIImage(systemName: "location.north.fill"))
+        private let cursor = UIImageView(image: UIImage(systemName: "cursorarrow"))
+        private let macCursor = UIImageView(image: UIImage(systemName: "cursorarrow"))
+        private let assistantCursor = UIImageView(image: UIImage(named: "GlassFold"))
         private var cursorPoint: CGPoint?
+        private var macPoint: CGPoint?
+        private var assistantPoint: CGPoint?
         private var lastSize = CGSize.zero
         private var lastScrollY: CGFloat = 0
         private lazy var tapInput = UITapGestureRecognizer(target: self, action: #selector(inputTap(_:)))
@@ -893,15 +990,18 @@ private struct PhoneScreenViewport: UIViewRepresentable {
             contentInsetAdjustmentBehavior = .never
             frameView.contentMode = .scaleAspectFit
             addSubview(frameView)
-            cursor.tintColor = UIColor(red: 0.65, green: 0.73, blue: 1, alpha: 1)
-            cursor.bounds.size = CGSize(width: 26, height: 26)
-            cursor.transform = CGAffineTransform(rotationAngle: -.pi / 4)
-            cursor.layer.shadowColor = UIColor.black.cgColor
-            cursor.layer.shadowOpacity = 0.9
-            cursor.layer.shadowRadius = 3
-            cursor.isUserInteractionEnabled = false
-            cursor.isHidden = true
-            addSubview(cursor)
+            cursor.tintColor = UIColor(red: 0.64, green: 0.70, blue: 1, alpha: 1)
+            macCursor.tintColor = .white
+            for (view, size) in [(macCursor, CGFloat(14)), (assistantCursor, 21), (cursor, 26)] {
+                view.bounds.size = CGSize(width: size, height: size)
+                view.contentMode = .scaleAspectFit
+                view.layer.shadowColor = UIColor.black.cgColor
+                view.layer.shadowOpacity = 0.88
+                view.layer.shadowRadius = 2
+                view.isUserInteractionEnabled = false
+                view.isHidden = true
+                addSubview(view)
+            }
             moveInput.maximumNumberOfTouches = 1
             scrollInput.minimumNumberOfTouches = 2
             scrollInput.maximumNumberOfTouches = 2
@@ -922,8 +1022,8 @@ private struct PhoneScreenViewport: UIViewRepresentable {
                 recognizer.isEnabled = enabled
             }
             if panGestureRecognizer.isEnabled == enabled { panGestureRecognizer.isEnabled = !enabled }
-            cursor.isHidden = !enabled || cursorPoint == nil
-            updateCursor()
+            if !enabled { cursorPoint = nil }
+            updateCursors()
         }
 
         private var imageRect: CGRect {
@@ -931,12 +1031,27 @@ private struct PhoneScreenViewport: UIViewRepresentable {
             return AVMakeRect(aspectRatio: image.size, insideRect: frameView.bounds)
         }
 
-        private func updateCursor() {
-            guard let point = cursorPoint else { return }
-            let rect = imageRect
-            let position = CGPoint(x: rect.minX + point.x * rect.width, y: rect.minY + point.y * rect.height)
-            cursor.center = frameView.convert(position, to: self)
-            bringSubviewToFront(cursor)
+        func setPointers(mac: CGPoint?, assistant: CGPoint?, paused: Bool) {
+            macPoint = mac
+            assistantPoint = assistant
+            cursor.alpha = paused ? 0.58 : 1
+            updateCursors()
+        }
+
+        private func updateCursors() {
+            func place(_ marker: UIImageView, at point: CGPoint?, anchor: CGPoint) {
+                marker.isHidden = point == nil
+                guard let point else { return }
+                let rect = imageRect
+                let position = CGPoint(x: rect.minX + point.x * rect.width, y: rect.minY + point.y * rect.height)
+                let tip = frameView.convert(position, to: self)
+                marker.center = CGPoint(x: tip.x + marker.bounds.width * (0.5 - anchor.x),
+                                        y: tip.y + marker.bounds.height * (0.5 - anchor.y))
+                bringSubviewToFront(marker)
+            }
+            place(macCursor, at: macPoint, anchor: CGPoint(x: 0.26, y: 0.12))
+            place(assistantCursor, at: assistantPoint, anchor: CGPoint(x: 0.18, y: 0.16))
+            place(cursor, at: cursorPoint, anchor: CGPoint(x: 0.26, y: 0.12))
         }
 
         private func send(_ kind: String, at location: CGPoint, clamp: Bool = false, delta: Double = 0) {
@@ -945,8 +1060,7 @@ private struct PhoneScreenViewport: UIViewRepresentable {
             let point = CGPoint(x: min(1, max(0, (location.x - rect.minX) / rect.width)),
                                 y: min(1, max(0, (location.y - rect.minY) / rect.height)))
             cursorPoint = point
-            cursor.isHidden = false
-            updateCursor()
+            updateCursors()
             event?(kind, point, delta)
         }
 
@@ -986,7 +1100,7 @@ private struct PhoneScreenViewport: UIViewRepresentable {
                 frameView.frame = CGRect(origin: .zero, size: bounds.size)
                 contentSize = bounds.size
             }
-            updateCursor()
+            updateCursors()
         }
 
         func viewForZooming(in scrollView: UIScrollView) -> UIView? { frameView }
@@ -997,6 +1111,7 @@ private struct PhoneScreenViewport: UIViewRepresentable {
         view.frameView.image = image
         view.event = event
         view.setControlling(controlling)
+        view.setPointers(mac: macPointer, assistant: assistantPointer, paused: paused)
     }
 }
 
@@ -1032,7 +1147,7 @@ private final class StandalonePhoneChat: ObservableObject {
         hasKey = Self.apiKey() != nil
     }
 
-    private static func apiKey() -> String? {
+    fileprivate static func apiKey() -> String? {
         var query = keyQuery
         query[kSecReturnData as String] = true
         query[kSecMatchLimit as String] = kSecMatchLimitOne
@@ -1107,6 +1222,202 @@ private final class StandalonePhoneChat: ObservableObject {
         if messages.count > 100 { messages.removeFirst(messages.count - 100) }
         if let data = try? JSONEncoder().encode(messages) {
             UserDefaults.standard.set(data, forKey: Self.historyKey)
+        }
+    }
+}
+
+@MainActor
+private final class PhoneSpeech: ObservableObject {
+    @Published private(set) var activeID: String?
+    @Published var error: String?
+    private var task: Task<Void, Never>?
+    private var player: AVAudioPlayer?
+    private var activatedAudio = false
+    private let cache: NSCache<NSString, NSData> = {
+        let cache = NSCache<NSString, NSData>()
+        cache.totalCostLimit = 12 * 1024 * 1024
+        return cache
+    }()
+
+    func stop() {
+        task?.cancel()
+        finish()
+    }
+
+    private func finish() {
+        task = nil
+        activeID = nil
+        player?.stop()
+        player = nil
+        if activatedAudio {
+            activatedAudio = false
+            try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+        }
+    }
+
+    func play(_ text: String, id: String, voice: String, key: String?) {
+        stop()
+        let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { return }
+        guard let key, !key.isEmpty else {
+            error = PhoneCopy.text("Add your OpenAI key in Settings to play replies on iPhone.",
+                                   "Добавьте ключ OpenAI в настройках, чтобы слушать ответы на iPhone.")
+            return
+        }
+        error = nil
+        activeID = id
+        task = Task {
+            defer { if !Task.isCancelled { finish() } }
+            do {
+                let parts = Self.phrases(text)
+                guard let first = parts.first else { return }
+                var audio = try await load(first, voice: voice, key: key)
+                for next in parts.dropFirst() {
+                    async let prepared = load(next, voice: voice, key: key)
+                    try await playAudio(audio)
+                    audio = try await prepared
+                }
+                try await playAudio(audio)
+            } catch {
+                if !Task.isCancelled {
+                    self.error = (error as? VoiceError)?.message ?? PhoneCopy.text(
+                        "Unable to play the OpenAI voice. Try again.", "Не удалось воспроизвести голос OpenAI. Попробуйте ещё раз.")
+                }
+            }
+        }
+    }
+
+    private func playAudio(_ audio: Data) async throws {
+        try Task.checkCancellation()
+        let session = AVAudioSession.sharedInstance()
+        if !activatedAudio {
+            try session.setCategory(.playback, mode: .spokenAudio)
+            try session.setActive(true)
+            activatedAudio = true
+        }
+        let next = try AVAudioPlayer(data: audio)
+        player = next
+        guard next.play() else { throw VoiceError.unavailable }
+        while next.isPlaying { try await Task.sleep(for: .milliseconds(40)) }
+    }
+
+    private func load(_ text: String, voice: String, key: String) async throws -> Data {
+        let cacheKey = (voice + "\n" + text) as NSString
+        if let hit = cache.object(forKey: cacheKey) { return hit as Data }
+        let pcm = try await Self.generate(text, voice: voice, key: key)
+        try Task.checkCancellation()
+        var wav = Data("RIFF".utf8)
+        func append(_ value: UInt32, bytes: Int = 4) {
+            let littleEndian = value.littleEndian
+            withUnsafeBytes(of: littleEndian) { wav.append(contentsOf: $0.prefix(bytes)) }
+        }
+        append(UInt32(pcm.count) + 36)
+        wav.append(Data("WAVEfmt ".utf8))
+        append(16)
+        append(1, bytes: 2)
+        append(1, bytes: 2)
+        append(24_000)
+        append(48_000)
+        append(2, bytes: 2)
+        append(16, bytes: 2)
+        wav.append(Data("data".utf8))
+        append(UInt32(pcm.count))
+        wav.append(pcm)
+        cache.setObject(wav as NSData, forKey: cacheKey, cost: wav.count)
+        return wav
+    }
+
+    private nonisolated static func generate(_ text: String, voice: String, key: String) async throws -> Data {
+        let endpoint = URL(string: "wss://api.openai.com/v1/realtime?model=gpt-realtime-2.1-mini")!
+        var request = URLRequest(url: endpoint, timeoutInterval: 15)
+        request.setValue("Bearer " + key, forHTTPHeaderField: "Authorization")
+        let socket = URLSession.shared.webSocketTask(with: request)
+        let timeout = Task {
+            try await Task.sleep(for: .seconds(45))
+            socket.cancel(with: .goingAway, reason: nil)
+        }
+        defer { timeout.cancel(); socket.cancel(with: .normalClosure, reason: nil) }
+        return try await withTaskCancellationHandler {
+            try Task.checkCancellation()
+            socket.resume()
+            var audio = Data()
+            var requested = false
+            while true {
+                try Task.checkCancellation()
+                let bytes: Data
+                switch try await socket.receive() {
+                case .string(let string): bytes = Data(string.utf8)
+                case .data(let data): bytes = data
+                @unknown default: continue
+                }
+                guard let event = try JSONSerialization.jsonObject(with: bytes) as? [String: Any],
+                      let type = event["type"] as? String else { continue }
+                switch type {
+                case "session.created" where !requested:
+                    let payload: [String: Any] = [
+                        "type": "response.create",
+                        "response": [
+                            "conversation": "none",
+                            "input": [["type": "message", "role": "user", "content": [["type": "input_text", "text": text]]]],
+                            "output_modalities": ["audio"],
+                            "max_output_tokens": min(2_048, max(384, text.count * 5)),
+                            "instructions": "Read the input verbatim in its original language, in a natural, even voice. Read only the supplied text, without commentary, sound effects or music.",
+                            "tools": [],
+                            "audio": ["output": ["format": ["type": "audio/pcm", "rate": 24_000], "voice": voice]]
+                        ]
+                    ]
+                    let data = try JSONSerialization.data(withJSONObject: payload)
+                    try await socket.send(.string(String(decoding: data, as: UTF8.self)))
+                    requested = true
+                case "response.output_audio.delta", "response.audio.delta":
+                    guard let delta = event["delta"] as? String, let chunk = Data(base64Encoded: delta),
+                          audio.count + chunk.count <= 2_400_000 else { throw VoiceError.unavailable }
+                    audio.append(chunk)
+                case "response.done":
+                    guard let response = event["response"] as? [String: Any],
+                          response["status"] as? String == "completed",
+                          !audio.isEmpty, audio.count.isMultiple(of: 2) else { throw VoiceError.unavailable }
+                    return audio
+                case "error":
+                    let detail = event["error"] as? [String: Any]
+                    throw VoiceError.rejected(detail?["code"] as? String)
+                default: break
+                }
+            }
+        } onCancel: {
+            socket.cancel(with: .goingAway, reason: nil)
+        }
+    }
+
+    private static func phrases(_ text: String) -> [String] {
+        var remaining = text[...]
+        var result: [String] = []
+        while remaining.count > 420 {
+            let range = remaining.prefix(420)
+            let minimum = range.index(range.startIndex, offsetBy: 210)
+            let punctuation = range[minimum...].lastIndex(where: { ".!?。！？\n".contains($0) })
+            let space = range[minimum...].lastIndex(where: \.isWhitespace)
+            let end = (punctuation ?? space).map { range.index(after: $0) } ?? range.endIndex
+            result.append(String(remaining[..<end]))
+            remaining = remaining[end...]
+        }
+        if !remaining.isEmpty { result.append(String(remaining)) }
+        return result
+    }
+
+    private enum VoiceError: Error {
+        case unavailable
+        case rejected(String?)
+        var message: String {
+            switch self {
+            case .rejected("invalid_api_key"):
+                return PhoneCopy.text("Check the OpenAI key in Settings.", "Проверьте ключ OpenAI в настройках.")
+            case .rejected("insufficient_quota"), .rejected("rate_limit_exceeded"):
+                return PhoneCopy.text("OpenAI voice is unavailable. Check your project balance or try again later.",
+                                      "Озвучка OpenAI недоступна. Проверьте баланс проекта или попробуйте позже.")
+            default:
+                return PhoneCopy.text("OpenAI could not generate audio. Try again.", "OpenAI не удалось сгенерировать озвучку. Попробуйте ещё раз.")
+            }
         }
     }
 }

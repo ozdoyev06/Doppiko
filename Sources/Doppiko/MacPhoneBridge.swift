@@ -56,9 +56,18 @@ final class MacPhoneBridge: ObservableObject {
     }
     private var controlWatchdog: Timer?
     private var dragPoint: CGPoint?
+    private var lastPhonePointer: CGPoint?
+
+    private var controlBlocker: String? {
+        if DesktopPermissions.screenLocked { return "locked" }
+        if !AXIsProcessTrusted() { return "accessibility" }
+        if !DesktopPermissions.screenGranted { return "screen_permission" }
+        if !model.computerEnabled || !model.screenEnabled { return "disabled" }
+        return nil
+    }
 
     private var controlAllowed: Bool {
-        AXIsProcessTrusted() && !DesktopPermissions.screenLocked && model.computerEnabled && model.screenEnabled && !model.isBusy
+        controlBlocker == nil
     }
 
     private func postMouse(_ type: CGEventType, _ point: CGPoint) {
@@ -73,13 +82,16 @@ final class MacPhoneBridge: ObservableObject {
     private func endControl() {
         releaseDrag()
         control = nil
+        lastPhonePointer = nil
         controlWatchdog?.invalidate()
         controlWatchdog = nil
     }
 
     private func handleControl(_ action: String, request: [String: Any], id: ObjectIdentifier) -> [String: Any] {
-        let denied: [String: Any] = ["ok": false, "error": model.ui("Open Doppiko on your Mac, enable Screen and Control, and wait for the current task to finish.", "Откройте Doppiko на Mac, включите «Экран» и «Управление» и дождитесь завершения текущей задачи.")]
-        guard controlAllowed else { return denied }
+        if let blocker = controlBlocker {
+            return ["ok": false, "controlBlocker": blocker]
+        }
+        let denied: [String: Any] = ["ok": false, "error": model.ui("The control session is unavailable. Choose Take control to reconnect.", "Сеанс недоступен. Нажмите «Взять управление», чтобы подключиться снова.")]
         if action == "control_begin" {
             guard control == nil,
                   let value = request["commitment"] as? String,
@@ -153,8 +165,11 @@ final class MacPhoneBridge: ObservableObject {
         if kind == "end" { endControl(); return ["ok": true] }
         guard session.verified else { return ["ok": true, "ready": false] }
         control?.expires = Date().addingTimeInterval(4)
-        let success = applyManualInput(kind, input)
-        return ["ok": success, "ready": true]
+        let paused = model.isAgentRunning
+        if paused { releaseDrag() }
+        let accepted = kind == "ping" || kind == "release" || !paused
+        let applied = accepted && applyManualInput(kind, input)
+        return ["ok": true, "ready": true, "paused": paused, "applied": applied]
     }
 
     private func applyManualInput(_ kind: String, _ input: [String: Any]) -> Bool {
@@ -184,6 +199,11 @@ final class MacPhoneBridge: ObservableObject {
               (0...1).contains(x), (0...1).contains(y) else { return false }
         let bounds = CGDisplayBounds(CGMainDisplayID())
         let point = CGPoint(x: bounds.minX + x * (bounds.width - 1), y: bounds.minY + y * (bounds.height - 1))
+        switch kind {
+        case "move", "hold", "click", "scroll": break
+        default: return false
+        }
+        lastPhonePointer = point
         switch kind {
         case "move":
             if dragPoint != nil { postMouse(.leftMouseDragged, point); dragPoint = point }
@@ -216,7 +236,35 @@ final class MacPhoneBridge: ObservableObject {
     private var pairingExpiresAt: Date?
     private var pairingTimer: Timer?
 
-    init(model: AppModel) { self.model = model }
+    init(model: AppModel) {
+        self.model = model
+        model.willTakeDesktopInput = { [weak self] in self?.releaseDrag() }
+    }
+
+    private func addScreen(_ snapshot: DesktopSnapshot?, to response: inout [String: Any], for id: ObjectIdentifier) {
+        response["screenAvailable"] = snapshot != nil
+        guard let snapshot else { lastScreenData.removeValue(forKey: id); return }
+        if snapshot.jpegData != lastScreenData[id] {
+            lastScreenData[id] = snapshot.jpegData
+            response["screen"] = snapshot.jpegData.base64EncodedString()
+        }
+        let x = snapshot.cursor.x / CGFloat(snapshot.width)
+        let y = snapshot.cursor.y / CGFloat(snapshot.height)
+        if (0...1).contains(x), (0...1).contains(y) {
+            let bounds = snapshot.displayBounds
+            let global = CGPoint(x: bounds.minX + x * bounds.width, y: bounds.minY + y * bounds.height)
+            if let lastPhonePointer, hypot(global.x - lastPhonePointer.x, global.y - lastPhonePointer.y) < 3 {
+                // The phone already draws this position from immediate touch input.
+            } else {
+                response["macPointer"] = ["x": x, "y": y]
+            }
+        }
+        if let tip = model.phoneAssistantPointer, snapshot.displayBounds.contains(tip) {
+            let bounds = snapshot.displayBounds
+            response["assistantPointer"] = ["x": (tip.x - bounds.minX) / bounds.width,
+                                            "y": (tip.y - bounds.minY) / bounds.height]
+        }
+    }
 
     func start() {
         guard listener == nil else { return }
@@ -436,31 +484,22 @@ final class MacPhoneBridge: ObservableObject {
             }
             respond(["ok": true], to: connection)
         case "screen_frame":
-            let image = model.capturePhoneScreen(primary: control?.owner == id)
-            var response: [String: Any] = ["ok": true, "screenAvailable": image != nil]
-            if let image, image != lastScreenData[id] {
-                lastScreenData[id] = image
-                response["screen"] = image.base64EncodedString()
-            } else if image == nil {
-                lastScreenData.removeValue(forKey: id)
-            }
+            var response: [String: Any] = ["ok": true]
+            addScreen(model.capturePhoneScreen(primary: control?.owner == id), to: &response, for: id)
             respond(response, to: connection)
         case "state":
-            let image = (request["screen"] as? String) == "0" ? nil : model.capturePhoneScreen(primary: control?.owner == id)
-            let screenChanged = image.map { $0 != lastScreenData[id] } ?? false
-            if screenChanged, let image { lastScreenData[id] = image }
-            if image == nil { lastScreenData.removeValue(forKey: id) }
             let messages = model.messages.suffix(40).map { ["id": $0.id.uuidString, "role": $0.role.rawValue, "text": $0.text] }
             var response: [String: Any] = ["ok": true, "screenFrames": true, "busy": model.isBusy, "status": model.taskDetail,
                                             "streaming": model.streamingReply, "messages": messages,
-                                            "screenAvailable": image != nil, "transcript": model.transcriptPreview,
-                                            "error": model.lastError ?? ""]
+                                            "transcript": model.transcriptPreview, "speechVoice": model.profile.voice,
+                                            "controlBlocker": controlBlocker ?? "", "error": model.lastError ?? ""]
+            let image = (request["screen"] as? String) == "0" ? nil : model.capturePhoneScreen(primary: control?.owner == id)
+            addScreen(image, to: &response, for: id)
             let dateFormatter = ISO8601DateFormatter()
             response["chats"] = model.sessions.map {
                 ["id": $0.id.uuidString, "title": $0.title, "date": dateFormatter.string(from: $0.date)]
             }
             response["chatID"] = model.currentConversationID?.uuidString ?? ""
-            if screenChanged, let image { response["screen"] = image.base64EncodedString() }
             respond(response, to: connection)
         default: respond(["ok": false, "error": "Unknown action"], to: connection)
         }

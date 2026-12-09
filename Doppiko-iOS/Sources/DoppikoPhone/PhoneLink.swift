@@ -54,6 +54,29 @@ final class PhoneLink: ObservableObject {
     private var browser: NWBrowser?
     private var connection: NWConnection?
     @Published private(set) var manualActive = false
+    @Published private(set) var manualPaused = false
+    @Published private(set) var controlBlocker: String?
+    @Published private(set) var macPointer: CGPoint?
+    @Published private(set) var assistantPointer: CGPoint?
+    private(set) var speechVoice = "marin"
+
+    var controlHelp: String? {
+        switch controlBlocker {
+        case "accessibility":
+            return PhoneCopy.text("On Mac, open System Settings → Privacy & Security → Accessibility and enable Doppiko.",
+                                  "На Mac откройте «Системные настройки → Конфиденциальность и безопасность → Универсальный доступ» и включите Doppiko.")
+        case "screen_permission":
+            return PhoneCopy.text("Allow Screen Recording for Doppiko in System Settings on Mac.",
+                                  "Разрешите Doppiko запись экрана в системных настройках Mac.")
+        case "disabled":
+            return PhoneCopy.text("Turn on Screen and Control in Doppiko settings on Mac.",
+                                  "Включите «Экран» и «Управление» в настройках Doppiko на Mac.")
+        case "locked":
+            return PhoneCopy.text("Unlock your Mac to control it.", "Разблокируйте Mac, чтобы управлять им.")
+        default:
+            return nil
+        }
+    }
     @Published private(set) var manualCode: String?
     @Published private(set) var manualError: String?
     private var manualKey: SymmetricKey?
@@ -90,7 +113,7 @@ final class PhoneLink: ObservableObject {
     }
 
     func startManual() async {
-        guard connected, manualKey == nil, !manualStarting else { return }
+        guard connected, manualKey == nil, !manualStarting, controlBlocker == nil else { return }
         manualError = nil
         manualStarting = true
         defer { manualStarting = false }
@@ -101,7 +124,8 @@ final class PhoneLink: ObservableObject {
             let response = try await exchange(["action": "control_begin", "commitment": Data(SHA256.hash(data: bytes)).base64EncodedString()])
             guard response["ok"] as? Bool == true,
                   let encoded = response["key"] as? String, let remote = Data(base64Encoded: encoded) else {
-                manualError = response["error"] as? String ?? PhoneCopy.text("Update Doppiko on Mac", "Обновите Doppiko на Mac")
+                controlBlocker = response["controlBlocker"] as? String
+                manualError = controlHelp ?? response["error"] as? String ?? PhoneCopy.text("Update Doppiko on Mac", "Обновите Doppiko на Mac")
                 return
             }
             let key = try controlKey(local, remote, transcript: bytes + remote)
@@ -135,6 +159,8 @@ final class PhoneLink: ObservableObject {
 
     func manualEvent(_ kind: String, x: Double = 0, y: Double = 0, delta: Double = 0, text: String = "") {
         guard manualKey != nil, manualActive || kind == "ping" || kind == "end" else { return }
+        guard !manualPaused || ["ping", "end", "release"].contains(kind) else { return }
+        if kind == "ping", manualQueue.contains(where: { $0["kind"] as? String == "ping" }) { return }
         if kind == "end" { manualKeepAlive?.cancel(); manualQueue.removeAll() }
         let input: [String: Any] = ["kind": kind, "x": x, "y": y, "delta": delta, "text": text]
         if kind == "move", manualQueue.last?["kind"] as? String == "move" {
@@ -160,10 +186,20 @@ final class PhoneLink: ObservableObject {
                     if input["kind"] as? String == "end" { resetManual(); return }
                     guard result["ok"] as? Bool == true else {
                         resetManual()
-                        manualError = PhoneCopy.text("Mac control has ended", "Управление Mac завершено")
+                        controlBlocker = result["controlBlocker"] as? String
+                        manualError = result["error"] as? String ?? (controlHelp == nil
+                            ? PhoneCopy.text("The Mac control link was interrupted.", "Связь с управлением Mac прервалась.") : nil)
                         return
                     }
                     manualActive = result["ready"] as? Bool == true
+                    let paused = result["paused"] as? Bool == true
+                    if paused && !manualPaused {
+                        manualQueue.removeAll { !["ping", "end", "release"].contains($0["kind"] as? String ?? "") }
+                    }
+                    if manualPaused != paused { manualPaused = paused }
+                    if result["applied"] as? Bool == false, !paused, input["kind"] as? String != "ping" {
+                        manualError = PhoneCopy.text("Mac could not apply this input.", "Mac не принял это действие.")
+                    } else if manualError != nil { manualError = nil }
                     if manualActive { manualCode = nil }
                 } catch {
                     if generation == manualGeneration { resetManual() }
@@ -188,6 +224,7 @@ final class PhoneLink: ObservableObject {
         manualKey = nil
         manualSequence = 0
         manualActive = false
+        manualPaused = false
         manualCode = nil
     }
 
@@ -593,11 +630,7 @@ final class PhoneLink: ObservableObject {
                 supportsScreenFrames = false
                 return
             }
-            screenAvailable = reply["screenAvailable"] as? Bool ?? false
-            if screenVisible && !screenAvailable { screen = nil }
-            if let value = reply["screen"] as? String, let data = Data(base64Encoded: value) {
-                screen = UIImage(data: data)
-            }
+            applyScreen(reply)
         } catch {
             if !Task.isCancelled { await recoverTransport() }
         }
@@ -617,6 +650,9 @@ final class PhoneLink: ObservableObject {
             }
             lastStateSync = Date()
             supportsScreenFrames = value["screenFrames"] as? Bool ?? false
+            let blocker = (value["controlBlocker"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+            if controlBlocker != blocker { controlBlocker = blocker }
+            speechVoice = value["speechVoice"] as? String ?? "marin"
             if let history = value["chats"] as? [[String: String]], let selection = value["chatID"] as? String {
                 supportsHistory = true
                 chatID = selection
@@ -647,17 +683,31 @@ final class PhoneLink: ObservableObject {
                     spokenReply = reply
                 }
             }
-            screenAvailable = value["screenAvailable"] as? Bool ?? false
-            if screenVisible && !screenAvailable { screen = nil }
-            if let encoded = value["screen"] as? String, let data = Data(base64Encoded: encoded) {
-                screen = UIImage(data: data)
-            }
+            applyScreen(value)
         } catch {
             guard !Task.isCancelled else { return }
             status = PhoneCopy.text("Mac connection interrupted · reconnecting", "Соединение с Mac прервано · переподключаемся")
             connected = false
             await recoverTransport()
         }
+    }
+
+    private func applyScreen(_ reply: [String: Any]) {
+        func point(_ name: String) -> CGPoint? {
+            guard let raw = reply[name] as? [String: Double], let x = raw["x"], let y = raw["y"],
+                  (0...1).contains(x), (0...1).contains(y) else { return nil }
+            return CGPoint(x: x, y: y)
+        }
+        let available = reply["screenAvailable"] as? Bool == true
+        if screenAvailable != available { screenAvailable = available }
+        if screenVisible && !available { screen = nil }
+        if let encoded = reply["screen"] as? String, let data = Data(base64Encoded: encoded) {
+            screen = UIImage(data: data)
+        }
+        let mac = point("macPointer")
+        let ai = point("assistantPointer")
+        if macPointer != mac { macPointer = mac }
+        if assistantPointer != ai { assistantPointer = ai }
     }
 
     private func recoverTransport() async {

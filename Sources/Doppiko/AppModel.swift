@@ -73,8 +73,14 @@ struct Conversation: Identifiable, Codable, Hashable {
 final class AppModel: ObservableObject {
     @Published var page: AppPage = .home
     @Published private(set) var mode: CompanionMode = .idle {
-        didSet { if mode != oldValue { desktop.setThinking(mode == .thinking); reconcileWakeListener() } }
+        didSet {
+            guard mode != oldValue else { return }
+            if mode == .working { willTakeDesktopInput?() }
+            desktop.setThinking(mode == .thinking)
+            reconcileWakeListener()
+        }
     }
+    var willTakeDesktopInput: (() -> Void)?
     @Published private(set) var streamingReply = ""
     @Published private(set) var backgroundVoiceOperation = false
     @Published private(set) var gamePausedForFocus = false
@@ -2577,11 +2583,13 @@ final class AppModel: ObservableObject {
     /// A passive thumbnail for the paired iPhone. Unlike task captures this
     /// must never hide or reorder Doppiko's windows, since it is polled while
     /// the phone's live view is open.
-    func capturePhoneScreen(primary: Bool = false) -> Data? {
+    func capturePhoneScreen(primary: Bool = false) -> DesktopSnapshot? {
         guard screenEnabled, liveEnabled, DesktopPermissions.screenGranted,
               !DesktopPermissions.screenLocked else { return nil }
-        return try? desktop.capture(includePointing: false, on: primary ? CGMainDisplayID() : nil).jpegData
+        return try? desktop.capture(includePointing: false, on: primary ? CGMainDisplayID() : nil)
     }
+    var phoneAssistantPointer: CGPoint? { desktop.presentedAssistantTip }
+
     private let diagnosticWriter = DispatchQueue(label:"app.doppiko.diagnostics",qos:.utility)
     private func writeDiagnostics(capture: String? = nil) {
         if let capture { lastCaptureStatus = capture }

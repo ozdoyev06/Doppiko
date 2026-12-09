@@ -83,6 +83,7 @@ final class DesktopController: ObservableObject {
     private var heldButton: CGMouseButton?
     func setThinking(_ value: Bool) { aiPointer.thinking = value }
     private let aiPointer = DesktopAIPointer()
+    var presentedAssistantTip: CGPoint? { aiPointer.presentedTip }
     private let cua = CuaDriver()
     private let cuaDesktop: [String: Any] = ["target": ["kind": "desktop", "display_id": "primary"],
                                              "delivery_mode": "foreground"]
