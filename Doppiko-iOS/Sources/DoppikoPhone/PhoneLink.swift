@@ -287,6 +287,8 @@ final class PhoneLink: ObservableObject {
     private var recordingTimer: Timer?
     private static let maximumRecordingSeconds: TimeInterval = 600
     @Published private(set) var listening = false
+    @Published private(set) var recordingError: String?
+    private var preparingRecording = false
 
     func start() {
         guard foreground, browser == nil else { return }
@@ -351,7 +353,11 @@ final class PhoneLink: ObservableObject {
             cancelRecording()
             // Keep observing a running task while iOS still schedules the app.
             // A later foreground handshake revalidates any suspended connection.
-            if !busy { polling?.cancel(); polling = nil }
+            if !busy {
+                polling?.cancel(); polling = nil
+                connection?.cancel(); connection = nil
+                connected = false
+            }
         }
     }
 
@@ -548,11 +554,15 @@ final class PhoneLink: ObservableObject {
 
     func toggleListening(onStandaloneRecording: ((Data) async -> Void)? = nil) async {
         if listening { finishRecording(); return }
-        guard !sending, onStandaloneRecording != nil || (connected && !busy) else { return }
+        guard !sending, !preparingRecording, onStandaloneRecording != nil || (connected && !busy) else { return }
+        recordingError = nil
+        preparingRecording = true
+        defer { preparingRecording = false }
         guard await AVAudioApplication.requestRecordPermission() else {
-            status = PhoneCopy.text("Allow microphone access", "Разрешите микрофон")
+            recordingError = PhoneCopy.text("Allow microphone access in iPhone Settings.", "Разрешите микрофон в настройках iPhone.")
             return
         }
+        guard foreground else { return }
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("doppiko-phone-\(UUID().uuidString).m4a")
         do {
             try AVAudioSession.sharedInstance().setCategory(.record, mode: .default)
@@ -585,7 +595,7 @@ final class PhoneLink: ObservableObject {
         } catch {
             try? FileManager.default.removeItem(at: url)
             try? AVAudioSession.sharedInstance().setActive(false)
-            status = PhoneCopy.text("Couldn't start recording: ", "Не удалось начать запись: ") + error.localizedDescription
+            recordingError = PhoneCopy.text("Couldn't start recording: ", "Не удалось начать запись: ") + error.localizedDescription
         }
     }
 
@@ -601,14 +611,14 @@ final class PhoneLink: ObservableObject {
         try? AVAudioSession.sharedInstance().setActive(false)
         guard duration >= 0.25 else {
             try? FileManager.default.removeItem(at: url)
-            status = PhoneCopy.text("Recording was too short", "Запись слишком короткая")
+            recordingError = PhoneCopy.text("Recording was too short", "Запись слишком короткая")
             return
         }
         do {
             let data = try Data(contentsOf: url)
             try? FileManager.default.removeItem(at: url)
             guard data.count <= 8_000_000 else {
-                status = PhoneCopy.text("Recording is too large · try a shorter request", "Запись слишком большая · попробуйте короче")
+                recordingError = PhoneCopy.text("Recording is too large · try a shorter request", "Запись слишком большая · попробуйте короче")
                 return
             }
             sending = true
@@ -620,7 +630,7 @@ final class PhoneLink: ObservableObject {
             }
         } catch {
             try? FileManager.default.removeItem(at: url)
-            status = PhoneCopy.text("Couldn't read the recording", "Не удалось прочитать запись")
+            recordingError = PhoneCopy.text("Couldn't read the recording", "Не удалось прочитать запись")
         }
     }
 
@@ -694,7 +704,7 @@ final class PhoneLink: ObservableObject {
     private func refresh() async {
         guard paired else { return }
         do {
-            let value = try await exchange(["action": "state", "screen": foreground && screenVisible ? "1" : "0"])
+            let value = try await exchange(["action": "state", "screen": foreground && screenVisible ? "1" : "0"], timeoutSeconds: 4)
             guard value["ok"] as? Bool == true else {
                 throw LinkError.rejected(value["error"] as? String ?? PhoneCopy.text("Pairing with Mac was lost", "Потеряно сопряжение с Mac"))
             }

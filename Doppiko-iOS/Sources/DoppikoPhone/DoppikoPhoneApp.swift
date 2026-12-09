@@ -217,9 +217,15 @@ struct DoppikoPhoneApp: App {
             }
             .task { link.start() }
             .onChange(of: scenePhase) { _, phase in
-                link.setForeground(phase == .active)
-                if phase == .background { speech.stop() }
-                if phase == .active { updateMacActivity() }
+                if phase == .background {
+                    if link.busy { taskActivity.keepCompletionInBackground() }
+                    link.setForeground(false)
+                    speech.stop()
+                } else if phase == .active {
+                    taskActivity.endBackgroundTime()
+                    link.setForeground(true)
+                    updateMacActivity()
+                }
             }
 
         }
@@ -490,7 +496,7 @@ struct DoppikoPhoneApp: App {
                             ShiningLabel(title: PhoneCopy.text("Thinking…", "Думаю…")).font(.footnote)
                                 .id("phone-thinking")
                         }
-                        if let error = phoneChat.error ?? link.requestError {
+                        if let error = phoneChat.error ?? link.recordingError {
                             Text(error).font(.footnote).foregroundStyle(.secondary)
                         }
                     }.padding(18)
@@ -753,8 +759,8 @@ struct DoppikoPhoneApp: App {
             : PhoneCopy.text("Send message", "Отправить сообщение")
         return composerShell(focused: inputFocused || link.listening) {
             VStack(alignment: .leading, spacing: 0) {
-                if !link.transcriptPreview.isEmpty {
-                    Text(link.transcriptPreview).font(.caption).foregroundStyle(PhoneTheme.muted)
+                if let detail = link.recordingError ?? (link.transcriptPreview.isEmpty ? nil : link.transcriptPreview) {
+                    Text(detail).font(.caption).foregroundStyle(PhoneTheme.muted)
                         .lineLimit(1).padding(.top, 7)
                 }
                 HStack(spacing: 6) {
@@ -1506,6 +1512,21 @@ private final class PhoneSpeech: ObservableObject {
 private final class PhoneTaskActivityObserver: ObservableObject {
     private var activity: Activity<MacTaskActivity>?
     private var sawRunningTask = false
+    private var backgroundTime = UIBackgroundTaskIdentifier.invalid
+
+    func keepCompletionInBackground() {
+        guard backgroundTime == .invalid else { return }
+        backgroundTime = UIApplication.shared.beginBackgroundTask(withName: "Finish Mac task update") { [weak self] in
+            Task { @MainActor in self?.endBackgroundTime() }
+        }
+    }
+
+    func endBackgroundTime() {
+        guard backgroundTime != .invalid else { return }
+        let current = backgroundTime
+        backgroundTime = .invalid
+        UIApplication.shared.endBackgroundTask(current)
+    }
 
     func update(busy: Bool, canStart: Bool, notify: Bool) {
         if busy {
@@ -1527,6 +1548,7 @@ private final class PhoneTaskActivityObserver: ObservableObject {
             activity = nil
             sawRunningTask = false
             Task {
+                defer { if !sawRunningTask { endBackgroundTime() } }
                 if let previous {
                     await previous.end(ActivityContent(state: .init(complete: true), staleDate: nil),
                                        dismissalPolicy: .after(.now.addingTimeInterval(20)))
