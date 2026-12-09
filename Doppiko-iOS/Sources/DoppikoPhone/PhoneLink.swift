@@ -239,9 +239,34 @@ final class PhoneLink: ObservableObject {
     private var lastEndpoint: NWEndpoint?
     private var reconnectAfter = Date.distantPast
     private var reconnectDelay: TimeInterval = 0.5
-    private var autoReconnectEnabled = true
+    private var autoReconnectEnabled = !UserDefaults.standard.bool(forKey: "doppiko.phone.disconnected")
     private var clientID: String { UserDefaults.standard.string(forKey: "doppiko.phone.clientID") ?? "" }
     private var savedMacName: String { UserDefaults.standard.string(forKey: "doppiko.phone.macName") ?? "" }
+    private var savedEndpoint: NWEndpoint? {
+        let defaults = UserDefaults.standard
+        if let name = defaults.string(forKey: "doppiko.phone.service") ?? (savedMacName.isEmpty ? nil : savedMacName) {
+            if let discovered = macs.first(where: { serviceName($0) == name }) { return discovered.endpoint }
+            return .service(name: name, type: "_doppiko._tcp", domain: "local.", interface: nil)
+        }
+        return nil
+    }
+
+    private static func localNetworkParameters() -> NWParameters {
+        let parameters = NWParameters.tcp
+        parameters.includePeerToPeer = true
+        return parameters
+    }
+
+    private func restorePairing() {
+        guard foreground, autoReconnectEnabled, !connected, !connecting, savedToken != nil else { return }
+        paired = true
+        connectedName = savedMacName
+        status = PhoneCopy.text("Connecting to Mac…", "Подключаюсь к Mac…")
+        if let endpoint = lastEndpoint ?? savedEndpoint {
+            Task { await resume(endpoint) }
+        }
+    }
+
     private var savedToken: String? {
         let query: [String: Any] = [kSecClass as String: kSecClassGenericPassword,
                                     kSecAttrService as String: "app.doppiko.phone.session",
@@ -256,6 +281,7 @@ final class PhoneLink: ObservableObject {
     @Published private(set) var requestError: String?
 
     func setScreenVisible(_ visible: Bool) { screenVisible = visible }
+    private var standaloneVoiceHandler: ((Data) async -> Void)?
     private var audioRecorder: AVAudioRecorder?
     private var recordingURL: URL?
     private var recordingTimer: Timer?
@@ -264,13 +290,15 @@ final class PhoneLink: ObservableObject {
 
     func start() {
         guard foreground, browser == nil else { return }
-        let browser = NWBrowser(for: .bonjour(type: "_doppiko._tcp", domain: "local."), using: .tcp)
+        let browser = NWBrowser(for: .bonjour(type: "_doppiko._tcp", domain: "local."), using: Self.localNetworkParameters())
         browser.browseResultsChangedHandler = { [weak self] results, _ in
             MainActor.assumeIsolated {
                 guard let self else { return }
                 self.macs = results.sorted { $0.endpoint.debugDescription < $1.endpoint.debugDescription }
                 if self.foreground, self.autoReconnectEnabled, !self.connected, !self.connecting, self.savedToken != nil,
-                   let saved = results.first(where: { self.serviceName($0) == self.savedMacName }) {
+                   let saved = results.first(where: { self.serviceName($0) == (UserDefaults.standard.string(forKey: "doppiko.phone.service") ?? self.savedMacName) }) {
+                    self.lastEndpoint = saved.endpoint
+                    self.reconnectAfter = .distantPast
                     Task { await self.resume(saved.endpoint) }
                 }
             }
@@ -284,13 +312,14 @@ final class PhoneLink: ObservableObject {
         }
         browser.start(queue: .main)
         self.browser = browser
+        restorePairing()
         if discoveryRecovery == nil {
             discoveryRecovery = Task { [weak self] in
                 while !Task.isCancelled {
                     try? await Task.sleep(for: .seconds(1))
                     guard let self, !Task.isCancelled, self.foreground else { return }
                     if !self.connected && !self.connecting && self.autoReconnectEnabled,
-                       let endpoint = self.macs.first(where: { self.serviceName($0) == self.savedMacName })?.endpoint ?? self.lastEndpoint {
+                       let endpoint = self.lastEndpoint ?? self.savedEndpoint {
                         await self.resume(endpoint)
                     }
                 }
@@ -312,14 +341,17 @@ final class PhoneLink: ObservableObject {
         guard foreground != value else { return }
         foreground = value
         if value {
+            reconnectAfter = .distantPast
             start()
-            if paired { startPolling() }
+            if connected { startPolling() }
         } else {
             stopManual()
-            polling?.cancel(); polling = nil
             discoveryRecovery?.cancel(); discoveryRecovery = nil
             browser?.cancel(); browser = nil
             cancelRecording()
+            // Keep observing a running task while iOS still schedules the app.
+            // A later foreground handshake revalidates any suspended connection.
+            if !busy { polling?.cancel(); polling = nil }
         }
     }
 
@@ -344,6 +376,12 @@ final class PhoneLink: ObservableObject {
             autoReconnectEnabled = true
             connectedName = response["name"] as? String ?? endpoint.debugDescription
             UserDefaults.standard.set(connectedName, forKey: "doppiko.phone.macName")
+            UserDefaults.standard.set(false, forKey: "doppiko.phone.disconnected")
+            if case let .service(name, _, _, _) = endpoint {
+                UserDefaults.standard.set(name, forKey: "doppiko.phone.service")
+            } else {
+                UserDefaults.standard.removeObject(forKey: "doppiko.phone.service")
+            }
             lastEndpoint = endpoint
             status = PhoneCopy.text("Connected to ", "Подключено к ") + connectedName
             startPolling()
@@ -379,9 +417,10 @@ final class PhoneLink: ObservableObject {
         connecting = true
         defer { connecting = false }
         do {
-            try await openConnection(endpoint)
-            let response = try await exchange(["action": "resume", "clientID": clientID, "token": token])
-            guard response["ok"] as? Bool == true else { throw LinkError.disconnected }
+            try await openConnection(endpoint, timeout: 3)
+            guard foreground, autoReconnectEnabled else { throw CancellationError() }
+            let response = try await exchange(["action": "resume", "clientID": clientID, "token": token], timeoutSeconds: 3)
+            guard foreground, autoReconnectEnabled, response["ok"] as? Bool == true else { throw LinkError.disconnected }
             paired = true; connected = true
             reconnectDelay = 0.5; reconnectAfter = .distantPast
             connectedName = response["name"] as? String ?? savedMacName
@@ -408,11 +447,11 @@ final class PhoneLink: ObservableObject {
         return SecItemAdd(item as CFDictionary, nil) == errSecSuccess
     }
 
-    private func openConnection(_ endpoint: NWEndpoint) async throws {
-        let connection = NWConnection(to: endpoint, using: .tcp)
+    private func openConnection(_ endpoint: NWEndpoint, timeout: Double = 8) async throws {
+        let connection = NWConnection(to: endpoint, using: Self.localNetworkParameters())
         self.connection = connection
         let deadline = Task { @MainActor [weak self] in
-            try? await Task.sleep(for: .seconds(8))
+            try? await Task.sleep(for: .seconds(timeout))
             guard !Task.isCancelled, self?.connection === connection else { return }
             connection.cancel()
         }
@@ -491,6 +530,7 @@ final class PhoneLink: ObservableObject {
 
     func disconnect() {
         autoReconnectEnabled = false
+        UserDefaults.standard.set(true, forKey: "doppiko.phone.disconnected")
         closeTransport()
         connected = false; paired = false; connectedName = ""; screen = nil; screenAvailable = false
         busy = false; streaming = ""; chats = []; chatID = ""; supportsHistory = false; messages = []
@@ -506,9 +546,9 @@ final class PhoneLink: ObservableObject {
         busy = false; streaming = ""; chats = []; chatID = ""; supportsHistory = false; messages = []
     }
 
-    func toggleListening() async {
+    func toggleListening(onStandaloneRecording: ((Data) async -> Void)? = nil) async {
         if listening { finishRecording(); return }
-        guard paired, !busy, !sending else { return }
+        guard !sending, onStandaloneRecording != nil || (connected && !busy) else { return }
         guard await AVAudioApplication.requestRecordPermission() else {
             status = PhoneCopy.text("Allow microphone access", "Разрешите микрофон")
             return
@@ -528,6 +568,7 @@ final class PhoneLink: ObservableObject {
             guard recorder.record(forDuration: Self.maximumRecordingSeconds) else {
                 throw LinkError.recordingUnavailable
             }
+            standaloneVoiceHandler = onStandaloneRecording
             audioRecorder = recorder; recordingURL = url; listening = true; recordingSeconds = 0
             requestError = nil
             microphoneLevel = 0
@@ -550,6 +591,8 @@ final class PhoneLink: ObservableObject {
 
     private func finishRecording() {
         guard let recorder = audioRecorder, let url = recordingURL else { return }
+        let deliver = standaloneVoiceHandler
+        standaloneVoiceHandler = nil
         let duration = min(Self.maximumRecordingSeconds, max(recordingSeconds, recorder.currentTime))
         recorder.stop(); audioRecorder = nil; recordingURL = nil; listening = false
         recordingTimer?.invalidate(); recordingTimer = nil
@@ -569,14 +612,21 @@ final class PhoneLink: ObservableObject {
                 return
             }
             sending = true
-            Task { await sendVoice(data, duration: duration) }
+            Task {
+                if let deliver {
+                    defer { sending = false }
+                    await deliver(data)
+                } else { await sendVoice(data, duration: duration) }
+            }
         } catch {
             try? FileManager.default.removeItem(at: url)
             status = PhoneCopy.text("Couldn't read the recording", "Не удалось прочитать запись")
         }
     }
 
-    private func cancelRecording() {
+    func cancelRecording() {
+        guard listening || audioRecorder != nil else { return }
+        standaloneVoiceHandler = nil
         audioRecorder?.stop(); audioRecorder = nil
         recordingTimer?.invalidate(); recordingTimer = nil
         if let recordingURL { try? FileManager.default.removeItem(at: recordingURL) }
@@ -612,8 +662,8 @@ final class PhoneLink: ObservableObject {
     }
 
     private func pollState() async {
-        while !Task.isCancelled, foreground, paired {
-            if screenVisible && supportsScreenFrames && connected && Date().timeIntervalSince(lastStateSync) < 0.65 {
+        while !Task.isCancelled, paired, foreground || busy {
+            if foreground && screenVisible && supportsScreenFrames && connected && Date().timeIntervalSince(lastStateSync) < 0.65 {
                 await refreshFrame()
             } else {
                 await refresh()
@@ -644,7 +694,7 @@ final class PhoneLink: ObservableObject {
     private func refresh() async {
         guard paired else { return }
         do {
-            let value = try await exchange(["action": "state", "screen": screenVisible ? "1" : "0"])
+            let value = try await exchange(["action": "state", "screen": foreground && screenVisible ? "1" : "0"])
             guard value["ok"] as? Bool == true else {
                 throw LinkError.rejected(value["error"] as? String ?? PhoneCopy.text("Pairing with Mac was lost", "Потеряно сопряжение с Mac"))
             }
@@ -715,7 +765,7 @@ final class PhoneLink: ObservableObject {
         connected = false
         resetManual()
         connection?.cancel(); connection = nil
-        if let endpoint = macs.first(where: { serviceName($0) == savedMacName })?.endpoint ?? lastEndpoint {
+        if let endpoint = lastEndpoint ?? savedEndpoint {
             await resume(endpoint)
         }
     }
@@ -725,13 +775,13 @@ final class PhoneLink: ObservableObject {
         return result.endpoint.debugDescription
     }
 
-    private func exchange(_ object: [String: String]) async throws -> [String: Any] {
+    private func exchange(_ object: [String: String], timeoutSeconds: Double = 15) async throws -> [String: Any] {
         guard let connection else { throw LinkError.disconnected }
         await acquireExchange()
         defer { releaseExchange() }
         guard self.connection === connection, !Task.isCancelled else { throw LinkError.disconnected }
         let timeout = Task {
-            do { try await Task.sleep(for: .seconds(15)) } catch { return }
+            do { try await Task.sleep(for: .seconds(timeoutSeconds)) } catch { return }
             connection.cancel()
         }
         defer { timeout.cancel() }

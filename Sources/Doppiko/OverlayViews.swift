@@ -150,15 +150,25 @@ struct ChatComposer: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            HStack(alignment: .bottom, spacing: 8) {
-                TextField(model.ui("Ask Doppiko…", "Напишите задачу…"), text: $model.draft, axis: .vertical)
+            HStack(alignment: .center, spacing: 6) {
+                TextField(model.ui("Write a request…", "Напишите запрос…"), text: $model.draft, axis: .vertical)
                     .font(.system(size: compact ? 13 : 14))
                     .textFieldStyle(.plain)
-                    .lineLimit(compact ? 1...3 : expanded ? 2...6 : 1...6)
+                    .lineLimit(compact ? 1...3 : 1...6)
+                    .tint(DoppikoTheme.accent)
                     .focused($inputFocused)
                     .onSubmit { if !model.isBusy && model.canSend { model.send() } }
                     .padding(.vertical, compact ? 5 : 8)
-                Spacer(minLength: 0)
+                if hasDraft && !model.isBusy {
+                    Button { model.startListening(autoFinish: false) } label: {
+                        Image(systemName: "mic").font(.system(size: 13, weight: .semibold))
+                            .frame(width: compact ? 26 : 32, height: compact ? 26 : 32)
+                            .foregroundStyle(DoppikoTheme.muted)
+                            .contentShape(Rectangle())
+                    }.buttonStyle(.plain)
+                        .help(model.ui("Record voice", "Записать голос"))
+                        .accessibilityLabel(model.ui("Record voice", "Записать голос"))
+                }
                 Button {
                     if recording { model.finishListening() }
                     else if model.isBusy { model.stop() }
@@ -168,16 +178,20 @@ struct ChatComposer: View {
                     Image(systemName: symbol).font(.system(size: 13, weight: .semibold))
                         .contentTransition(.symbolEffect(.replace))
                         .frame(width: compact ? 25 : 32, height: compact ? 25 : 32)
-                        .foregroundStyle(DoppikoTheme.paper)
-                        .background(DoppikoTheme.ink, in: RoundedRectangle(cornerRadius: 3))
+                        .foregroundStyle(DoppikoTheme.accent)
+                        .background(DoppikoTheme.accent.opacity(0.12), in: RoundedRectangle(cornerRadius: 7))
                 }
                 .buttonStyle(.plain).disabled(hasDraft && !model.isBusy && !model.canSend)
                 .help(actionTitle).accessibilityLabel(actionTitle)
             }
             .padding(.leading, compact ? 10 : 14).padding(.trailing, 6).padding(.vertical, compact ? 4 : 6)
         }
-        .background(WorkspaceGlass(radius: 8, polished: true))
-        .overlay { RoundedRectangle(cornerRadius: 8).strokeBorder(inputFocused ? DoppikoTheme.accent : DoppikoTheme.line).allowsHitTesting(false) }
+        .background(DoppikoTheme.canvas.opacity(0.96), in: RoundedRectangle(cornerRadius: 12))
+        .overlay {
+            RoundedRectangle(cornerRadius: 12)
+                .strokeBorder(DoppikoTheme.accent.opacity(inputFocused || recording ? 0.9 : 0.45))
+                .allowsHitTesting(false)
+        }
         .frame(maxWidth: compact ? .infinity : 560)
         .animation(reduceMotion || model.reducedMotion ? nil : .spring(response: 0.4, dampingFraction: 0.78), value: expanded)
         .padding(.horizontal, compact ? 16 : 0).padding(.bottom, compact ? 15 : 0)
@@ -233,7 +247,7 @@ struct MessageBubble: View {
                     Text(AICitation.attributedText(message.text, citations: message.citations))
                         .font(DoppikoTheme.font(14)).lineSpacing(5)
                         .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
-                    HStack(spacing: 12) {
+                    HStack(alignment: .center, spacing: 8) {
                     Button {
                         NSPasteboard.general.clearContents()
                         NSPasteboard.general.setString(message.text, forType: .string)
@@ -244,9 +258,9 @@ struct MessageBubble: View {
                             ZStack {
                                 DeskGlyph(role: .copy).opacity(copied ? 0 : 1)
                                 DeskGlyph(role: .check).opacity(copied ? 1 : 0)
-                            }.frame(width: 15, height: 15)
+                            }.frame(width: 16, height: 16)
                             if copied { Text(model.ui("Copied", "Скопировано")).font(.caption) }
-                        }
+                        }.frame(minWidth: 28, minHeight: 28)
                     }.buttonStyle(.plain).help(model.ui("Copy", "Копировать"))
                     .accessibilityLabel(copied ? model.ui("Copied", "Скопировано") : model.ui("Copy", "Копировать"))
                     .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: copied)
@@ -255,7 +269,8 @@ struct MessageBubble: View {
                         do { try await Task.sleep(for: .milliseconds(1500)); copied = false } catch { }
                     }
                     Button { model.readResponse(message) } label: {
-                        DeskGlyph(role: model.readingID == message.id ? .stop : .voice).frame(width: 17, height: 17)
+                        DeskGlyph(role: model.readingID == message.id ? .stop : .voice).frame(width: 16, height: 16)
+                            .frame(width: 28, height: 28)
                     }.buttonStyle(.plain).disabled(model.isBusy && model.readingID != message.id)
                     .help(model.ui("Read aloud / stop", "Озвучить / остановить"))
                     .accessibilityLabel(model.ui("Read aloud / stop", "Озвучить / остановить"))

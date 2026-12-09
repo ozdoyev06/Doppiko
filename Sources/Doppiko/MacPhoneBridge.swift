@@ -269,7 +269,9 @@ final class MacPhoneBridge: ObservableObject {
     func start() {
         guard listener == nil else { return }
         do {
-            let listener = try NWListener(using: .tcp, on: .any)
+            let parameters = NWParameters.tcp
+            parameters.includePeerToPeer = true
+            let listener = try NWListener(using: parameters, on: .any)
             listener.service = NWListener.Service(name: Host.current().localizedName ?? "Doppiko Mac",
                                                   type: "_doppiko._tcp")
             listener.newConnectionHandler = { [weak self] connection in

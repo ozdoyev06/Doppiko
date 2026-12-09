@@ -388,3 +388,137 @@ struct OnboardingView: View {
         }
     }
 }
+
+struct MacIntroduction: View {
+    @ObservedObject var model: AppModel
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var page = 0
+    @State private var editingKey = false
+    @FocusState private var keyFocused: Bool
+
+    private var labels: [(title: String, detail: String, icon: String)] {
+        [
+            (model.ui("Welcome to Doppiko", "Добро пожаловать в Doppiko"),
+             model.ui("Your assistant on iPhone and Mac.", "Ваш помощник на iPhone и Mac."), "bubble.left.and.bubble.right"),
+            (model.ui("Chat or speak", "Пишите или говорите"),
+             model.ui("Use the microphone or hold \(model.activationChord.displayName) to talk.",
+                      "Нажмите микрофон или удерживайте \(model.activationChord.displayName), чтобы говорить."), "waveform"),
+            (model.ui("Connect OpenAI", "Подключите OpenAI"),
+             model.ui("Paste your API key to start chatting.", "Вставьте ключ API, чтобы начать общение."), "key"),
+            (model.ui("Your Mac, up close", "Ваш Mac крупным планом"),
+             model.ui("Enable the access you need. Connect your iPhone from the Mac tab on your phone.",
+                      "Выберите нужные разрешения. Подключите iPhone во вкладке Mac на телефоне."), "display")
+        ]
+    }
+
+    var body: some View {
+        let slide = labels[page]
+        VStack(spacing: 20) {
+            HStack {
+                if page > 0 {
+                    Button { move(to: page - 1) } label: {
+                        Image(systemName: "chevron.left").frame(width: 36, height: 30)
+                    }.buttonStyle(.plain).accessibilityLabel(model.ui("Back", "Назад"))
+                }
+                Spacer()
+            }.frame(height: 32)
+            Spacer(minLength: 0)
+            ViewThatFits(in: .vertical) {
+                slideContent(slide)
+                ScrollView { slideContent(slide) }.scrollIndicators(.hidden)
+            }
+            Spacer(minLength: 0)
+            HStack(spacing: 6) {
+                ForEach(labels.indices, id: \.self) { index in
+                    Capsule().fill(index == page ? DoppikoTheme.accent : DoppikoTheme.line)
+                        .frame(width: index == page ? 18 : 6, height: 5)
+                }
+            }.accessibilityHidden(true)
+            Button { advance() } label: {
+                Label(page == labels.count - 1 ? model.ui("Start", "Начать") : model.ui("Continue", "Далее"),
+                      systemImage: "arrow.right")
+                    .font(.headline).frame(width: 300, height: 48)
+                    .background(DoppikoTheme.ink.opacity(0.075), in: Capsule())
+                    .overlay { Capsule().strokeBorder(DoppikoTheme.line) }
+            }.buttonStyle(.plain).keyboardShortcut(.defaultAction)
+            if page == 2 && !model.isKeyConfigured {
+                Button(model.ui("Set up later", "Настроить позже")) { move(to: page + 1) }
+                    .buttonStyle(.plain).font(.caption).foregroundStyle(DoppikoTheme.muted)
+            }
+        }
+        .padding(24)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(WorkspaceBackdrop())
+    }
+
+    private func slideContent(_ slide: (title: String, detail: String, icon: String)) -> some View {
+        VStack(spacing: 15) {
+            DoppikoCursorMark(size: 70, reducedMotion: reduceMotion || model.reducedMotion)
+            Image(systemName: slide.icon).font(.system(size: 25, weight: .light))
+                .foregroundStyle(DoppikoTheme.accent).accessibilityHidden(true)
+            Text(slide.title).font(DoppikoTheme.display(35)).accessibilityAddTraits(.isHeader)
+            Text(slide.detail).font(DoppikoTheme.font(14)).foregroundStyle(DoppikoTheme.muted)
+            if page == 2 { keyEntry }
+            if page == 3 { accessChoices }
+        }
+        .frame(maxWidth: 520)
+        .frame(maxWidth: .infinity)
+        .multilineTextAlignment(.center)
+        .contentTransition(.opacity)
+    }
+
+    @ViewBuilder private var keyEntry: some View {
+        if model.isKeyConfigured && !editingKey {
+            Button { editingKey = true; keyFocused = true } label: {
+                Label(model.ui("Replace saved key", "Заменить сохранённый ключ"), systemImage: "key")
+            }.buttonStyle(.plain).foregroundStyle(DoppikoTheme.accent)
+        } else {
+            SecureField("sk-…", text: $model.apiKeyDraft)
+                .textFieldStyle(.plain).focused($keyFocused).privacySensitive()
+                .padding(12)
+                .overlay {
+                    RoundedRectangle(cornerRadius: 12).strokeBorder(DoppikoTheme.accent.opacity(keyFocused ? 0.9 : 0.45))
+                }
+                .frame(maxWidth: 320)
+                .accessibilityLabel(model.ui("OpenAI API key", "Ключ API OpenAI"))
+                .onSubmit { advance() }
+            if let error = model.lastError {
+                Text(error).foregroundStyle(DoppikoTheme.muted).font(.caption)
+            }
+        }
+    }
+
+    private var accessChoices: some View {
+        HStack(spacing: 8) {
+            access(model.ui("Microphone", "Микрофон"), symbol: "mic", kind: "microphone", granted: model.microphoneGranted)
+            access(model.ui("Screen", "Экран"), symbol: "display", kind: "screen", granted: model.screenGranted)
+            access(model.ui("Control", "Управление"), symbol: "cursorarrow", kind: "accessibility", granted: model.accessibilityGranted)
+        }
+    }
+
+    private func access(_ title: String, symbol: String, kind: String, granted: Bool) -> some View {
+        Button { model.requestPermission(kind) } label: {
+            Label(title, systemImage: granted ? "checkmark" : symbol)
+        }.buttonStyle(DoppikoButtonStyle())
+            .disabled(granted || model.requestingPermission != nil)
+    }
+
+    private func advance() {
+        if page == 2 && (!model.isKeyConfigured || editingKey) {
+            guard !model.apiKeyDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                keyFocused = true
+                return
+            }
+            model.saveAPIKey()
+            guard model.lastError == nil else { return }
+            editingKey = false
+        }
+        if page == labels.count - 1 { model.completeSetup() }
+        else { move(to: page + 1) }
+    }
+
+    private func move(to newPage: Int) {
+        keyFocused = false
+        withAnimation(reduceMotion || model.reducedMotion ? nil : .easeInOut(duration: 0.22)) { page = newPage }
+    }
+}

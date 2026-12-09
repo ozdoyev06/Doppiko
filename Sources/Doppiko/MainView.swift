@@ -15,16 +15,7 @@ struct MainView: View {
     var body: some View {
         Group {
             if model.showingOnboarding {
-                OnboardingView(profile: $model.profile, apiKey: $model.apiKeyDraft,
-                    isKeyConfigured: model.isKeyConfigured,
-                    activationChord: model.activationChord,
-                    permissions: SetupPermissions(microphone: model.microphoneGranted, screen: model.screenGranted,
-                        accessibility: model.accessibilityGranted, requesting: model.requestingPermission,
-                        restartNeeded: model.permissionRestartNeeded),
-                    isPreviewingVoice: model.isPreviewingVoice, error: model.lastError.map(model.runtimeCopy),
-                    onSaveKey: model.saveAPIKey, onPermission: model.requestPermission,
-                    onPreviewVoice: previewVoice, onRestart: model.restartApplication,
-                    onComplete: model.completeSetup)
+                MacIntroduction(model: model)
                     .transition(.opacity)
             } else {
                 shell.transition(.opacity)
@@ -61,8 +52,6 @@ struct MainView: View {
                                 .font(DoppikoTheme.display(38)).tracking(-1.0)
                                 .accessibilityAddTraits(.isHeader)
                             ChatComposer(model: model, expandedInput: true)
-                                .padding(24)
-                                .background { TesselMosaic() }
                             ViewThatFits(in: .horizontal) {
                                 HStack { suggestions }
                                 VStack(alignment: .leading) { suggestions }
@@ -532,32 +521,4 @@ private struct ShiningLabel: View {
     }
 
     private var label: some View { Text(title).foregroundStyle(.white.opacity(0.68)) }
-}
-
-private struct TesselMosaic: View {
-    private let palette: [Color] = [
-        Color(red: 0.06, green: 0.09, blue: 0.39),
-        Color(red: 0.106, green: 0.212, blue: 0.949),
-        Color(red: 0.31, green: 0.42, blue: 1),
-        Color(red: 0.64, green: 0.7, blue: 1)
-    ]
-
-    var body: some View {
-        Canvas { context, size in
-            let tile: CGFloat = 10
-            let columns = Int(ceil(size.width / tile))
-            let rows = Int(ceil(size.height / tile))
-            for y in 0..<rows {
-                for x in 0..<columns {
-                    let wave = sin(Double(x) * 0.17 + Double(y) * 0.12)
-                    let noise = Double((x * 73 + y * 31 + x * y * 13) % 73) / 73
-                    let index = min(3, max(0, Int(1.35 + wave + noise * 2)))
-                    let frame = CGRect(x: CGFloat(x) * tile, y: CGFloat(y) * tile, width: tile, height: tile)
-                    context.fill(Path(frame), with: .color(palette[index]))
-                }
-            }
-        }
-        .accessibilityHidden(true)
-        .allowsHitTesting(false)
-    }
 }
