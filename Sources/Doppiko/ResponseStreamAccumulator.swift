@@ -14,6 +14,21 @@ struct AICitation: Codable, Hashable {
         return value
     }
 
+    static func formattedChatText(_ text: String, citations: [AICitation]) -> AttributedString {
+        var result = ChatPresentation.text(text)
+        var seen = Set<URL>()
+        var index = 0
+        for citation in citations.prefix(64) {
+            guard let url = citation.validatedURL, seen.insert(url).inserted else { continue }
+            index += 1
+            if index == 1 { result += AttributedString("\n") }
+            var reference = AttributedString(" [\(index)]")
+            reference.link = url
+            result += reference
+        }
+        return result
+    }
+
     /// Preserve literal answer text. Invalid annotation offsets fall back to
     /// a linked marker at the end instead of unsafe UTF-16 slicing.
     static func attributedText(_ text: String, citations: [AICitation]) -> AttributedString {

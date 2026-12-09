@@ -246,7 +246,7 @@ struct MessageBubble: View {
                         DoppikoCursorMark(size: 12)
                         Spacer(minLength: 0)
                     }
-                    Text(message.citations.isEmpty ? ChatPresentation.text(message.text) : AICitation.attributedText(message.text, citations: message.citations))
+                    Text(AICitation.formattedChatText(message.text, citations: message.citations))
                         .font(DoppikoTheme.font(14)).lineSpacing(5)
                         .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
                     HStack(alignment: .center, spacing: 8) {
