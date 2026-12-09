@@ -1557,7 +1557,7 @@ private final class PhoneSpeech: ObservableObject {
                         cache.setObject(pcm as NSData, forKey: cacheKey, cost: pcm.count)
                     }
                     try player.flush { [weak self] in
-                        guard let self, generation == token else { return }
+                        guard let self, self.generation == token else { return }
                         self.reply?.nextPhrase = index + 1
                         self.persist()
                     }
@@ -1722,8 +1722,8 @@ private final class PhonePCMOutput {
         outstanding += 1
         node.scheduleBuffer(buffer, completionCallbackType: .dataPlayedBack) { [weak self] _ in
             Task { @MainActor in
-                guard let self, started else { return }
-                outstanding -= 1
+                guard let self, self.started else { return }
+                self.outstanding -= 1
                 onPlayed?()
             }
         }
