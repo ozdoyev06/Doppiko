@@ -29,7 +29,10 @@ enum OpenAIModels {
             let offersSearch = tools.contains { ["web_search", "web_search_preview"].contains($0["type"] as? String ?? "") }
             return requested == "low" || offersSearch ? "low" : "minimal"
         }
-        return ["none", "low"].contains(requested) ? requested : "low"
+        let supported: Set<String> = model == assistant || model == routing
+            ? ["none", "low", "medium", "high", "xhigh", "max"]
+            : model.hasPrefix("gpt-6") ? ["low", "medium", "high", "xhigh", "max"] : ["none", "low"]
+        return supported.contains(requested) ? requested : "low"
     }
     private static func cutoff(_ year: Int, _ month: Int, _ day: Int) -> Date {
         var calendar = Calendar(identifier: .gregorian)
@@ -749,7 +752,7 @@ final class OpenAIClient {
                           computerFrame: (width: Int, height: Int)?) async throws -> AIReply {
         ResponseTransportTrace.note("action.client.enter")
         return try await respond(input: input, tools: tools, instructions: instructions,
-                                 reasoningEffort: "low", maxOutputTokens: 4096, responseTimeout: 40,
+                                 reasoningEffort: "medium", maxOutputTokens: 4096, responseTimeout: 40,
                                  computerFrame: computerFrame)
     }
 

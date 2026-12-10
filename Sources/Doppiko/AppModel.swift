@@ -759,6 +759,15 @@ final class AppModel: ObservableObject {
     }
 
     private func actionTools(state: ActionTurnState) -> [[String: Any]] {
+        // In desktop-control mode, send the request straight to OpenAI's native
+        // computer tool. Do not offer local UI, file, game, canvas or app routers.
+        if screenEnabled, computerEnabled, state.cameraFrame == nil, !state.canvas,
+           desktopAction != nil || DesktopPermissions.accessibilityGranted {
+            var native: [[String: Any]] = [["type": "computer"]]
+            if webSearchEnabled { native.append(["type": "web_search", "search_context_size": "low"]) }
+            return native
+        }
+
         var tools = AssistantPersonalTools.schemas + Self.canvasTools
         if computerEnabled {
             tools.append(["type": "function", "name": "app_action", "strict": false,
