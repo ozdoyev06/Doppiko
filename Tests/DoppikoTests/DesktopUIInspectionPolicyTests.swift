@@ -30,6 +30,57 @@ final class DesktopUIInspectionPolicyTests: XCTestCase {
         XCTAssertNil(DesktopUIInspectionPolicy.textValue(role: "AXTextField", raw: "password=do-not-expose"))
     }
 
+    func testNonEditableControlValuesAndStateAreAvailableToComputerModel() {
+        XCTAssertEqual(DesktopUIInspectionPolicy.semanticValue(role: "AXButton", raw: "Record screen"), "Record screen")
+        XCTAssertEqual(DesktopUIInspectionPolicy.semanticValue(role: "AXCheckBox", raw: NSNumber(value: true)), "true")
+        XCTAssertEqual(DesktopUIInspectionPolicy.semanticValue(role: "AXSlider", raw: NSNumber(value: 42)), "42")
+        XCTAssertNil(DesktopUIInspectionPolicy.semanticValue(role: "AXTextField", raw: "private text"))
+        XCTAssertNil(DesktopUIInspectionPolicy.semanticValue(role: "AXButton", raw: "sk-proj-" + String(repeating: "x", count: 40)))
+        XCTAssertTrue(DesktopUIInspectionPolicy.shouldReadSelectionState(role: "AXMenuItem"))
+        XCTAssertFalse(DesktopUIInspectionPolicy.shouldReadSelectionState(role: "AXStaticText"))
+    }
+
+    func testModelContextKeepsButtonSemanticsAndOmitsEditableValues() throws {
+        var inspection = DesktopUIInspection(processID: 123, bundleID: "test.fixture", appName: "Fixture")
+        inspection.controls = [
+            DesktopUIControl(index: 0, parent: nil, role: "AXButton", title: nil,
+                description: "Screen recording", help: "Stop capture", identifier: "captureToggle",
+                enabled: true, selected: true, expanded: false, focused: false,
+                availableActions: ["AXPress"], actionsReadComplete: true,
+                bounds: DesktopUIBounds(x: 10, y: 20, width: 80, height: 30),
+                globalBounds: DesktopUIBounds(x: -10, y: 20, width: 80, height: 30),
+                value: nil, valueTruncated: false, semanticValue: "true"),
+            DesktopUIControl(index: 1, parent: nil, role: "AXTextField", title: "Email", description: nil,
+                help: nil, identifier: "email", enabled: true, selected: nil, expanded: nil, focused: true,
+                availableActions: [], actionsReadComplete: true, bounds: nil, globalBounds: nil,
+                value: "private editable text", valueTruncated: false, semanticValue: nil)
+        ]
+        let raw = try DesktopUIInspectionPolicy.encoded(inspection)
+        let safe = try XCTUnwrap(DesktopUIInspectionPolicy.modelContext(from: raw))
+        let json = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(safe.utf8)) as? [String: Any])
+        let controls = try XCTUnwrap(json["controls"] as? [[String: Any]])
+        let button = try XCTUnwrap(controls.first)
+        XCTAssertEqual(button["semanticValue"] as? String, "true")
+        XCTAssertEqual(button["description"] as? String, "Screen recording")
+        XCTAssertEqual(button["help"] as? String, "Stop capture")
+        XCTAssertEqual(button["selected"] as? Bool, true)
+        XCTAssertEqual(button["expanded"] as? Bool, false)
+        XCTAssertEqual(button["availableActions"] as? [String], ["AXPress"])
+        XCTAssertNil(button["globalBounds"])
+        XCTAssertFalse(safe.contains("private editable text"))
+        XCTAssertFalse(controls.contains { $0["value"] != nil })
+    }
+
+    func testClickReceiptUsesNativeAccessibleTargetInsteadOfGuessing() {
+        let summary = DesktopUIInspectionPolicy.targetSummary(role: "AXButton", title: nil,
+            description: "Screen capture", help: nil, identifier: "capture", value: "on",
+            enabled: true, selected: true, expanded: false, actions: ["AXPress"])
+        XCTAssertEqual(summary, "AXButton · \"Screen capture\" · value=\"on\" · enabled · selected · collapsed · actions=AXPress")
+        XCTAssertNil(DesktopUIInspectionPolicy.targetSummary(role: "AXButton", title: nil,
+            description: nil, help: nil, identifier: nil, value: nil, enabled: true,
+            selected: nil, expanded: nil, actions: ["AXPress"]))
+    }
+
     func testImageCoordinatesUseExactScreenshotScaleAndNegativeDisplayOrigin() throws {
         let frame = try XCTUnwrap(DesktopUICoordinateFrame.screenshot(width: 960, height: 600,
             displayBounds: CGRect(x: -1_440, y: -900, width: 1_440, height: 900)))
@@ -56,9 +107,9 @@ final class DesktopUIInspectionPolicyTests: XCTestCase {
         var inspection = DesktopUIInspection(processID: 123, bundleID: "test.fixture", appName: "Disposable fixture")
         inspection.controls = (0..<140).map { index in
             DesktopUIControl(index: index, parent: nil, role: "AXTextField", title: "Field \(index)", description: nil,
-                identifier: "field-\(index)", enabled: true, focused: index == 0,
+                help: nil, identifier: "field-\(index)", enabled: true, selected: nil, expanded: nil, focused: index == 0,
                 availableActions: ["AXConfirm", "AXShowMenu"], actionsReadComplete: true, bounds: nil, globalBounds: nil,
-                value: String(repeating: "界", count: 300), valueTruncated: true)
+                value: String(repeating: "界", count: 300), valueTruncated: true, semanticValue: nil)
         }
         let text = try DesktopUIInspectionPolicy.encoded(inspection)
         XCTAssertLessThanOrEqual(text.utf8.count, 16_000)
@@ -70,5 +121,9 @@ final class DesktopUIInspectionPolicyTests: XCTestCase {
         XCTAssertEqual(json["truncated"] as? Bool, true)
         XCTAssertTrue((json["reasons"] as? [String] ?? []).contains("json_byte_limit"))
         XCTAssertTrue((json["reasons"] as? [String] ?? []).contains("node_limit"))
+        let safeContext = try XCTUnwrap(DesktopUIInspectionPolicy.modelContext(from: text))
+        let contextJSON = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(safeContext.utf8)) as? [String: Any])
+        XCTAssertEqual(contextJSON["truncated"] as? Bool, true)
+        XCTAssertEqual(contextJSON["truncationReasons"] as? [String], ["node_limit", "json_byte_limit"])
     }
 }

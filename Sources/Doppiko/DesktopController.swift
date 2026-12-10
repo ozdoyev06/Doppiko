@@ -608,7 +608,10 @@ final class DesktopController: ObservableObject {
             let count = kind == "click" ? 1 : 2
             let forceApplication = clickMethod == .application
             let expectedFrontmostPID = forceApplication ? NSWorkspace.shared.frontmostApplication?.processIdentifier : nil
-            try await movePointer(to: point, systemInput: (forceApplication || cuaPointer) ? false : nil)
+            let targetTask = Task { await DesktopUIInspector.targetDescription(at: point) }
+            do { try await movePointer(to: point, systemInput: (forceApplication || cuaPointer) ? false : nil) }
+            catch { targetTask.cancel(); throw error }
+            let targetDescription = await targetTask.value
             lastInputPoint = point
             if forceApplication {
                 aiPointer.setPhase(.pressed)
@@ -660,7 +663,8 @@ final class DesktopController: ObservableObject {
                     if index < count { try await pause(0.07) }
                 }
             }
-            lastAction = t("Click sent · \(Int(point.x)), \(Int(point.y))", "Клик отправлен · \(Int(point.x)), \(Int(point.y))")
+            let clickReceipt = t("Click sent · \(Int(point.x)), \(Int(point.y))", "Клик отправлен · \(Int(point.x)), \(Int(point.y))")
+            lastAction = clickReceipt + (targetDescription.map { " · \($0)" } ?? "")
         case "move":
             let point = try actionPoint(action, snapshot: snapshot)
             let useCua = cuaPointer && pointerModifiers.isEmpty
