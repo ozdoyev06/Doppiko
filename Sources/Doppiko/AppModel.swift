@@ -655,15 +655,6 @@ final class AppModel: ObservableObject {
         var previousCalls: [[String: Any]] = []
         var receipts: [[String: Any]] = []
         var resultNotes: [String] = []
-        var sceneProgress = GameSceneProgress()
-        var stationaryObservations = 0
-        var verificationReminder = false
-        var progress: ActionTurnProgress
-        var pendingSignature = ""
-        var pendingSceneAdvanced = false
-        var objectiveVerified = false
-        var hasAction = false
-        var recoverySpoken = false
     }
 
     private func runActionTurn(_ text: String, snapshot: DesktopSnapshot?, token: UUID, origin: ScreenInputPolicy.Origin,
@@ -674,8 +665,7 @@ final class AppModel: ObservableObject {
         let gestureFrame = screenEnabled ? snapshot.flatMap { $0.gestureRegions.isEmpty && $0.gestureLoopBounds == nil ? nil : $0 } : nil
         var state = ActionTurnState(frame: gestureFrame,
                                     ownerPID: gestureFrame == nil ? nil : NSWorkspace.shared.frontmostApplication?.processIdentifier,
-                                    windowID: gestureFrame == nil ? nil : foregroundWindowID(),
-                                    progress: ActionTurnProgress(objective: text))
+                                    windowID: gestureFrame == nil ? nil : foregroundWindowID())
         let context = requestHistoryContext(query: text, includeEdits: state.frame != nil)
         if soundEnabled && playCurrentReplyOnMac { _ = startAnswerSpeech(token: token, voice: profile.voice) }
 
@@ -691,9 +681,8 @@ final class AppModel: ObservableObject {
             if let priorProgress {
                 parts.append(["type": "input_text", "text": "Prior progress for the immediately preceding clarification. Use only if the latest user message answers that question. Recheck any uncertain effect before retrying.\n" + priorProgress])
             }
-            parts.append(["type": "input_text", "text": state.progress.context])
             if !state.resultNotes.isEmpty {
-                parts.append(["type": "input_text", "text": "Tool observations, not proof of task completion. Verify effects and preserve the original objective.\n" + state.resultNotes.suffix(12).joined(separator: "\n")])
+                parts.append(["type": "input_text", "text": "Recent tool observations:\n" + state.resultNotes.suffix(12).joined(separator: "\n")])
             }
             if let frame = state.frame, !state.canvas, state.cameraFrame == nil, state.receipts.allSatisfy({ $0["type"] as? String != "computer_call_output" }) {
                 parts.append(["type": "input_text", "text": frame.gestureDescription])
@@ -717,10 +706,6 @@ final class AppModel: ObservableObject {
             let instructions = Self.instructions + "\n" + profile.systemInstructions
                 + "\nIf the user requests an action, call a supplied tool now. Do not answer with a plan or acknowledgement alone. Use app_action to launch named apps and computer for GUI input. Use camera_preview for on/off and look_through_camera only for visual analysis. Never say an action succeeded before inspecting its tool result. If the tools are missing because desktop control is off, say which control is needed."
                 + "\nIf an app or website reports a quota, cooldown, generation limit, or blocked operation, read the actual message. Do not sit and recheck a limit. Continue independent steps or choose an already authorized alternative that does not bypass the limit. Before changing the service, spending money, or postponing the work, call ask_follow_up with one concrete question. Only wait for a stated time if the user explicitly requested waiting. Do not confuse the target app's quota with OpenAI's limits."
-                + Self.actionProgressInstructions
-                + (state.stationaryObservations >= 2
-                    ? "\nThe screen has already been checked repeatedly without a material change. Choose a useful action on the existing screen, switch to an authorized independent step, or call ask_follow_up. Do not issue wait or screenshot for this state again."
-                    : "")
                 + (tools.contains { $0["type"] as? String == "computer" } ? "\n" + Self.computerInstructions : "")
             ResponseTransportTrace.note("action.before.response")
             let start = Date()
@@ -734,14 +719,6 @@ final class AppModel: ObservableObject {
             guard let call = reply.calls.first else {
                 let answer = reply.text.trimmingCharacters(in: .whitespacesAndNewlines)
                 guard !answer.isEmpty else { throw LiveError.empty }
-                if !state.progress.canConfirmObjective || (state.hasAction && !state.objectiveVerified) {
-                    guard !state.verificationReminder else {
-                        throw DesktopError.invalidAction(state.progress.currentObstacle ?? ui("The last change could not be verified.", "Не удалось проверить результат последнего действия."))
-                    }
-                    state.verificationReminder = true
-                    state.resultNotes.append("Before concluding, inspect the actual result of the last action. Tool invocation alone is not proof of success. If evidence is insufficient, obtain a fresh observation or explain the specific blocker. Do not repeat an unchanged action.")
-                    continue
-                }
                 if state.canvas { try await drawingWorkspace.waitForPresentation() }
                 await deliverActionAnswer(answer, token: token, voice: profile.voice, citations: reply.citations)
                 return
@@ -752,7 +729,7 @@ final class AppModel: ObservableObject {
             if call.name == "ask_follow_up" {
                 let question = AssistantPersonalTools.clean(call.arguments["question"] as? String, max: 260)
                 guard !question.isEmpty else { throw LiveError.empty }
-                try await askFollowUp(question, objective: state.progress.context, token: token, voice: profile.voice,
+                try await askFollowUp(question, objective: text, token: token, voice: profile.voice,
                                       localVoice: origin == .voice && lastInputOrigin != "phone_voice")
                 return
             }
@@ -761,135 +738,22 @@ final class AppModel: ObservableObject {
                 ? ui("Opening camera", "Включаю камеру") : ui("Executing action", "Выполняю действие")
             state.previousCalls = reply.continuationItems
             state.receipts = []
-            if call.name == "plan_task" {
-                let steps = call.arguments["outcomes"] as? [String] ?? []
-                let accepted = state.progress.setMilestones(steps)
-                if state.progress.attempt("plan_task") == .stop {
-                    throw DesktopError.invalidAction(ui("The task outcomes could not be established.", "Не удалось определить проверяемые этапы задачи."))
-                }
-                state.receipts.append(["type": "function_call_output", "call_id": call.callID,
-                                       "output": accepted ? "Outcomes recorded. Work on outcome 1." : "Provide 1–8 distinct observable outcomes before input."])
-                continue
-            }
-            if call.name == "verify_action" {
-                let evidence = AssistantPersonalTools.clean(call.arguments["evidence"] as? String, max: 400)
-                let achieved = call.arguments["achieved"] as? Bool ?? false
-                let id = call.arguments["receipt"] as? Int
-                let finalAssessment = id == 0 && state.hasAction && state.progress.canConfirmObjective
-                if finalAssessment, state.progress.attempt("objective-verification") == .stop {
-                    throw DesktopError.invalidAction(ui("The task result could not be confirmed.", "Не удалось подтвердить итог задачи."))
-                }
-                let accepted = !finalAssessment ? id.map {
-                    state.progress.verify(id: $0, achieved: achieved, evidence: evidence,
-                                          signature: state.pendingSignature, sceneAdvanced: state.pendingSceneAdvanced,
-                                          milestone: call.arguments["milestone"] as? Int)
-                } ?? false : achieved && !evidence.isEmpty
-                if !achieved, call.arguments["stop"] as? Bool == true,
-                   let blocker = state.progress.blocker, state.progress.pending == nil {
-                    throw DesktopError.invalidAction(blocker)
-                }
-                state.receipts.append(["type": "function_call_output", "call_id": call.callID,
-                                       "output": accepted ? "Receipt assessed." : "Receipt or milestone was not verified. Follow the current outcome and use concrete evidence."])
-                if accepted {
-                    if !finalAssessment { state.verificationReminder = false }
-                    if achieved && !finalAssessment { completedActionCount += 1 }
-                    state.objectiveVerified = achieved && state.progress.canConfirmObjective
-                        && call.arguments["objective_met"] as? Bool == true
-                }
-                else if state.progress.attempt("invalid-verification") == .stop {
-                    throw DesktopError.invalidAction(state.progress.currentObstacle ?? ui("The action receipt was not verified.", "Результат действия не подтверждён."))
-                }
-                continue
-            }
-
-            let arguments = call.computer?.nativeArguments ?? call.arguments
-            let data = try? JSONSerialization.data(withJSONObject: arguments, options: .sortedKeys)
-            let key = call.name + (data.map { String(decoding: $0, as: UTF8.self) } ?? "")
-            let changesState = call.computer?.hasInput ?? (
-                ["canvas_action", "camera_preview", "local_face_profile"].contains(call.name)
-                || (call.name == "game_input" && arguments["action"] as? String != "status")
-                || (call.name == "app_action" && arguments["action"] as? String == "launch")
-                || (call.name == "file_action" && arguments["action"] as? String != "list"))
-            let retry = state.progress.attempt(key)
-            if retry == .changeStrategy {
-                state.resultNotes.append("The current outcome is unchanged. Revisit its prerequisite or use a different control. Do not alternate between the same views.")
-                if state.progress.needsRecovery, !state.recoverySpoken, let speech = answerSpeech {
-                    state.recoverySpoken = true
-                    speech.narrate(.init(requestID: token, itemID: "action-recovery", phase: .commentary,
-                                         text: ui("I’m going to try a different approach.", "Попробую другой способ."),
-                                         isItemComplete: true), completeCue: true)
-                }
-            }
-            if retry == .stop {
-                throw DesktopError.invalidAction(state.progress.currentObstacle ?? state.progress.remainingMilestone.map {
-                    ui("Could not verify this outcome: ", "Не удалось подтвердить этап: ") + $0
-                } ?? ui("Repeated attempts did not produce a confirmed result.", "Повторные попытки не дали подтверждённого результата."))
-            }
-            let refusal: String?
-            if call.computer?.hasInput == true && !state.progress.hasPlan {
-                refusal = "No input sent. Use plan_task first to register observable outcomes."
-            } else if changesState && state.progress.pending != nil {
-                refusal = "Input withheld. Verify the pending receipt before attempting another change."
-            } else if state.progress.isRepeated(key) && (state.progress.remainingMilestone != nil || state.progress.blocker != nil || state.stationaryObservations >= 2) {
-                refusal = "Repeated attempt withheld. Use a different approach or report the concrete obstacle."
-            } else {
-                refusal = nil
-            }
-            if let refusal {
-                state.resultNotes.append(refusal)
-                if let computer = call.computer {
-                    let frame = try cleanScreenCapture(pointing: false)
-                    state.frame = frame
-                    state.ownerPID = NSWorkspace.shared.frontmostApplication?.processIdentifier
-                    state.windowID = foregroundWindowID()
-                    guard computer.safetyChecks.isEmpty else {
-                        throw DesktopError.invalidAction(ui("A computer action needs approval and cannot proceed while the previous step is unverified.", "Действие требует подтверждения, а результат предыдущего шага ещё не проверен."))
-                    }
-                    state.receipts.append(try computer.makeOutput(screenshotDataURL: frame.dataURL, acknowledgedSafetyChecks: []))
-                } else {
-                    state.receipts.append(["type": "function_call_output", "call_id": call.callID, "output": refusal])
-                }
-                if state.resultNotes.count > 12 { state.resultNotes = Array(state.resultNotes.suffix(12)) }
-                continue
-            }
-            let beforeAction = changesState ? state.frame : nil
-            if changesState {
-                state.pendingSceneAdvanced = false
-                state.hasAction = true
-                state.objectiveVerified = false
-                state.progress.recordAction()
-                state.pendingSignature = key
-                state.verificationReminder = false
-            }
-            let receiptPrefix = changesState ? "Receipt #\(state.progress.pending ?? 0): " : ""
             if let computer = call.computer {
                 let result = try await performComputerRound(computer, state: &state, token: token, voice: profile.voice)
                 state.receipts.append(result.receipt)
-                if let frame = state.frame {
-                    let sameScene = state.sceneProgress.unchangedSeconds(frame, owner: state.ownerPID) != nil
-                    if !changesState { state.stationaryObservations = sameScene ? state.stationaryObservations + 1 : 1 }
-                    else if !sameScene { state.stationaryObservations = 0 }
-                }
-                if let failure = result.failure { state.progress.recordFailure(failure) }
-                state.resultNotes.append(receiptPrefix + result.note)
+                state.resultNotes.append(result.note)
+                if computer.hasInput { completedActionCount += 1 }
             } else {
                 let result = try await performActionTool(call, state: &state, token: token)
-                if changesState, call.name == "file_action",
-                   let response = try? JSONDecoder().decode(FileAgentResult.self, from: Data(result.utf8)),
-                   response.status != .completed {
-                    state.progress.recordFailure(response.message)
-                }
-                state.receipts.append(["type": "function_call_output", "call_id": call.callID, "output": receiptPrefix + result])
+                state.receipts.append(["type": "function_call_output", "call_id": call.callID, "output": result])
                 let privateTool = ["personal_memory", "local_face_profile", "mac_context", "edit_memory", "settings_guide"].contains(call.name)
                 if !privateTool {
-                    state.resultNotes.append(receiptPrefix + call.name + " → " + String(result.prefix(280)))
-                    if !changesState {
-                        conversationMemory.rememberAction(tool: call.name, arguments: call.arguments, result: result)
-                    }
+                    state.resultNotes.append(call.name + " → " + String(result.prefix(280)))
+                    conversationMemory.rememberAction(tool: call.name, arguments: call.arguments, result: result)
                 }
-            }
-            if let beforeAction, let after = state.frame {
-                state.pendingSceneAdvanced = state.sceneProgress.observe(before: beforeAction, after: after)
+                if !["personal_memory", "local_face_profile", "mac_context", "edit_memory", "settings_guide", "read_screen", "read_ui", "web_search"].contains(call.name) {
+                    completedActionCount += 1
+                }
             }
             if state.resultNotes.count > 12 { state.resultNotes = Array(state.resultNotes.suffix(12)) }
         }
@@ -909,22 +773,6 @@ final class AppModel: ObservableObject {
                desktopAction != nil || DesktopPermissions.accessibilityGranted {
                 tools.append(["type": "computer"])
             }
-        }
-        if !state.progress.hasPlan && tools.contains(where: { $0["type"] as? String == "computer" }) {
-            tools.append(["type": "function", "name": "plan_task", "strict": false,
-                "description": "Register observable outcomes in dependency order before GUI input. Describe what must be true and verifiable, not what to click.",
-                "parameters": ["type": "object", "properties": [
-                    "outcomes": ["type": "array", "items": ["type": "string"], "minItems": 1, "maxItems": 8]],
-                    "required": ["outcomes"], "additionalProperties": false]])
-        }
-        if state.hasAction {
-            tools.append(["type": "function", "name": "verify_action", "strict": false,
-                "description": "Assess the immediate effect of this receipt. Successful preparation or navigation uses achieved=true with no milestone. Continue work from a partial state. Set stop=true only for an actual obstacle that rules out useful authorized next steps.",
-                "parameters": ["type": "object", "properties": [
-                    "receipt": ["type": "integer"], "achieved": ["type": "boolean"],
-                    "evidence": ["type": "string"], "stop": ["type": "boolean"],
-                    "objective_met": ["type": "boolean"], "milestone": ["type": "integer"]],
-                    "required": ["receipt", "achieved", "evidence"], "additionalProperties": false]])
         }
         if webSearchEnabled { tools.append(["type": "web_search", "search_context_size": "low"]) }
         return tools
@@ -994,7 +842,6 @@ final class AppModel: ObservableObject {
                 else { await cameraPreview.close() }
                 guard cameraPreview.isOpen == enabled else {
                     let failure = "The camera preview did not reach the requested state."
-                    state.progress.recordFailure(failure)
                     return failure
                 }
                 return enabled ? "Local camera preview is open. No frames were sent." : "Local camera preview is closed."
@@ -1046,7 +893,6 @@ final class AppModel: ObservableObject {
                     state.ownerPID = NSWorkspace.shared.frontmostApplication?.processIdentifier
                     state.windowID = foregroundWindowID()
                     let note = "No keys pressed. Inspect the attached game screen before choosing the first input."
-                    state.progress.recordFailure(note)
                     return note
                 }
                 let result = try await game.perform(request, snapshot: state.frame, targetPID: state.ownerPID)
@@ -1069,7 +915,6 @@ final class AppModel: ObservableObject {
             }
         } catch is CancellationError { throw CancellationError() }
         catch {
-            state.progress.recordFailure(error.localizedDescription)
             return "Action failed: " + error.localizedDescription
         }
     }
@@ -2455,15 +2300,6 @@ final class AppModel: ObservableObject {
         "description": "Read the foreground app's native controls, labels, editable values, enabled state, actual accessibility actions and bounds without clicking. Use with screenshots for accurate interaction, to understand a failure, and to verify a possibly completed action before retrying. Protected content is excluded. Follow the returned coordinate system; stale observations cannot authorize an action. Custom canvases may expose few controls; use screen/keyboard/file/game tools instead.",
         "parameters": ["type": "object", "properties": [:], "required": [], "additionalProperties": false]
     ]]
-    private static let actionProgressInstructions = """
-
-    Keep the user's requested end result as the active goal across screens. Use plan_task to track a small number of meaningful, independently verifiable results, not a checklist of clicks. Make each outcome a clear end state in the user's task. Group routine navigation and prerequisites under the result they serve. A candidate, search result, opened tab or selected item alone is not a completed outcome; confirm the actual state that makes it usable before marking that outcome. Set a milestone only when its full outcome is visibly true. After every action, use the fresh result to choose the next useful action. Partial progress is not failure: continue from the current screen without restarting completed work or asking the user to direct routine steps. Do not stop or call something a blocker merely because an outcome is still unfinished. Stop only when an observed external restriction leaves no useful authorized action. Verify the finished user-requested result before reporting success.
-
-    Keep action decisions focused and efficient. When the visible interface and next controls are clear, make the useful actions in a compact batch; inspect the returned screen before acting on any unexpected state. Skip redundant screenshots, waits, repeated checks and narration between routine actions. If an action did not have its intended effect, recognize the discrepancy and continue from what is actually visible. Do not announce that you will try another approach or narrate routine planning; take the next useful action or state a concrete blocker. Keep ordinary commentary brief and do not expose internal reasoning.
-
-    For each receipt, report achieved=true with concise evidence when the immediate action succeeded, but omit milestone until its complete planned outcome is verified. Use achieved=false only when the action failed or its result cannot be determined; continue if another useful action remains. Never use stop=true for an unfinished outcome alone. Ask one precise question only when the user must supply information. Set objective_met=true only after the entire requested result is verified. For a launch-only request, a real app process ID proves launch; for other requests, a tool call alone never proves completion.
-    """
-
     private static let computerInstructions = """
     Use the built-in OpenAI Responses computer tool for every screen or GUI action. The app executes only the structured actions OpenAI returns and sends a fresh full-resolution screenshot back with the matching call ID. Use current screenshot pixel coordinates. Keep each call compact (1–8 ordered actions), inspect the returned screenshot, then choose the next step. Use screenshot-only calls when a fresh observation is needed. Use the Mac Command key for macOS shortcuts and the real system pointer and keyboard. Never invent a control, repeat an uncertain action blindly, or claim completion without verifying the resulting screen. Respect OpenAI safety checks and the app's cancellation and permission controls. Keep ordinary replies concise and speak while actions run when speech is enabled.
     """
