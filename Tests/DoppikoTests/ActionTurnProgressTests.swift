@@ -67,4 +67,27 @@ final class ActionTurnProgressTests: XCTestCase {
         XCTAssertEqual(progress.attempt("next"), .proceed)
     }
 
+    func testAlternatingViewsDoNotUnlockDestinationBeforeSourceExists() {
+        var progress = ActionTurnProgress(objective: "Transfer a photo between two sites")
+        XCTAssertTrue(progress.setMilestones(["Source photo is available as a local file", "Destination shows the attached photo"]))
+        for step in 1...6 {
+            let action = step.isMultiple(of: 2) ? "open destination tab" : "open source tab"
+            if step == 6 { XCTAssertEqual(progress.attempt(action), .changeStrategy) }
+            else { _ = progress.attempt(action) }
+            progress.recordAction()
+            // Rewording a navigation result, and even changing the screen, cannot advance an outcome.
+            XCTAssertTrue(progress.verify(id: step, achieved: true, evidence: "Tab became visible \(step)",
+                                          signature: action, sceneAdvanced: true))
+        }
+        XCTAssertFalse(progress.canConfirmObjective)
+        XCTAssertEqual(progress.remainingMilestoneNumber, 1)
+        progress.recordAction()
+        XCTAssertFalse(progress.verify(id: 7, achieved: true, evidence: "Destination preview", signature: "attach", milestone: 2))
+        XCTAssertTrue(progress.verify(id: 7, achieved: true, evidence: "Downloads lists photo.jpg", signature: "download", milestone: 1))
+        XCTAssertEqual(progress.attempt("open destination tab"), .proceed)
+        progress.recordAction()
+        XCTAssertTrue(progress.verify(id: 8, achieved: true, evidence: "Destination preview lists photo.jpg", signature: "attach", milestone: 2))
+        XCTAssertTrue(progress.canConfirmObjective)
+    }
+
 }

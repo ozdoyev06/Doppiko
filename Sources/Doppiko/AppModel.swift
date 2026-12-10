@@ -663,6 +663,7 @@ final class AppModel: ObservableObject {
         var pendingSceneAdvanced = false
         var objectiveVerified = false
         var hasAction = false
+        var recoverySpoken = false
     }
 
     private func runActionTurn(_ text: String, snapshot: DesktopSnapshot?, token: UUID, origin: ScreenInputPolicy.Origin,
@@ -717,6 +718,7 @@ final class AppModel: ObservableObject {
                 + "\nIf the user requests an action, call a supplied tool now. Do not answer with a plan or acknowledgement alone. Use app_action to launch named apps and computer for GUI input. Use camera_preview for on/off and look_through_camera only for visual analysis. Never say an action succeeded before inspecting its tool result. If the tools are missing because desktop control is off, say which control is needed."
                 + "\nIf an app or website reports a quota, cooldown, generation limit, or blocked operation, read the actual message. Do not sit and recheck a limit. Continue independent steps or choose an already authorized alternative that does not bypass the limit. Before changing the service, spending money, or postponing the work, call ask_follow_up with one concrete question. Only wait for a stated time if the user explicitly requested waiting. Do not confuse the target app's quota with OpenAI's limits."
                 + "\nAfter each action that changes state, inspect the actual outcome and call verify_action with the current receipt number and specific evidence. Set objective_met=true only when the entire user request is satisfied by the observed effects. If all receipts were already assessed, cite the evidence for the full objective in verify_action with receipt=0. Use achieved=false when the requested effect is absent, unverified, or failed. A click, accepted input, or elapsed time alone does not prove an effect. With an unresolved obstacle, recover using a different authorized approach, ask a concrete question, or use verify_action with stop=true to report the blocker. Keep the user's full objective in view."
+                + "\nBefore the first GUI input call plan_task with observable outcomes in dependency order. Define outcomes as real results, not UI navigation: get and identify the source artifact before going to its destination, then verify it was placed there. A tab switch, menu opening, focus change or screenshot does not complete an outcome. Work only on the current outcome. In verify_action use milestone with the current 1-based outcome number only when fresh evidence identifies that specific outcome. Omit milestone for preparation or navigation. If your recent actions returned to an earlier screen without reaching the outcome, stop repeating them and use a different control or the relevant file tool. Never invent an artifact path, confirmation, or evidence."
                 + (state.stationaryObservations >= 2
                     ? "\nThe screen has already been checked repeatedly without a material change. Choose a useful action on the existing screen, switch to an authorized independent step, or call ask_follow_up. Do not issue wait or screenshot for this state again."
                     : "")
@@ -733,7 +735,7 @@ final class AppModel: ObservableObject {
             guard let call = reply.calls.first else {
                 let answer = reply.text.trimmingCharacters(in: .whitespacesAndNewlines)
                 guard !answer.isEmpty else { throw LiveError.empty }
-                if !state.progress.canConclude || (state.hasAction && !state.objectiveVerified) {
+                if !state.progress.canConfirmObjective || (state.hasAction && !state.objectiveVerified) {
                     guard !state.verificationReminder else {
                         throw DesktopError.invalidAction(state.progress.currentObstacle ?? ui("The last change could not be verified.", "Не удалось проверить результат последнего действия."))
                     }
@@ -760,28 +762,40 @@ final class AppModel: ObservableObject {
                 ? ui("Opening camera", "Включаю камеру") : ui("Executing action", "Выполняю действие")
             state.previousCalls = reply.continuationItems
             state.receipts = []
+            if call.name == "plan_task" {
+                let steps = call.arguments["outcomes"] as? [String] ?? []
+                let accepted = state.progress.setMilestones(steps)
+                if state.progress.attempt("plan_task") == .stop {
+                    throw DesktopError.invalidAction(ui("The task outcomes could not be established.", "Не удалось определить проверяемые этапы задачи."))
+                }
+                state.receipts.append(["type": "function_call_output", "call_id": call.callID,
+                                       "output": accepted ? "Outcomes recorded. Work on outcome 1." : "Provide 1–8 distinct observable outcomes before input."])
+                continue
+            }
             if call.name == "verify_action" {
                 let evidence = AssistantPersonalTools.clean(call.arguments["evidence"] as? String, max: 400)
                 let achieved = call.arguments["achieved"] as? Bool ?? false
                 let id = call.arguments["receipt"] as? Int
-                let finalAssessment = id == 0 && state.hasAction && state.progress.canConclude
+                let finalAssessment = id == 0 && state.hasAction && state.progress.canConfirmObjective
                 if finalAssessment, state.progress.attempt("objective-verification") == .stop {
                     throw DesktopError.invalidAction(ui("The task result could not be confirmed.", "Не удалось подтвердить итог задачи."))
                 }
                 let accepted = !finalAssessment ? id.map {
                     state.progress.verify(id: $0, achieved: achieved, evidence: evidence,
-                                          signature: state.pendingSignature, sceneAdvanced: state.pendingSceneAdvanced)
+                                          signature: state.pendingSignature, sceneAdvanced: state.pendingSceneAdvanced,
+                                          milestone: call.arguments["milestone"] as? Int)
                 } ?? false : achieved && !evidence.isEmpty
                 if !achieved, call.arguments["stop"] as? Bool == true,
                    let blocker = state.progress.blocker, state.progress.pending == nil {
                     throw DesktopError.invalidAction(blocker)
                 }
                 state.receipts.append(["type": "function_call_output", "call_id": call.callID,
-                                       "output": accepted ? "Receipt assessed." : "No matching pending receipt."])
+                                       "output": accepted ? "Receipt assessed." : "Receipt or milestone was not verified. Follow the current outcome and use concrete evidence."])
                 if accepted {
                     if !finalAssessment { state.verificationReminder = false }
                     if achieved && !finalAssessment { completedActionCount += 1 }
-                    state.objectiveVerified = achieved && call.arguments["objective_met"] as? Bool == true
+                    state.objectiveVerified = achieved && state.progress.canConfirmObjective
+                        && call.arguments["objective_met"] as? Bool == true
                 }
                 else if state.progress.attempt("invalid-verification") == .stop {
                     throw DesktopError.invalidAction(state.progress.currentObstacle ?? ui("The action receipt was not verified.", "Результат действия не подтверждён."))
@@ -799,15 +813,25 @@ final class AppModel: ObservableObject {
                 || (call.name == "file_action" && arguments["action"] as? String != "list"))
             let retry = state.progress.attempt(key)
             if retry == .changeStrategy {
-                state.resultNotes.append("Progress has stalled. Try a materially different approach or ask about the specific obstacle.")
+                state.resultNotes.append("The current outcome is unchanged. Revisit its prerequisite or use a different control. Do not alternate between the same views.")
+                if state.progress.needsRecovery, !state.recoverySpoken, let speech = answerSpeech {
+                    state.recoverySpoken = true
+                    speech.narrate(.init(requestID: token, itemID: "action-recovery", phase: .commentary,
+                                         text: ui("I’m going to try a different approach.", "Попробую другой способ."),
+                                         isItemComplete: true), completeCue: true)
+                }
             }
             if retry == .stop {
-                throw DesktopError.invalidAction(state.progress.currentObstacle ?? ui("Repeated attempts did not produce a confirmed result.", "Повторные попытки не дали подтверждённого результата."))
+                throw DesktopError.invalidAction(state.progress.currentObstacle ?? state.progress.remainingMilestone.map {
+                    ui("Could not verify this outcome: ", "Не удалось подтвердить этап: ") + $0
+                } ?? ui("Repeated attempts did not produce a confirmed result.", "Повторные попытки не дали подтверждённого результата."))
             }
             let refusal: String?
-            if changesState && state.progress.pending != nil {
+            if call.computer?.hasInput == true && !state.progress.hasPlan {
+                refusal = "No input sent. Use plan_task first to register observable outcomes."
+            } else if changesState && state.progress.pending != nil {
                 refusal = "Input withheld. Verify the pending receipt before attempting another change."
-            } else if state.progress.isRepeated(key) && (state.progress.blocker != nil || state.stationaryObservations >= 2) {
+            } else if state.progress.isRepeated(key) && (state.progress.remainingMilestone != nil || state.progress.blocker != nil || state.stationaryObservations >= 2) {
                 refusal = "Repeated attempt withheld. Use a different approach or report the concrete obstacle."
             } else {
                 refusal = nil
@@ -887,13 +911,20 @@ final class AppModel: ObservableObject {
                 tools.append(["type": "computer"])
             }
         }
+        if !state.progress.hasPlan && tools.contains(where: { $0["type"] as? String == "computer" }) {
+            tools.append(["type": "function", "name": "plan_task", "strict": false,
+                "description": "Register observable outcomes in dependency order before GUI input. Describe what must be true and verifiable, not what to click.",
+                "parameters": ["type": "object", "properties": [
+                    "outcomes": ["type": "array", "items": ["type": "string"], "minItems": 1, "maxItems": 8]],
+                    "required": ["outcomes"], "additionalProperties": false]])
+        }
         if state.hasAction {
             tools.append(["type": "function", "name": "verify_action", "strict": false,
                 "description": "Assess an action receipt. Cite the concrete observed outcome. Set stop=true only for a confirmed obstacle with no useful authorized alternative.",
                 "parameters": ["type": "object", "properties": [
                     "receipt": ["type": "integer"], "achieved": ["type": "boolean"],
                     "evidence": ["type": "string"], "stop": ["type": "boolean"],
-                    "objective_met": ["type": "boolean"]],
+                    "objective_met": ["type": "boolean"], "milestone": ["type": "integer"]],
                     "required": ["receipt", "achieved", "evidence"], "additionalProperties": false]])
         }
         if webSearchEnabled { tools.append(["type": "web_search", "search_context_size": "low"]) }
