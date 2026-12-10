@@ -24,7 +24,7 @@ enum DesktopMotion {
 
     static func duration(distance: CGFloat, reducedMotion: Bool) -> Double {
         guard !reducedMotion, distance.isFinite, distance > 1 else { return 0 }
-        return min(0.26, max(0.10, Double(distance) / 1800 + 0.06))
+        return min(0.60, max(0.16, Double(distance) / 2400 + 0.13))
     }
 
     static func drawingDuration(distance: CGFloat, reducedMotion: Bool) -> Double {
