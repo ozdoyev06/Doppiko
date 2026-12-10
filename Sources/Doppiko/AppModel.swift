@@ -706,9 +706,9 @@ final class AppModel: ObservableObject {
             let start = Date()
             // Complete each tool plan before touching the UI. This transport returns
             // a bounded, validated response and does not depend on partial SSE events.
-            let reply = try await client.respond(input: input, tools: tools, instructions: instructions,
-                reasoningEffort: "low", maxOutputTokens: 4096, responseTimeout: 40,
-                computerFrame: state.frame.map { (width: $0.width, height: $0.height) })
+            let computerFrame = state.frame.map { (width: $0.width, height: $0.height) }
+            let reply = try await client.respondForAction(input: input, tools: tools, instructions: instructions,
+                                                          computerFrame: computerFrame)
             try check(token)
             lastRoundSeconds = Date().timeIntervalSince(start)
             guard let call = reply.calls.first else {

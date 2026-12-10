@@ -745,6 +745,14 @@ final class OpenAIClient {
 
     deinit { ownedSession?.invalidateAndCancel() }
 
+    func respondForAction(input: [[String: Any]], tools: [[String: Any]], instructions: String,
+                          computerFrame: (width: Int, height: Int)?) async throws -> AIReply {
+        ResponseTransportTrace.note("action.client.enter")
+        return try await respond(input: input, tools: tools, instructions: instructions,
+                                 reasoningEffort: "low", maxOutputTokens: 4096, responseTimeout: 40,
+                                 computerFrame: computerFrame)
+    }
+
     func respond(input: [[String: Any]], previousResponseID: String? = nil,
                  tools: [[String: Any]] = [], instructions: String? = nil,
                  reasoningEffort: String = "none", maxOutputTokens: Int? = nil,
