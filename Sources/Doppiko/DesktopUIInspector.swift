@@ -125,6 +125,34 @@ enum DesktopUIInspectionPolicy {
         }
         return text
     }
+
+    /// Pass button and control semantics to the OpenAI computer model without
+    /// exposing editable text values that may be outside the visible frame.
+    static func modelContext(from encoded: String) -> String? {
+        guard let data = encoded.data(using: .utf8),
+              var root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              root["stale"] as? Bool != true,
+              var controls = root["controls"] as? [[String: Any]] else { return nil }
+        controls = controls.map { source in
+            var control = source
+            control.removeValue(forKey: "value")
+            control.removeValue(forKey: "valueTruncated")
+            control.removeValue(forKey: "globalBounds")
+            return control
+        }
+        root = [
+            "appName": root["appName"] ?? "",
+            "bundleID": root["bundleID"] ?? "",
+            "coordinateFrame": root["coordinateFrame"] ?? [:],
+            "coordinateSystem": root["coordinateSystem"] ?? "",
+            "controls": controls,
+            "scope": root["scope"] ?? ""
+        ]
+        guard let safeData = try? JSONSerialization.data(withJSONObject: root, options: [.sortedKeys, .withoutEscapingSlashes]),
+              safeData.count <= maximumJSONBytes,
+              let safeText = String(data: safeData, encoding: .utf8) else { return nil }
+        return safeText
+    }
 }
 
 /// Read-only native inspection: no event posting, cursor movement, screenshots,

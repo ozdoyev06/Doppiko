@@ -752,7 +752,7 @@ final class OpenAIClient {
                           computerFrame: (width: Int, height: Int)?) async throws -> AIReply {
         ResponseTransportTrace.note("action.client.enter")
         return try await respond(input: input, tools: tools, instructions: instructions,
-                                 reasoningEffort: "medium", maxOutputTokens: 4096, responseTimeout: 40,
+                                 reasoningEffort: "low", maxOutputTokens: 4096, responseTimeout: 40,
                                  computerFrame: computerFrame)
     }
 

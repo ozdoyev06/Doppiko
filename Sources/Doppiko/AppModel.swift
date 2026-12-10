@@ -652,6 +652,7 @@ final class AppModel: ObservableObject {
         var windowID: Int?
         var cameraFrame: Data?
         var canvas = false
+        var accessibilityContext: String?
         var previousCalls: [[String: Any]] = []
         var receipts: [[String: Any]] = []
         var resultNotes: [String] = []
@@ -666,6 +667,9 @@ final class AppModel: ObservableObject {
         var state = ActionTurnState(frame: gestureFrame,
                                     ownerPID: gestureFrame == nil ? nil : NSWorkspace.shared.frontmostApplication?.processIdentifier,
                                     windowID: gestureFrame == nil ? nil : foregroundWindowID())
+        if let frame = state.frame {
+            state.accessibilityContext = await currentAccessibilityContext(for: frame)
+        }
         let context = requestHistoryContext(query: text, includeEdits: state.frame != nil)
         if soundEnabled && playCurrentReplyOnMac { _ = startAnswerSpeech(token: token, voice: profile.voice) }
 
@@ -683,6 +687,9 @@ final class AppModel: ObservableObject {
             }
             if !state.resultNotes.isEmpty {
                 parts.append(["type": "input_text", "text": "Recent tool observations:\n" + state.resultNotes.suffix(12).joined(separator: "\n")])
+            }
+            if let accessibilityContext = state.accessibilityContext {
+                parts.append(["type": "input_text", "text": "Current read-only accessibility map for the foreground app (control labels, roles, enabled state, actions and screenshot-relative bounds; editable values omitted):\n" + accessibilityContext])
             }
             if let frame = state.frame, !state.canvas, state.cameraFrame == nil, state.receipts.allSatisfy({ $0["type"] as? String != "computer_call_output" }) {
                 parts.append(["type": "input_text", "text": frame.gestureDescription])
@@ -741,6 +748,11 @@ final class AppModel: ObservableObject {
                 let result = try await performComputerRound(computer, state: &state, token: token, voice: profile.voice)
                 state.receipts.append(result.receipt)
                 state.resultNotes.append(result.note)
+                if let frame = state.frame {
+                    state.accessibilityContext = await currentAccessibilityContext(for: frame)
+                } else {
+                    state.accessibilityContext = nil
+                }
                 if computer.hasInput { completedActionCount += 1 }
             } else {
                 let result = try await performActionTool(call, state: &state, token: token)
@@ -784,6 +796,12 @@ final class AppModel: ObservableObject {
         }
         if webSearchEnabled { tools.append(["type": "web_search", "search_context_size": "low"]) }
         return tools
+    }
+
+    private func currentAccessibilityContext(for snapshot: DesktopSnapshot) async -> String? {
+        guard DesktopPermissions.accessibilityGranted else { return nil }
+        guard let observation = try? await uiInspection(snapshot) else { return nil }
+        return DesktopUIInspectionPolicy.modelContext(from: observation)
     }
 
     private func performComputerRound(_ call: ComputerUseCall, state: inout ActionTurnState, token: UUID, voice: String) async throws
