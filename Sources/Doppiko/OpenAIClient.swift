@@ -7,8 +7,8 @@ import ImageIO
 enum OpenAIModels {
     // Explicit user selection. Auxiliary audio/routing models keep their own
     // economy contracts; errors never silently change the assistant model.
-    static let assistant = "gpt-6.1-terra"
-    static let displayName = "GPT-6.1 Terra"
+    static let assistant = "gpt-6-luna"
+    static let displayName = "GPT-6 Luna"
     static let routing = "gpt-6-luna" // Optional Decisions supports Luna only.
     static let transcription = transcriptionModel(on: Date())
     static let speech = speechModel(on: Date())
@@ -53,7 +53,10 @@ struct AIModelRates {
         if model == OpenAIModels.routing {
             return AIModelRates(input: 0.10, cachedInput: 0.01, cacheWrite: 0.125, output: 0.50)
         }
-        // Terra Standard pricing; also retain it for historical Terra records.
+        if model == "gpt-6-luna" {
+            return AIModelRates(input: 0.10, cachedInput: 0.01, cacheWrite: 0.125, output: 0.50)
+        }
+        // Terra Standard pricing; retain it for historical Terra records.
         return AIModelRates(input: 1, cachedInput: 0.05, cacheWrite: 1.25, output: 5)
     }
 }

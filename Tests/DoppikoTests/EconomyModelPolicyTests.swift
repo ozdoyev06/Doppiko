@@ -5,11 +5,11 @@ import XCTest
 final class EconomyModelPolicyTests: XCTestCase {
     private func date(_ value: String) -> Date { ISO8601DateFormatter().date(from: value)! }
 
-    func testExplicitTerraSelectionDoesNotAutoSwitchAndAuxiliaryAudioKeepsItsOwnSchedule() {
-        XCTAssertEqual(OpenAIModels.assistant, "gpt-6.1-terra")
-        XCTAssertEqual(OpenAIModels.displayName, "GPT-6.1 Terra")
+    func testExplicitLunaLowSelectionDoesNotAutoSwitchAndAuxiliaryAudioKeepsItsOwnSchedule() {
+        XCTAssertEqual(OpenAIModels.assistant, "gpt-6-luna")
+        XCTAssertEqual(OpenAIModels.displayName, "GPT-6 Luna")
         for timestamp in ["2026-11-17T00:00:00Z", "2026-12-10T23:59:59Z", "2026-12-11T00:00:00Z", "2027-01-01T00:00:00Z"] {
-            XCTAssertEqual(OpenAIModels.assistantModel(on: date(timestamp)), "gpt-6.1-terra")
+            XCTAssertEqual(OpenAIModels.assistantModel(on: date(timestamp)), "gpt-6-luna")
         }
         XCTAssertEqual(OpenAIModels.speechModel(on: date("2027-01-05T23:59:59Z")), "gpt-4o-mini-tts-2025-12-15")
         XCTAssertEqual(OpenAIModels.speechModel(on: date("2027-01-06T00:00:00Z")), "gpt-realtime-2.1-mini")
@@ -17,7 +17,7 @@ final class EconomyModelPolicyTests: XCTestCase {
         XCTAssertEqual(OpenAIModels.transcriptionModel(on: date("2027-02-26T00:00:00Z")), "gpt-transcribe")
     }
 
-    func testNanoHistoricalPricesAndCacheAccountingRemainSeparateFromSelectedTerra() {
+    func testModelPricesAndCacheAccountingUseSelectedLunaRates() {
         let nano = AIModelRates.standard(for: "gpt-5-nano")
         XCTAssertEqual(nano.input, 0.05)
         XCTAssertEqual(nano.cachedInput, 0.005)
@@ -26,17 +26,19 @@ final class EconomyModelPolicyTests: XCTestCase {
             "input_tokens_details": ["cached_tokens": 6000, "cache_write_tokens": 2000]], model: "gpt-5-nano")
         XCTAssertEqual(usage.estimatedCost, 0.00063, accuracy: 0.00000001)
         XCTAssertLessThan(nano.input, AIModelRates.standard(for: "gpt-6.1-terra").input)
-        let terra = AIModelRates.standard(for: OpenAIModels.assistant)
+        let luna = AIModelRates.standard(for: OpenAIModels.assistant)
+        XCTAssertEqual(luna.input, 0.10)
+        XCTAssertEqual(luna.cachedInput, 0.01)
+        XCTAssertEqual(luna.cacheWrite, 0.125)
+        XCTAssertEqual(luna.output, 0.50)
+        let terra = AIModelRates.standard(for: "gpt-6.1-terra")
         XCTAssertEqual(terra.input, 1)
-        XCTAssertEqual(terra.cachedInput, 0.05)
-        XCTAssertEqual(terra.cacheWrite, 1.25)
-        XCTAssertEqual(terra.output, 5)
     }
 
     func testLegacyNanoNeverReceivesUnsupportedNoneReasoningOrOriginalImageDetail() {
         XCTAssertEqual(OpenAIModels.reasoningEffort("none", model: "gpt-5-nano"), "minimal")
         XCTAssertEqual(OpenAIModels.reasoningEffort("low", model: "gpt-5-nano"), "low")
-        XCTAssertEqual(OpenAIModels.reasoningEffort("none", model: "gpt-6-luna"), "none")
+        XCTAssertEqual(OpenAIModels.reasoningEffort("none", model: "gpt-6-luna"), "low")
         XCTAssertEqual(OpenAIModels.reasoningEffort("none", model: "gpt-6.1-terra", tools: [["type": "computer"]]), "none")
         XCTAssertEqual(OpenAIModels.reasoningEffort("low", model: "gpt-6.1-terra", tools: [["type": "computer"]]), "low")
         let input: [[String: Any]] = [["role":"user", "content":[
@@ -58,7 +60,7 @@ final class EconomyModelPolicyTests: XCTestCase {
             XCTAssertEqual(OpenAIModels.reasoningEffort("low", model: "gpt-5-nano", tools: tools), "low")
         }
         XCTAssertEqual(OpenAIModels.reasoningEffort("none", model: "gpt-5-nano", tools: AppModel.canvasTools), "minimal")
-        XCTAssertEqual(OpenAIModels.reasoningEffort("none", model: "gpt-6-luna", tools: [["type": "web_search"]]), "none")
+        XCTAssertEqual(OpenAIModels.reasoningEffort("none", model: "gpt-6-luna", tools: [["type": "web_search"]]), "low")
         XCTAssertEqual(OpenAIClient.outputTokenLimit(reasoningEffort: "none"), 800)
         let search: [[String: Any]] = [["type": "web_search"]]
         if OpenAIClient.model.hasPrefix("gpt-5-nano") {

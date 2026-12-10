@@ -76,11 +76,11 @@ final class ComputerResponseWireTests: XCTestCase {
             let requests = ComputerWireProtocol.requests
             XCTAssertEqual(requests.count, 2)
             for payload in requests {
-                XCTAssertEqual(payload["model"] as? String, "gpt-6.1-terra")
+                XCTAssertEqual(payload["model"] as? String, "gpt-6-luna")
                 XCTAssertEqual(payload["store"] as? Bool, false)
                 XCTAssertEqual(payload["parallel_tool_calls"] as? Bool, false)
                 XCTAssertEqual(payload["max_tool_calls"] as? Int, 1)
-                XCTAssertEqual((payload["reasoning"] as? [String: String])?["effort"], "none")
+                XCTAssertEqual((payload["reasoning"] as? [String: String])?["effort"], "low")
                 XCTAssertEqual(Set(payload["include"] as? [String] ?? []), ["reasoning.encrypted_content", "web_search_call.action.sources"])
                 XCTAssertNil(payload["previous_response_id"])
                 let offered = payload["tools"] as? [[String: Any]] ?? []
