@@ -1135,21 +1135,10 @@ final class AppModel: ObservableObject {
                         self.streamingReply = ""
                         self.taskDetail = (self.soundEnabled && self.playCurrentReplyOnMac) ? self.ui("Speaking", "Отвечаю") : self.ui("Done", "Готово")
                         if (self.soundEnabled && self.playCurrentReplyOnMac) { self.mode = .speaking }
-                        let monitor: Task<Void, Never>? = observedWindow.flatMap { window in
-                            guard (self.soundEnabled && self.playCurrentReplyOnMac) else { return nil }
-                            return Task { @MainActor in
-                                while !Task.isCancelled, self.operationID == token {
-                                    do { try await Task.sleep(for: .milliseconds(350)) } catch { return }
-                                    guard !Task.isCancelled, self.operationID == token else { return }
-                                    if self.foregroundWindowID() != window {
-                                        self.cancelVoice()
-                                        return
-                                    }
-                                }
-                            }
+                        // A verified final answer remains valid if the user switches windows.
+                        if self.soundEnabled && self.playCurrentReplyOnMac {
+                            await self.finishAnswerSpeech(answerText, token: token, voice: requestProfile.voice)
                         }
-                        if (self.soundEnabled && self.playCurrentReplyOnMac) { await self.finishAnswerSpeech(answerText, token: token, voice: requestProfile.voice) }
-                        monitor?.cancel()
                         try self.check(token)
                         self.taskDetail = self.ui("Done", "Готово")
                         self.finishOperation(token)
@@ -1776,43 +1765,55 @@ final class AppModel: ObservableObject {
         interruptedGoal = objective
         listeningShowsConversation = isConversationVisible
         listeningAutoFinish = true
-        mode = .listening
-        taskDetail = ui("Starting microphone", "Включаю микрофон")
-        do {
-            try await voice.start(autoFinish: true)
-            try check(token)
-        } catch is CancellationError { throw CancellationError() }
-        catch {
-            lastError = ui("Reply in chat or check microphone access.", "Ответьте в чате или проверьте доступ к микрофону.")
-            finishOperation(token)
-            return
-        }
-        microphoneReady = true
-        lastVoiceStage = "follow_up"
-        taskDetail = ui("Listening for your answer", "Слушаю ваш ответ")
-        if screenEnabled { desktop.beginPointing() }
-        writeDiagnostics()
-
-        var lastSpeechAt: TimeInterval?
-        while mode == .listening, voice.isRecording {
-            try await Task.sleep(for: .milliseconds(90))
-            try check(token)
-            guard mode == .listening, voice.isRecording else { return }
-            // Use the real input meter; manual hold-to-talk keeps its own duration.
-            let elapsed = voice.elapsed
-            if voice.level >= 0.20 { lastSpeechAt = elapsed }
-            if let lastSpeechAt, elapsed - lastSpeechAt >= 1.3 {
-                finishListening()
-                return
+        for attempt in 0..<2 {
+            if attempt > 0 {
+                taskDetail = ui("Waiting for your reply", "Жду ваш ответ")
+                if soundEnabled && playCurrentReplyOnMac {
+                    mode = .speaking
+                    _ = startAnswerSpeech(token: token, voice: voiceID)
+                    await finishAnswerSpeech(question, token: token, voice: voiceID)
+                }
+                try check(token)
+                guard !DesktopPermissions.screenLocked else { finishOperation(token); return }
             }
-            if lastSpeechAt == nil, elapsed >= 8 {
-                voice.cancel()
-                desktop.endPointing()
-                taskDetail = ui("Question open in chat", "Вопрос остался в чате")
+
+            mode = .listening
+            taskDetail = ui("Starting microphone", "Включаю микрофон")
+            do {
+                try await voice.start(autoFinish: true)
+                try check(token)
+            } catch is CancellationError { throw CancellationError() }
+            catch {
+                lastError = ui("Reply in chat or check microphone access.", "Ответьте в чате или проверьте доступ к микрофону.")
                 finishOperation(token)
                 return
             }
+            microphoneReady = true
+            lastVoiceStage = "follow_up"
+            taskDetail = ui("Listening for your answer", "Слушаю ваш ответ")
+            if screenEnabled { desktop.beginPointing() }
+            writeDiagnostics()
+
+            var lastSpeechAt: TimeInterval?
+            while mode == .listening, voice.isRecording {
+                try await Task.sleep(for: .milliseconds(90))
+                try check(token)
+                guard mode == .listening, voice.isRecording else { return }
+                let elapsed = voice.elapsed
+                if voice.level >= 0.20 { lastSpeechAt = elapsed }
+                if let lastSpeechAt, elapsed - lastSpeechAt >= 1.3 {
+                    finishListening()
+                    return
+                }
+                if lastSpeechAt == nil, elapsed >= 8 { break }
+            }
+            guard mode == .listening, voice.isRecording else { return }
+            voice.cancel()
+            microphoneReady = false
+            desktop.endPointing()
         }
+        taskDetail = ui("Question open in chat", "Вопрос остался в чате")
+        finishOperation(token)
     }
 
     private func runLocalFaceTool(_ arguments: [String: Any], token: UUID) async throws -> String {
