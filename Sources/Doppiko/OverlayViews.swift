@@ -60,7 +60,7 @@ private struct ChatTranscriptContent: View {
     }
     private var showsTaskStatus: Bool {
         model.isBusy || !model.transcriptPreview.isEmpty || model.pendingApproval != nil || model.lastError != nil
-            || (showCooldown && (model.apiCooldownUntil.map { $0 > Date() } ?? false))
+            || !model.actionLog.isEmpty || (showCooldown && (model.apiCooldownUntil.map { $0 > Date() } ?? false))
     }
     var body: some View {
         Group {
@@ -88,6 +88,7 @@ private struct ChatTranscriptContent: View {
                 .scrollIndicators(.hidden)
                 .onChange(of: model.messages.last?.id) { _, _ in scrollState.contentChanged(source: "message") }
                 .onChange(of: model.taskDetail) { _, _ in scrollState.contentChanged(source: "task_status") }
+                .onChange(of: model.actionLog) { _, _ in scrollState.contentChanged(source: "action_log") }
                 .onChange(of: model.transcriptPreview) { _, _ in scrollState.contentChanged(source: "transcript") }
                 .onChange(of: model.pendingApproval) { _, _ in scrollState.contentChanged(source: "consent") }
                 .onChange(of: model.streamingReply) { _, _ in scrollState.contentChanged(source: "streaming") }

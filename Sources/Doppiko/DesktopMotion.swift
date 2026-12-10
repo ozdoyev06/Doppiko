@@ -24,7 +24,7 @@ enum DesktopMotion {
 
     static func duration(distance: CGFloat, reducedMotion: Bool) -> Double {
         guard !reducedMotion, distance.isFinite, distance > 1 else { return 0 }
-        return min(0.60, max(0.16, Double(distance) / 2400 + 0.13))
+        return min(0.36, max(0.09, Double(distance) / 4000 + 0.045))
     }
 
     static func approachPath(from start: CGPoint, to end: CGPoint, displayBounds: CGRect?) -> [CGPoint] {

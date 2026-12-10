@@ -209,6 +209,7 @@ final class AppModel: ObservableObject {
     @Published var connectionStatus = "Add an OpenAI key"
     @Published var lastError: String?
     @Published private(set) var transcriptPreview = ""
+    @Published private(set) var actionLog: [String] = []
     @Published private(set) var microphoneReady = false
     @Published private(set) var isPreviewingVoice = false
     @Published var apiCooldownUntil: Date?
@@ -367,6 +368,7 @@ final class AppModel: ObservableObject {
     private var lastPlaybackScheduledSeconds: Double = 0
     private var answerLatency = AnswerLatencyMetrics()
     private var lastActionKind = ""
+    private var activeActionEvents: [String]?
     private var completedActionCount = 0
     private var workActivity: NSObjectProtocol?
     private var lastCaptureError: Error?
@@ -503,6 +505,7 @@ final class AppModel: ObservableObject {
         desktop.configureCursor(preferences: cursorPreferences, language: profile.language)
         desktop.setCompanionEnabled(persistenceEnabled && liveEnabled)
         game.configure(preferences: cursorPreferences, language: profile.language, reducedMotion: reducedMotion)
+        desktop.onActionCompleted = { [weak self] action in self?.recordDesktopAction(action) }
         desktop.willEditText = { [weak self] before, intended in try self?.beginTextCheckpoint(before, intended: intended) }
         desktop.didEditText = { [weak self] id, after in self?.finishTextCheckpoint(id, after: after) }
         self.drawingWorkspace.onCursorUpdate = { [weak self] sample in self?.desktop.presentCanvasCursor(sample) }
@@ -836,13 +839,21 @@ final class AppModel: ObservableObject {
                             "The target window changed before input could be sent.")
                 }
                 do {
+                    activeActionEvents = []
                     let result = try await performDesktop(arguments, screen: frame, token: token, voice: voice, game: false, isGuide: false)
+                    let dispatched = activeActionEvents ?? []
+                    activeActionEvents = nil
                     lastActionKind = arguments["action"] as? String ?? "computer"
-                    note = result.result
-                } catch is CancellationError { throw CancellationError() }
+                    note = Self.actionReceiptNote(result.result, events: dispatched)
+                } catch is CancellationError {
+                    activeActionEvents = nil
+                    throw CancellationError()
+                }
                 catch {
+                    let dispatched = activeActionEvents ?? []
+                    activeActionEvents = nil
                     failure = error.localizedDescription
-                    note = "Input not verified: " + error.localizedDescription + ". Inspect the current screen before retrying."
+                    note = Self.actionReceiptNote("Input not verified: " + error.localizedDescription + ". Inspect the current screen before retrying.", events: dispatched)
                 }
             } else {
                 failure = "The target window changed before input could be sent."
@@ -855,6 +866,20 @@ final class AppModel: ObservableObject {
         state.ownerPID = NSWorkspace.shared.frontmostApplication?.processIdentifier
         state.windowID = foregroundWindowID()
         return (try call.makeOutput(screenshotDataURL: fresh.dataURL, acknowledgedSafetyChecks: acknowledged), note, failure)
+    }
+
+    private func recordDesktopAction(_ action: String) {
+        guard isBusy else { return }
+        let entry = String(action.prefix(140))
+        actionLog.append(entry)
+        if actionLog.count > 6 { actionLog.removeFirst(actionLog.count - 6) }
+        activeActionEvents?.append(entry)
+    }
+
+    private static func actionReceiptNote(_ result: String, events: [String]) -> String {
+        guard !events.isEmpty else { return result }
+        let dispatched = events.enumerated().map { "\($0.offset + 1). \($0.element)" }.joined(separator: "; ")
+        return result + " Input events dispatched sequentially (not proof of UI effect): " + dispatched + ". Verify each intended change against the fresh screenshot before reporting completion."
     }
 
     private func performActionTool(_ call: AIToolCall, state: inout ActionTurnState, token: UUID) async throws -> String {
@@ -2229,6 +2254,7 @@ final class AppModel: ObservableObject {
         operationID = UUID()
         fileAccess.beginOperation(operationID)
         operationStarted = Date(); currentRound = 0; lastRoundSeconds = 0; lastActionKind = ""; completedActionCount = 0
+        actionLog = []; activeActionEvents = nil
         answerLatency.beginOperation(at: ProcessInfo.processInfo.systemUptime)
         lastCaptureStatus = "not requested"; lastInputOrigin = "typed"; onDemandCaptureCount = 0
         lastPayloadImage = false; lastPayloadTools = false; lastPayloadFocus = false

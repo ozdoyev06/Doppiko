@@ -505,6 +505,17 @@ struct LiveTaskStatus: View {
                     ShiningLabel(title: model.statusText, active: !model.reducedMotion).font(DoppikoTheme.font(12))
                 }.foregroundStyle(DoppikoTheme.muted).transition(.opacity)
             }
+            if !model.actionLog.isEmpty {
+                VStack(alignment: .leading, spacing: 5) {
+                    ForEach(Array(model.actionLog.suffix(4).enumerated()), id: \.offset) { _, action in
+                        HStack(alignment: .firstTextBaseline, spacing: 7) {
+                            Circle().fill(DoppikoTheme.muted.opacity(0.7)).frame(width: 3, height: 3)
+                            Text(action).font(DoppikoTheme.font(11)).foregroundStyle(DoppikoTheme.secondary)
+                                .lineLimit(1).truncationMode(.tail)
+                        }
+                    }
+                }.transition(.opacity)
+            }
             if !model.transcriptPreview.isEmpty {
                 Text(model.transcriptPreview).font(DoppikoTheme.font(13)).foregroundStyle(DoppikoTheme.muted)
                     .fixedSize(horizontal: false, vertical: true)
@@ -524,6 +535,7 @@ struct LiveTaskStatus: View {
             }
         }
         .animation(model.reducedMotion ? nil : .easeInOut(duration: 0.18 * model.motionDurationScale), value: model.mode)
+        .animation(model.reducedMotion ? nil : .easeOut(duration: 0.12 * model.motionDurationScale), value: model.actionLog)
     }
 }
 

@@ -62,7 +62,10 @@ enum DesktopPermissions {
 final class DesktopController: ObservableObject {
     @Published private(set) var isPointing = false
     @Published private(set) var pointerTrail: [PointerSample] = []
-    @Published private(set) var lastAction = ""
+    @Published private(set) var lastAction = "" {
+        didSet { onActionCompleted?(lastAction) }
+    }
+    var onActionCompleted: ((String) -> Void)?
     var failSafeEnabled = true
     var reducedMotion = false { didSet { aiPointer.setReducedMotion(reducedMotion) } }
     private(set) var cursorPreferences = AICursorPreferences()
@@ -657,7 +660,7 @@ final class DesktopController: ObservableObject {
                     if index < count { try await pause(0.07) }
                 }
             }
-            lastAction = t("Clicked", "Нажатие")
+            lastAction = t("Click sent · \(Int(point.x)), \(Int(point.y))", "Клик отправлен · \(Int(point.x)), \(Int(point.y))")
         case "move":
             let point = try actionPoint(action, snapshot: snapshot)
             let useCua = cuaPointer && pointerModifiers.isEmpty
@@ -671,7 +674,7 @@ final class DesktopController: ObservableObject {
                 try await cua.call(.move, args)
             }
             lastInputPoint = point
-            lastAction = t("Pointer moved", "Перемещение курсора")
+            lastAction = t("Cursor moved · \(Int(point.x)), \(Int(point.y))", "Курсор · \(Int(point.x)), \(Int(point.y))")
         case "scroll":
             let scrollPoint: CGPoint
             if action["x"] != nil || action["y"] != nil { scrollPoint = try actionPoint(action, snapshot: snapshot) }
@@ -704,7 +707,7 @@ final class DesktopController: ObservableObject {
                 event.flags = pointerModifiers
                 event.post(tap: .cghidEventTap)
             }
-            lastAction = t("Scrolled", "Прокрутка")
+            lastAction = t("Scroll sent · \(dx), \(dy)", "Прокрутка · \(dx), \(dy)")
         case "key", "keypress":
             try validateKeyboardTarget()
             if let point = lastInputPoint { try await movePointer(to: point, systemInput: false) }
@@ -814,7 +817,8 @@ final class DesktopController: ObservableObject {
         // Native events remain ordered. A batch verifies once at its end;
         // avoid a redundant render pause after each key or pointer-only move.
         if keyboardBatchID == nil || !["move", "key", "keypress", "type", "typing", "type_text"].contains(kind) {
-            try await pause(0.12)
+            let settle: Double = ["click", "double_click", "doubleclick"].contains(kind) ? 0.16 : 0.08
+            try await pause(settle)
         }
         return actionResult ?? "Completed desktop action: \(kind). Inspect a fresh screenshot before continuing."
     }
