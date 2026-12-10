@@ -281,11 +281,31 @@ final class PhoneLink: ObservableObject {
     private var savedMacName: String { UserDefaults.standard.string(forKey: "doppiko.phone.macName") ?? "" }
     private var savedEndpoint: NWEndpoint? {
         let defaults = UserDefaults.standard
+        if let address = defaults.string(forKey: "doppiko.phone.directAddress"),
+           let number = defaults.object(forKey: "doppiko.phone.directPort") as? Int,
+           let endpoint = Self.directEndpoint("\(address):\(number)") {
+            return endpoint
+        }
         if let name = defaults.string(forKey: "doppiko.phone.service") ?? (savedMacName.isEmpty ? nil : savedMacName) {
             if let discovered = macs.first(where: { serviceName($0) == name }) { return discovered.endpoint }
             return .service(name: name, type: "_doppiko._tcp", domain: "local.", interface: nil)
         }
         return nil
+    }
+
+    nonisolated static func directEndpoint(_ address: String) -> NWEndpoint? {
+        let parts = address.trimmingCharacters(in: .whitespacesAndNewlines).split(separator: ":", omittingEmptySubsequences: false)
+        guard (1...2).contains(parts.count), let ip = IPv4Address(String(parts[0])),
+              let number = parts.count == 2 ? UInt16(parts[1]) : 47629,
+              number > 0, let port = NWEndpoint.Port(rawValue: number) else { return nil }
+        let octets = ip.debugDescription.split(separator: ".").compactMap { UInt8($0) }
+        guard octets.count == 4 else { return nil }
+        let first = octets[0], second = octets[1]
+        let privateAddress = first == 10 || (first == 172 && (16...31).contains(second))
+            || (first == 192 && second == 168) || (first == 100 && (64...127).contains(second))
+            || (first == 169 && second == 254)
+        guard privateAddress else { return nil }
+        return .hostPort(host: .ipv4(ip), port: port)
     }
 
     private static func localNetworkParameters() -> NWParameters {
@@ -347,6 +367,7 @@ final class PhoneLink: ObservableObject {
                 self.macs = results.sorted { $0.endpoint.debugDescription < $1.endpoint.debugDescription }
                 if self.foreground, self.autoReconnectEnabled, !self.connected, !self.connecting, self.savedToken != nil,
                    let saved = results.first(where: { self.serviceName($0) == (UserDefaults.standard.string(forKey: "doppiko.phone.service") ?? self.savedMacName) }) {
+                    guard self.savedEndpoint == saved.endpoint || self.lastEndpoint == saved.endpoint else { return }
                     self.lastEndpoint = saved.endpoint
                     self.reconnectAfter = .distantPast
                     Task { await self.resume(saved.endpoint) }
@@ -434,10 +455,15 @@ final class PhoneLink: ObservableObject {
             connectedName = response["name"] as? String ?? endpoint.debugDescription
             UserDefaults.standard.set(connectedName, forKey: "doppiko.phone.macName")
             UserDefaults.standard.set(false, forKey: "doppiko.phone.disconnected")
+            let defaults = UserDefaults.standard
+            defaults.removeObject(forKey: "doppiko.phone.directAddress")
+            defaults.removeObject(forKey: "doppiko.phone.directPort")
             if case let .service(name, _, _, _) = endpoint {
-                UserDefaults.standard.set(name, forKey: "doppiko.phone.service")
-            } else {
-                UserDefaults.standard.removeObject(forKey: "doppiko.phone.service")
+                defaults.set(name, forKey: "doppiko.phone.service")
+            } else if case let .hostPort(.ipv4(ip), port) = endpoint {
+                defaults.set(ip.debugDescription, forKey: "doppiko.phone.directAddress")
+                defaults.set(Int(port.rawValue), forKey: "doppiko.phone.directPort")
+                defaults.removeObject(forKey: "doppiko.phone.service")
             }
             lastEndpoint = endpoint
             status = PhoneCopy.text("Connected to ", "Подключено к ") + connectedName

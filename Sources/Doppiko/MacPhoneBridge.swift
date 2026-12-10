@@ -6,8 +6,8 @@ import Security
 import ApplicationServices
 import CryptoKit
 
-/// Same-network companion transport. A short lived code bootstraps a persistent
-/// per-phone secret; normal reconnections use that secret over the local link.
+/// Companion transport over the LAN or an authenticated private VPN.
+/// A short-lived code bootstraps the persistent per-phone session.
 @MainActor
 final class MacPhoneBridge: ObservableObject {
     @Published private(set) var pairingCode = ""
@@ -15,6 +15,8 @@ final class MacPhoneBridge: ObservableObject {
     @Published private(set) var pairingSecondsRemaining = 0
     @Published private(set) var isRunning = false
     @Published private(set) var port: UInt16?
+    static let companionPort = NWEndpoint.Port(integerLiteral: 47629)
+
     var localAddresses: [String] {
         var first: UnsafeMutablePointer<ifaddrs>?
         guard getifaddrs(&first) == 0, let first else { return [] }
@@ -23,15 +25,16 @@ final class MacPhoneBridge: ObservableObject {
         for item in sequence(first: first, next: { $0.pointee.ifa_next }) {
             let entry = item.pointee
             guard let address = entry.ifa_addr, address.pointee.sa_family == AF_INET,
-                  entry.ifa_flags & UInt32(IFF_UP) != 0,
-                  String(cString: entry.ifa_name).hasPrefix("en") else { continue }
+                  entry.ifa_flags & UInt32(IFF_UP) != 0 else { continue }
+            let name = String(cString: entry.ifa_name)
+            guard name.hasPrefix("en") || name.hasPrefix("utun") else { continue }
             var host = [CChar](repeating: 0, count: Int(NI_MAXHOST))
             if getnameinfo(address, socklen_t(address.pointee.sa_len), &host, socklen_t(host.count),
                            nil, 0, NI_NUMERICHOST) == 0 {
                 addresses.append(String(cString: host))
             }
         }
-        return addresses.sorted()
+        return Set(addresses).sorted()
     }
 
     private struct ControlSession {
@@ -280,7 +283,7 @@ final class MacPhoneBridge: ObservableObject {
         do {
             let parameters = NWParameters.tcp
             parameters.includePeerToPeer = true
-            let listener = try NWListener(using: parameters, on: .any)
+            let listener = try NWListener(using: parameters, on: Self.companionPort)
             listener.service = NWListener.Service(name: Host.current().localizedName ?? "Doppiko Mac",
                                                   type: "_doppiko._tcp")
             listener.newConnectionHandler = { [weak self] connection in

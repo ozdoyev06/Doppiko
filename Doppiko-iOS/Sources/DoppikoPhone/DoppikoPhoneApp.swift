@@ -901,9 +901,9 @@ struct DoppikoPhoneApp: App {
                                 "Введите одноразовый код, показанный на Mac."))
                 .font(.system(size: 14)).lineSpacing(3).foregroundStyle(.white.opacity(0.58))
             if endpoint == nil {
-                Text(PhoneCopy.text("Use the address shown in Mac settings.", "Введите адрес из настроек на Mac."))
+                Text(PhoneCopy.text("Use your Mac’s local IP or its private VPN IP on another network.", "Введите локальный IP Mac или его IP в приватной VPN для подключения из другой сети."))
                     .font(.footnote).foregroundStyle(.secondary)
-                TextField("192.168.1.10:12345", text: $macAddress)
+                TextField("100.90.80.70:47629", text: $macAddress)
                     .keyboardType(.numbersAndPunctuation).textInputAutocapitalization(.never)
                     .padding(14).background(.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 14))
 
@@ -947,11 +947,7 @@ struct DoppikoPhoneApp: App {
     }
 
     private var manualEndpoint: NWEndpoint? {
-        let parts = macAddress.trimmingCharacters(in: .whitespacesAndNewlines).split(separator: ":", omittingEmptySubsequences: false)
-        guard parts.count == 2, let ip = IPv4Address(String(parts[0])),
-              let number = UInt16(parts[1]), number > 0,
-              let port = NWEndpoint.Port(rawValue: number) else { return nil }
-        return .hostPort(host: .ipv4(ip), port: port)
+        PhoneLink.directEndpoint(macAddress)
     }
 
     private struct PairingSelection: Identifiable {
