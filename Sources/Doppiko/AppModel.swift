@@ -703,10 +703,9 @@ final class AppModel: ObservableObject {
             lastPayloadTools = !tools.isEmpty
             lastPayloadImage = state.frame != nil || state.cameraFrame != nil || state.canvas
             writeDiagnostics()
-            let instructions = Self.instructions + "\n" + profile.systemInstructions
-                + "\nIf the user requests an action, call a supplied tool now. Do not answer with a plan or acknowledgement alone. Use app_action to launch named apps and computer for GUI input. Use camera_preview for on/off and look_through_camera only for visual analysis. Never say an action succeeded before inspecting its tool result. If the tools are missing because desktop control is off, say which control is needed."
-                + "\nIf an app or website reports a quota, cooldown, generation limit, or blocked operation, read the actual message. Do not sit and recheck a limit. Continue independent steps or choose an already authorized alternative that does not bypass the limit. Before changing the service, spending money, or postponing the work, call ask_follow_up with one concrete question. Only wait for a stated time if the user explicitly requested waiting. Do not confuse the target app's quota with OpenAI's limits."
-                + (tools.contains { $0["type"] as? String == "computer" } ? "\n" + Self.computerInstructions : "")
+            // Temporary diagnostic: let OpenAI handle computer-use requests without
+            // Doppiko's custom system instructions. Tool and OS safety checks remain.
+            let instructions = ""
             ResponseTransportTrace.note("action.before.response")
             let start = Date()
             // Complete each tool plan before touching the UI. This transport returns
