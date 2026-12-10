@@ -654,6 +654,8 @@ final class AppModel: ObservableObject {
         var receipts: [[String: Any]] = []
         var resultNotes: [String] = []
         var recentObservations: [String] = []
+        var sceneProgress = GameSceneProgress()
+        var stationaryObservations = 0
     }
 
     private func runActionTurn(_ text: String, snapshot: DesktopSnapshot?, token: UUID, origin: ScreenInputPolicy.Origin,
@@ -701,6 +703,10 @@ final class AppModel: ObservableObject {
             writeDiagnostics()
             let instructions = Self.instructions + "\n" + profile.systemInstructions
                 + "\nIf the user requests an action, call a supplied tool now. Do not answer with a plan or acknowledgement alone. Use app_action to launch named apps and computer for GUI input. Use camera_preview for on/off and look_through_camera only for visual analysis. Never say an action succeeded before inspecting its tool result. If the tools are missing because desktop control is off, say which control is needed."
+                + "\nIf an app or website reports a quota, cooldown, generation limit, or blocked operation, read the actual message. Do not sit and recheck a limit. Continue independent steps or choose an already authorized alternative that does not bypass the limit. Before changing the service, spending money, or postponing the work, call ask_follow_up with one concrete question. Only wait for a stated time if the user explicitly requested waiting. Do not confuse the target app's quota with OpenAI's limits."
+                + (state.stationaryObservations >= 2
+                    ? "\nThe screen has already been checked repeatedly without a material change. Choose a useful action on the existing screen, switch to an authorized independent step, or call ask_follow_up. Do not issue wait or screenshot for this state again."
+                    : "")
                 + (tools.contains { $0["type"] as? String == "computer" } ? "\n" + Self.computerInstructions : "")
             ResponseTransportTrace.note("action.before.response")
             let start = Date()
@@ -739,16 +745,30 @@ final class AppModel: ObservableObject {
             if let computer = call.computer {
                 let stableKey = computer.nativeArguments.flatMap { try? JSONSerialization.data(withJSONObject: $0, options: .sortedKeys) }
                     .map { String(decoding: $0, as: UTF8.self) } ?? "screenshot"
-                let before = state.frame
+                let observationOnly = !computer.hasInput && computer.safetyChecks.isEmpty
+                if observationOnly, state.stationaryObservations >= 3 {
+                    try await askFollowUp(
+                        ui("The app is stuck on the same screen. Would you like me to stop this step or take another approach?",
+                           "Приложение остаётся на том же экране. Пропустить этот шаг или попробовать другой способ?"),
+                        objective: text, token: token, voice: profile.voice,
+                        localVoice: origin == .voice && lastInputOrigin != "phone_voice")
+                    return
+                }
                 let result = try await performComputerRound(computer, state: &state, token: token, voice: profile.voice)
                 state.receipts.append(result.receipt)
-                if let before, let after = state.frame, before.jpegData != after.jpegData {
-                    state.recentObservations.removeAll()
+                if let frame = state.frame {
+                    let sameScene = state.sceneProgress.unchangedSeconds(frame, owner: state.ownerPID) != nil
+                    if !sameScene { state.recentObservations.removeAll() }
+                    if observationOnly { state.stationaryObservations = sameScene ? state.stationaryObservations + 1 : 1 }
+                    else if !sameScene { state.stationaryObservations = 0 }
                 }
                 state.recentObservations.append(stableKey + result.note)
                 state.resultNotes.append(result.note)
             } else {
                 let result = try await performActionTool(call, state: &state, token: token)
+                if ["app_action", "file_action", "canvas_action", "camera_preview", "game_input"].contains(call.name) {
+                    state.stationaryObservations = 0
+                }
                 state.receipts.append(["type": "function_call_output", "call_id": call.callID, "output": result])
                 let privateTool = ["personal_memory", "local_face_profile", "mac_context", "edit_memory", "settings_guide"].contains(call.name)
                 if !privateTool {
