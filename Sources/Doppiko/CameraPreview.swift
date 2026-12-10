@@ -37,6 +37,7 @@ final class CameraPreview: NSObject, NSWindowDelegate {
                         let input = try AVCaptureDeviceInput(device: camera)
                         guard session.canAddInput(input) else { throw CameraFrameCapture.Failure.unavailable }
                         session.addInput(input)
+                        if session.canSetSessionPreset(.hd1280x720) { session.sessionPreset = .hd1280x720 }
                     }
                     session.startRunning()
                     guard session.isRunning else { throw CameraFrameCapture.Failure.noFrame }
@@ -51,6 +52,11 @@ final class CameraPreview: NSObject, NSWindowDelegate {
         panel = window
         window.center()
         window.makeKeyAndOrderFront(nil)
+    }
+
+    func captureForAnalysis() async throws -> Data {
+        guard isOpen else { throw CameraFrameCapture.Failure.unavailable }
+        return try await CameraFrameCapture.capture(session: session, queue: sessionQueue, enhance: true)
     }
 
     func close() async {

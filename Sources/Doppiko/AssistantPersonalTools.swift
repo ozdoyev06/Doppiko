@@ -25,10 +25,13 @@ enum AssistantPersonalTools {
             "action": ["type": "string", "enum": ["enroll", "identify"]],
             "name": ["type": "string"]
         ], required: ["action"]),
+        function("settings_guide", "Read Doppiko's current settings reference and relevant on/off states. Use for questions about what a setting means, where it is, and why a capability is unavailable. Read-only.", properties: [
+            "topic": ["type": "string", "enum": ["profile", "openai", "permissions", "interaction", "voice", "camera", "cursor", "memory", "iphone", "usage", "help"]]
+        ], required: []),
         function("camera_preview", "Switch the local Mac camera preview on or off. Use for requests to turn on/open or turn off/close the camera. Does not send photos.", properties: [
             "enabled": ["type": "boolean"]
         ], required: ["enabled"]),
-        function("look_through_camera", "Take one Mac camera snapshot for a current request explicitly asking to show or inspect something through the camera. The app requests consent to send the frame for analysis. Explain visible objects without guessing a person's identity.", properties: [:], required: [])
+        function("look_through_camera", "Take one Mac camera snapshot for a current request explicitly asking to show or inspect something through the camera. Use only for an explicit camera-analysis request. Take one frame from the open preview; macOS camera permission is required. The preview stays open. Never request recurring or background frames. Explain visible objects without guessing a person's identity.", properties: [:], required: [])
     ]
 
     private static func function(_ name: String, _ description: String, properties: [String: Any], required: [String]) -> [String: Any] {

@@ -280,6 +280,11 @@ struct MainView: View {
                     setting(model.ui("Keep on top", "Поверх окон"), icon: .computer, value: $model.alwaysOnTop)
                 }
             }
+            section(model.ui("Camera", "Камера")) {
+                Text(model.ui("When the preview is open, a request to analyze the camera sends one enhanced frame to OpenAI. Close the preview to stop camera access.",
+                              "Когда предпросмотр открыт, по запросу на анализ в OpenAI отправляется один улучшенный кадр. Чтобы прекратить доступ к камере, закройте предпросмотр."))
+                    .font(DoppikoTheme.font(12)).foregroundStyle(DoppikoTheme.secondary)
+            }
             section(model.ui("Voice input", "Голосовой ввод")) {
                 VStack(alignment: .leading, spacing: 16) {
                     setting(model.ui("Keyboard shortcuts", "Горячие клавиши"), icon: .shortcut, value: $model.shortcutEnabled)
