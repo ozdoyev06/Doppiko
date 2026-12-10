@@ -25,6 +25,9 @@ enum AssistantPersonalTools {
             "action": ["type": "string", "enum": ["enroll", "identify"]],
             "name": ["type": "string"]
         ], required: ["action"]),
+        function("camera_preview", "Switch the local Mac camera preview on or off. Use for requests to turn on/open or turn off/close the camera. Does not send photos.", properties: [
+            "enabled": ["type": "boolean"]
+        ], required: ["enabled"]),
         function("look_through_camera", "Take one Mac camera snapshot for a current request explicitly asking to show or inspect something through the camera. The app requests consent to send the frame for analysis. Explain visible objects without guessing a person's identity.", properties: [:], required: [])
     ]
 
