@@ -27,6 +27,21 @@ enum DesktopMotion {
         return min(0.60, max(0.16, Double(distance) / 2400 + 0.13))
     }
 
+    static func approachPath(from start: CGPoint, to end: CGPoint, displayBounds: CGRect?) -> [CGPoint] {
+        let dx = end.x - start.x, dy = end.y - start.y
+        let distance = hypot(dx, dy)
+        guard distance.isFinite, distance > 45, let displayBounds else { return [start, end] }
+        let bend = min(20, distance * 0.075)
+        let path = (0...12).map { index in
+            let t = CGFloat(index) / 12
+            let arc = sin(.pi * t) * bend
+            return CGPoint(x: start.x + dx * t - dy / distance * arc,
+                           y: start.y + dy * t + dx / distance * arc)
+        }
+        guard path.allSatisfy(displayBounds.contains) else { return [start, end] }
+        return [start] + path.dropFirst().dropLast() + [end]
+    }
+
     static func drawingDuration(distance: CGFloat, reducedMotion: Bool) -> Double {
         guard !reducedMotion, distance.isFinite, distance > 0 else { return 0 }
         return min(0.80, max(0.18, Double(distance) / 2600 + 0.08))

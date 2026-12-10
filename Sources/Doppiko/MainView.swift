@@ -212,6 +212,32 @@ struct MainView: View {
                 isPreviewingVoice: model.isPreviewingVoice, onPreviewVoice: previewVoice, onReplaySetup: showGuide)
                 .padding(20).background(WorkspaceGlass(radius: 21))
                 .disabled(model.isBusy)
+            section(model.ui("Memory", "Память")) {
+                VStack(alignment: .leading, spacing: 10) {
+                    if model.savedAssistantNotes.isEmpty {
+                        Text(model.ui("Say “remember that…” to save a detail for future chats.",
+                                      "Скажите «запомни, что…», чтобы сохранить деталь для будущих чатов."))
+                            .foregroundStyle(DoppikoTheme.secondary)
+                    }
+                    ForEach(model.savedAssistantNotes) { note in
+                        HStack(alignment: .top) {
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(note.label).fontWeight(.medium)
+                                Text(note.detail).foregroundStyle(DoppikoTheme.secondary)
+                            }
+                            Spacer()
+                            Button { model.removeAssistantNote(note.label) } label: {
+                                Image(systemName: "trash")
+                            }.buttonStyle(.plain)
+                             .accessibilityLabel(model.ui("Remove note", "Удалить заметку"))
+                             .disabled(model.isBusy)
+                        }
+                    }
+                    Button(model.ui("Delete local face profiles", "Удалить локальные профили лиц")) {
+                        model.clearLocalFaceProfiles()
+                    }.disabled(model.isBusy)
+                }.font(DoppikoTheme.font(13))
+            }
             section(model.ui("Mac access", "Доступ к Mac")) { PermissionSetupView(model: model) }
             section(model.ui("iPhone companion", "Подключение iPhone")) {
                 VStack(alignment: .leading, spacing: 10) {

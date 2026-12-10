@@ -1100,7 +1100,13 @@ final class DesktopController: ObservableObject {
     private func movePointer(to point: CGPoint, systemInput: Bool? = nil) async throws {
         let systemInput = systemInput ?? cursorPreferences.usesSystemInput
         let start = systemInput ? currentPointer() : (aiPointer.position ?? frozenPointer ?? currentPointer())
-        try await movePointer(along: [start, point], type: .mouseMoved, button: .left, systemInput: systemInput)
+        let path = reducedMotion ? [start, point] : DesktopMotion.approachPath(from: start, to: point,
+            displayBounds: NSScreen.screens.compactMap { screen -> CGRect? in
+                guard let id = screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber else { return nil }
+                let bounds = CGDisplayBounds(id.uint32Value)
+                return bounds.contains(start) && bounds.contains(point) ? bounds : nil
+            }.first)
+        try await movePointer(along: path, type: .mouseMoved, button: .left, systemInput: systemInput)
     }
     private func movePointer(along points: [CGPoint], type: CGEventType, button: CGMouseButton, systemInput: Bool? = nil) async throws {
         let systemInput = systemInput ?? cursorPreferences.usesSystemInput
@@ -1109,7 +1115,7 @@ final class DesktopController: ObservableObject {
         defer { if type == .mouseMoved { aiPointer.setPhase(.idle) } }
         let distance = DesktopMotion.length(of: points)
         let travel = DesktopMotion.duration(distance: distance, reducedMotion: reducedMotion)
-        let duration = systemInput ? travel : travel * 2.1
+        let duration = systemInput ? travel : travel * 1.18
         let frames = duration == 0 ? 1 : max(1, Int(ceil(duration * 60)))
         for frame in 1...frames {
             try checkStopped()

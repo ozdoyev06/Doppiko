@@ -21,11 +21,17 @@
 	<key>CFBundleShortVersionString</key>
 	<string>0.22.0</string>
 	<key>CFBundleVersion</key>
-	<string>90</string>
+	<string>91</string>
 	<key>LSApplicationCategoryType</key>
 	<string>public.app-category.productivity</string>
 	<key>LSMinimumSystemVersion</key>
 	<string>14.0</string>
+	<key>NSBonjourServices</key>
+	<array>
+		<string>_doppiko._tcp</string>
+	</array>
+	<key>NSCameraUsageDescription</key>
+	<string>Doppiko takes one photo when you ask it to look through the camera.</string>
 	<key>NSDesktopFolderUsageDescription</key>
 	<string>Doppiko lists and organizes Desktop items when you request a file task. Moves preserve your files and do not send them to Trash.</string>
 	<key>NSDocumentsFolderUsageDescription</key>
@@ -34,14 +40,14 @@
 	<string>Doppiko accesses Downloads only for requested file operations, such as organizing files into a folder.</string>
 	<key>NSHighResolutionCapable</key>
 	<true/>
-	<key>NSLocalNetworkUsageDescription</key>
-	<string>Doppiko connects to your paired iPhone on the same local network so you can view the Mac screen and send requests.</string>
-	<key>NSBonjourServices</key>
-	<array>
-		<string>_doppiko._tcp</string>
-	</array>
 	<key>NSHumanReadableCopyright</key>
 	<string>Doppiko</string>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>Doppiko connects to your paired iPhone on the same local network so you can view the Mac screen and send requests.</string>
+	<key>NSLocationUsageDescription</key>
+	<string>Doppiko reads your approximate location when you ask a location-dependent question.</string>
+	<key>NSLocationWhenInUseUsageDescription</key>
+	<string>Doppiko reads your approximate location when you ask a location-dependent question.</string>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>Doppiko records your voice during a command. Optional voice activation listens locally for Doppiko; only a requested command is sent to OpenAI for transcription.</string>
 	<key>NSPrincipalClass</key>

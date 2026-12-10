@@ -142,7 +142,7 @@ final class StreamedSpeechPlayer: StreamedSpeechOutput {
     private let recoveryDelays: [TimeInterval]
     private let recoverySleep: @MainActor (TimeInterval) async throws -> Void
     private let now: @MainActor () -> TimeInterval
-    private var prebufferFrames: Int64 = 1_920
+    private var prebufferFrames: Int64 = 3_840
     var hasQueuedPlayback: Bool { !pending.isEmpty }
     var queuedPlaybackSeconds: TimeInterval {
         guard !pending.isEmpty else { return 0 }
@@ -379,7 +379,7 @@ final class StreamedSpeechPlayer: StreamedSpeechOutput {
     }
     private func clearQueue() {
         captionTimer?.invalidate(); captionTimer = nil
-        prebufferFrames = 1_920
+        prebufferFrames = 3_840
         pending = []; scheduledFrames = 0; confirmedFrames = 0; renderedFrames = 0
         captions = SpeechCaptionSchedule(); playbackStarted = false
         danglingByte = nil; rebuildAttempts = 0
