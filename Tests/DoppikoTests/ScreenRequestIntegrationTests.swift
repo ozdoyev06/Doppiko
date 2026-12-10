@@ -217,6 +217,72 @@ final class ScreenRequestIntegrationTests: XCTestCase {
             XCTAssertEqual(screenshot["detail"] as? String, "original")
             XCTAssertTrue(imageURLs(requests[1]).isEmpty, "The protocol output carries the image once")
             XCTAssertEqual(requests[1]["store"] as? Bool, false)
+            let instructions = try XCTUnwrap(requests[0]["instructions"] as? String)
+            XCTAssertTrue(instructions.contains("Maintain the user's original goal"))
+            XCTAssertTrue(instructions.contains("same semantic control"))
+        }
+    }
+
+    @MainActor
+    func testComputerActionHistorySurvivesRoundsAndStopsRepeatedNoEffectClick() async throws {
+        var unchanged = try makeSnapshot()
+        unchanged.gestureRegions = [.init(bounds: CGRect(x: 8, y: 8, width: 40, height: 24), samples: [], startedAt: 1, endedAt: 2)]
+        var dispatched = 0
+        try await withModel(replies: [
+            computerReply("repeat_one", actions: [["type": "click", "button": "left", "x": 20, "y": 15]]),
+            computerReply("repeat_two", actions: [["type": "click", "button": "left", "x": 20, "y": 15]]),
+            computerReply("repeat_three", actions: [["type": "click", "button": "left", "x": 20, "y": 15]])
+        ], capture: { _ in unchanged }, desktopAction: { _, _ in
+            dispatched += 1
+            return "Click input delivered."
+        }) { model in
+            model.computerEnabled = true
+            model.send("Открой указанную вкладку", showConversation: false, inputOrigin: .voice)
+            await finish(model)
+            XCTAssertNil(model.lastError)
+            XCTAssertEqual(dispatched, 1, "After one unchanged click, an identical semantic click must not reach macOS again")
+            let requests = ScreenFixtureProtocol.requests
+            XCTAssertEqual(requests.count, 3)
+            guard requests.count == 3 else { return }
+            for request in requests {
+                let instructions = try XCTUnwrap(request["instructions"] as? String)
+                XCTAssertTrue(instructions.contains("same semantic control"))
+            }
+            let continuedInput = try XCTUnwrap(requests[2]["input"] as? [[String: Any]])
+            let text = String(decoding: try JSONSerialization.data(withJSONObject: continuedInput), as: UTF8.self)
+            XCTAssertTrue(text.contains("1. Click left at screen point (20, 15)"))
+            XCTAssertTrue(text.contains("Click input delivered."))
+            XCTAssertTrue(text.contains("Repeated action not sent"))
+            let latestCall = try XCTUnwrap(continuedInput.first { $0["type"] as? String == "computer_call" })
+            let latestOutput = try XCTUnwrap(continuedInput.first { $0["type"] as? String == "computer_call_output" })
+            XCTAssertEqual(latestCall["call_id"] as? String, "repeat_two")
+            XCTAssertEqual(latestOutput["call_id"] as? String, "repeat_two")
+            XCTAssertTrue(model.messages.last?.text.contains("повторный клик") == true,
+                          "If OpenAI asks for the blocked click again, stop with the actual blocker")
+        }
+    }
+
+    @MainActor
+    func testComputerAgentCanSwitchToDifferentActionAfterNoEffectClick() async throws {
+        let unchanged = try makeSnapshot()
+        var actions: [[String: Any]] = []
+        try await withModel(replies: [
+            computerReply("stuck_click", actions: [["type": "click", "x": 20, "y": 15]]),
+            computerReply("same_click_again", actions: [["type": "click", "x": 20, "y": 15]]),
+            computerReply("switch_to_shortcut", actions: [["type": "keypress", "keys": ["CMD", "L"]]]),
+            answer("Выполнил переход через сочетание клавиш.")
+        ], capture: { _ in unchanged }, desktopAction: { args, _ in
+            actions.append(args)
+            return "Input dispatched."
+        }) { model in
+            model.computerEnabled = true
+            model.send("Открой адресную строку", showConversation: false)
+            await finish(model)
+            XCTAssertNil(model.lastError)
+            XCTAssertEqual(actions.count, 2)
+            XCTAssertEqual(actions.first?["action"] as? String, "click")
+            XCTAssertEqual(actions.last?["action"] as? String, "key")
+            XCTAssertEqual(model.messages.last?.text, "Выполнил переход через сочетание клавиш.")
         }
     }
 

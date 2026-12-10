@@ -56,6 +56,19 @@ struct DesktopUICoordinateFrame: Encodable, Sendable {
     }
 }
 
+struct DesktopUITargetObservation: Equatable {
+    let identity: String
+    let label: String
+    let state: String
+    let availableActions: [String]
+    let hasMeaningfulState: Bool
+
+    var summary: String {
+        [label, state, availableActions.isEmpty ? nil : "actions=\(availableActions.joined(separator: ","))"]
+            .compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
+    }
+}
+
 struct DesktopUIInspection: Encodable, Sendable {
     let processID: Int32
     let bundleID: String
@@ -202,6 +215,100 @@ enum DesktopUIInspectionPolicy {
               safeData.count <= maximumJSONBytes,
               let safeText = String(data: safeData, encoding: .utf8) else { return nil }
         return safeText
+    }
+
+    /// Matches a screenshot-pixel point to the smallest accessible control at
+    /// that point. This is read-only and uses only the already redacted model
+    /// context passed to the agent.
+    static func targetObservation(at point: CGPoint, from context: String?) -> DesktopUITargetObservation? {
+        guard point.x.isFinite, point.y.isFinite,
+              let context, let data = context.data(using: .utf8),
+              let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              root["stale"] as? Bool != true,
+              let controls = root["controls"] as? [[String: Any]] else { return nil }
+        let candidates: [(area: Double, control: [String: Any])] = controls.compactMap { control in
+            guard let bounds = control["bounds"] as? [String: Any],
+                  let x = (bounds["x"] as? NSNumber)?.doubleValue,
+                  let y = (bounds["y"] as? NSNumber)?.doubleValue,
+                  let width = (bounds["width"] as? NSNumber)?.doubleValue,
+                  let height = (bounds["height"] as? NSNumber)?.doubleValue,
+                  width > 0, height > 0,
+                  Double(point.x) >= x, Double(point.y) >= y,
+                  Double(point.x) <= x + width, Double(point.y) <= y + height else { return nil }
+            return (width * height, control)
+        }
+        guard let control = candidates.min(by: { $0.area < $1.area })?.control else { return nil }
+        return targetObservation(control: control, bundleID: root["bundleID"] as? String ?? "")
+    }
+
+    static func focusedTargetObservation(from context: String?) -> DesktopUITargetObservation? {
+        guard let context, let data = context.data(using: .utf8),
+              let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              root["stale"] as? Bool != true,
+              let controls = root["controls"] as? [[String: Any]],
+              let control = controls.first(where: { $0["focused"] as? Bool == true }) else { return nil }
+        return targetObservation(control: control, bundleID: root["bundleID"] as? String ?? "")
+    }
+
+    private static func targetObservation(control: [String: Any], bundleID: String) -> DesktopUITargetObservation? {
+        guard let role = control["role"] as? String else { return nil }
+        let label = ["title", "description", "help", "identifier"].compactMap { control[$0] as? String }
+            .first(where: { !$0.isEmpty }) ?? role
+        let identifier = (control["identifier"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+        let controlIndex = (control["index"] as? NSNumber)?.stringValue ?? "?"
+        let identityValue = identifier ?? "\(label)#\(controlIndex)"
+        let state = stateFields(control, keys: ["enabled", "selected", "expanded", "semanticValue"])
+        let meaningfulState = control["selected"] != nil || control["expanded"] != nil
+            || (control["semanticValue"] != nil && ["AXCheckBox", "AXRadioButton", "AXSwitch", "AXToggle"].contains(role))
+        let actions = (control["availableActions"] as? [String] ?? []).prefix(6).map { bounded($0, scalars: 40) }
+        return DesktopUITargetObservation(identity: "\(bundleID): \(role): \(identityValue)",
+            label: "\(role) ‘\(bounded(label, scalars: 100))’", state: state, availableActions: actions,
+            hasMeaningfulState: meaningfulState)
+    }
+
+    /// Summarizes only observable native-control state changes; never returns
+    /// editable field contents or assumes an empty diff means no visual change.
+    static func stateChangeSummary(from before: String?, to after: String?) -> String {
+        guard let old = stateMap(before), let new = stateMap(after) else {
+            return "No comparable native-control state was available; inspect the screenshot."
+        }
+        let keys = Set(old.keys).union(new.keys).sorted()
+        let changes = keys.compactMap { key -> String? in
+            guard old[key] != new[key] else { return nil }
+            return "\(key): \(old[key] ?? "absent") → \(new[key] ?? "absent")"
+        }
+        if changes.isEmpty { return "No readable native-control state change; this does not rule out a visual change." }
+        return "Changed: " + changes.prefix(6).joined(separator: "; ")
+    }
+
+    private static func stateMap(_ context: String?) -> [String: String]? {
+        guard let context, let data = context.data(using: .utf8),
+              let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              root["stale"] as? Bool != true,
+              let controls = root["controls"] as? [[String: Any]] else { return nil }
+        var result: [String: String] = [:]
+        for control in controls {
+            guard let role = control["role"] as? String else { continue }
+            let label = ["identifier", "title", "description", "help"].compactMap { control[$0] as? String }
+                .first(where: { !$0.isEmpty }) ?? ""
+            let index = (control["index"] as? NSNumber)?.stringValue ?? "?"
+            let identity = (control["identifier"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? "\(label)#\(index)"
+            let state = stateFields(control, keys: ["enabled", "selected", "expanded", "focused", "semanticValue"])
+            guard !state.isEmpty else { continue }
+            result["\(role) ‘\(bounded(identity, scalars: 100))’"] = state
+        }
+        return result
+    }
+
+    private static func stateFields(_ control: [String: Any], keys: [String]) -> String {
+        keys.compactMap { key -> String? in
+            guard let value = control[key] else { return nil }
+            if let number = value as? NSNumber, CFGetTypeID(number) == CFBooleanGetTypeID() {
+                return "\(key)=\(number.boolValue ? "true" : "false")"
+            }
+            if let string = value as? String { return "\(key)=\(bounded(string, scalars: 80))" }
+            return nil
+        }.joined(separator: ", ")
     }
 }
 

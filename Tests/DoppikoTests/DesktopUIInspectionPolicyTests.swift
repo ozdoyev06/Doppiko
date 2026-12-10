@@ -81,6 +81,31 @@ final class DesktopUIInspectionPolicyTests: XCTestCase {
             selected: nil, expanded: nil, actions: ["AXPress"]))
     }
 
+    func testAccessibleTargetMatchesDifferentPixelsAndDetectsToggleState() throws {
+        let before = #"{"bundleID":"fixture.app","controls":[{"role":"AXCheckBox","title":"Sync","identifier":"sync-toggle","enabled":true,"selected":false,"semanticValue":"false","availableActions":["AXPress"],"bounds":{"x":10,"y":20,"width":80,"height":30}}]}"#
+        let after = #"{"bundleID":"fixture.app","controls":[{"role":"AXCheckBox","title":"Sync","identifier":"sync-toggle","enabled":true,"selected":true,"semanticValue":"true","availableActions":["AXPress"],"bounds":{"x":10,"y":20,"width":80,"height":30}}]}"#
+        let firstPoint = try XCTUnwrap(DesktopUIInspectionPolicy.targetObservation(at: CGPoint(x: 12, y: 24), from: before))
+        let secondPoint = try XCTUnwrap(DesktopUIInspectionPolicy.targetObservation(at: CGPoint(x: 80, y: 40), from: before))
+        let updated = try XCTUnwrap(DesktopUIInspectionPolicy.targetObservation(at: CGPoint(x: 12, y: 24), from: after))
+        XCTAssertEqual(firstPoint.identity, secondPoint.identity, "Different click pixels inside one control resolve to the same semantic target")
+        XCTAssertTrue(firstPoint.hasMeaningfulState)
+        XCTAssertTrue(firstPoint.summary.contains("AXPress"))
+        XCTAssertTrue(firstPoint.summary.contains("enabled=true"))
+        XCTAssertNotEqual(firstPoint.state, updated.state)
+        XCTAssertTrue(DesktopUIInspectionPolicy.stateChangeSummary(from: before, to: after).contains("selected=false"))
+    }
+
+    func testFocusedTargetExposesControlNameForKeyboardActionHistory() throws {
+        let context = #"{"bundleID":"fixture.app","controls":[{"role":"AXTextField","title":"Search","focused":true,"enabled":true,"bounds":{"x":10,"y":20,"width":80,"height":30}}]}"#
+        let target = try XCTUnwrap(DesktopUIInspectionPolicy.focusedTargetObservation(from: context))
+        XCTAssertTrue(target.summary.contains("Search"))
+        XCTAssertTrue(target.summary.contains("enabled=true"))
+    }
+
+    func testUnavailableAccessibilityContextDoesNotPretendTheScreenWasUnchanged() {
+        XCTAssertTrue(DesktopUIInspectionPolicy.stateChangeSummary(from: nil, to: nil).contains("inspect the screenshot"))
+    }
+
     func testImageCoordinatesUseExactScreenshotScaleAndNegativeDisplayOrigin() throws {
         let frame = try XCTUnwrap(DesktopUICoordinateFrame.screenshot(width: 960, height: 600,
             displayBounds: CGRect(x: -1_440, y: -900, width: 1_440, height: 900)))
