@@ -52,7 +52,14 @@ jobs:
           SDK_MAJOR="${SDK_MAJOR%%.*}"
           test "$SDK_MAJOR" -ge 27
 
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: DoppikoPhone-unsigned-xcarchive
+          path: ${{ runner.temp }}/DoppikoPhone.xcarchive
+          if-no-files-found: error
+
       - name: Launch app in iPhone Simulator
+        timeout-minutes: 12
         run: |
           xcodebuild \
             -project Doppiko-iOS/DoppikoPhone.xcodeproj \
@@ -78,12 +85,6 @@ jobs:
           xcrun simctl launch "$DEVICE_ID" app.doppiko.phone -doppiko.phone.introduction.v1 YES
           sleep 2
           xcrun simctl io "$DEVICE_ID" screenshot "$RUNNER_TEMP/DoppikoPhone-chat.png"
-
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: DoppikoPhone-unsigned-xcarchive
-          path: ${{ runner.temp }}/DoppikoPhone.xcarchive
-          if-no-files-found: error
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
