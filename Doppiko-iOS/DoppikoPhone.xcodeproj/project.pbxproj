@@ -7,36 +7,62 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		063BA65AB71DBC55C9F933B7 /* ChatPresentation.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9FAB9BF26BDFA156FB1EC1C8 /* ChatPresentation.swift */; };
 		17C66F2C061F39C8C1D20CA7 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 655F696D2E3C32D3F9065E92 /* Assets.xcassets */; };
-		52A1C7E904E51C2D833B6701 /* InfoPlist.strings in Resources */ = {isa = PBXBuildFile; fileRef = 46029E82A2C067AF1AD57DA8 /* InfoPlist.strings */; };
+		2121122D55F46B124E3685DF /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = B0F77FDF6557554441B7A05C /* Assets.xcassets */; };
 		35431CE9E67FF2F0256637FE /* DoppikoPhoneApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 27BED9AB8527DC221CF5CF23 /* DoppikoPhoneApp.swift */; };
+		477E8F7D8359ECDE0C47DDB8 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 655F696D2E3C32D3F9065E92 /* Assets.xcassets */; };
+		4CF905F7788E4D8D3E2CE7E0 /* ChatModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5AEF5533FD2EA27BF468CEE7 /* ChatModel.swift */; };
+		90055DB486A2D8D6777B3E7C /* DoppikoWidgets.swift in Sources */ = {isa = PBXBuildFile; fileRef = EEFD6079E5E5DA45099A7416 /* DoppikoWidgets.swift */; };
+		90CF0DBFBB49B071FFD0DA40 /* DoppikoWatch.swift in Sources */ = {isa = PBXBuildFile; fileRef = B81E15C11B775E53D58B3954 /* DoppikoWatch.swift */; };
+		93254BF0206392CC8F3F1A11 /* ChatModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5AEF5533FD2EA27BF468CEE7 /* ChatModel.swift */; };
+		97737B4E832B7CEA889F9E4A /* DoppikoPhoneWidgets.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = BDD5E814F8934FCB96F220AD /* DoppikoPhoneWidgets.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
+		9AABF3D080591FDA20EBE2BF /* WristRemote.swift in Sources */ = {isa = PBXBuildFile; fileRef = 952D40A0E77E20121C1CCA26 /* WristRemote.swift */; };
+		A6179664F2CB1090075C999D /* MacTaskActivity.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4FA787FF836BAF3DBF47D524 /* MacTaskActivity.swift */; };
+		B76206A0B66A4CFCEFE33DD4 /* InfoPlist.strings in Resources */ = {isa = PBXBuildFile; fileRef = FC52A8AEDCD75F689C5BD408 /* InfoPlist.strings */; };
 		B7D3B0C06446235638F3DC27 /* PhoneLink.swift in Sources */ = {isa = PBXBuildFile; fileRef = 351425F45EDD9546F7EDD309 /* PhoneLink.swift */; };
-		D0BB14000000000000000001 /* MacTaskActivity.swift in Sources */ = {isa = PBXBuildFile; fileRef = D0BB14000000000000000002 /* MacTaskActivity.swift */; };
-		D0BB14000000000000000003 /* MacTaskActivity.swift in Sources */ = {isa = PBXBuildFile; fileRef = D0BB14000000000000000002 /* MacTaskActivity.swift */; };
-		D0BB14000000000000000004 /* DoppikoWidgets.swift in Sources */ = {isa = PBXBuildFile; fileRef = D0BB14000000000000000005 /* DoppikoWidgets.swift */; };
-		D0BB14000000000000000006 /* DoppikoPhoneWidgets.appex in Embed App Extensions */ = {isa = PBXBuildFile; fileRef = D0BB14000000000000000007 /* DoppikoPhoneWidgets.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
-		D0BB15000000000000000001 /* ChatPresentation.swift in Sources */ = {isa = PBXBuildFile; fileRef = D0BB15000000000000000002 /* ChatPresentation.swift */; };
-		D0BB15000000000000000003 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 655F696D2E3C32D3F9065E92 /* Assets.xcassets */; };
+		D9389B2D51064E7A14D8C517 /* MacTaskActivity.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4FA787FF836BAF3DBF47D524 /* MacTaskActivity.swift */; };
+		F5CD4B2D9081281EF7F9F713 /* DoppikoWatch.app in Embed Dependencies */ = {isa = PBXBuildFile; fileRef = E8E285E35FD730FD29B5F9C6 /* DoppikoWatch.app */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
-		D0BB14000000000000000008 /* PBXContainerItemProxy */ = {
+		24543204D6BDEC12B5B865F1 /* PBXContainerItemProxy */ = {
 			isa = PBXContainerItemProxy;
 			containerPortal = BCEA8A4A5F2AECBC69FE97D9 /* Project object */;
 			proxyType = 1;
-			remoteGlobalIDString = D0BB14000000000000000009;
+			remoteGlobalIDString = B57A07F468F696A6BDDAAB0B;
+			remoteInfo = DoppikoWatch;
+		};
+		9A7EC423A96BFFCEE55BEB06 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = BCEA8A4A5F2AECBC69FE97D9 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = 4BC828F7F15A54C7B355519C;
 			remoteInfo = DoppikoPhoneWidgets;
 		};
 /* End PBXContainerItemProxy section */
 
 /* Begin PBXCopyFilesBuildPhase section */
-		D0BB1400000000000000000A /* Embed App Extensions */ = {
+		5F9A554A53D75DA7677E8DBA /* Embed Foundation Extensions */ = {
 			isa = PBXCopyFilesBuildPhase;
 			buildActionMask = 2147483647;
 			dstPath = "";
 			dstSubfolderSpec = 13;
-			files = (D0BB14000000000000000006 /* DoppikoPhoneWidgets.appex in Embed App Extensions */, );
-			name = "Embed App Extensions";
+			files = (
+				97737B4E832B7CEA889F9E4A /* DoppikoPhoneWidgets.appex in Embed Foundation Extensions */,
+			);
+			name = "Embed Foundation Extensions";
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		B41650247475E40F06AEFD41 /* Embed Dependencies */ = {
+			isa = PBXCopyFilesBuildPhase;
+			buildActionMask = 2147483647;
+			dstPath = "$(CONTENTS_FOLDER_PATH)/Watch";
+			dstSubfolderSpec = 16;
+			files = (
+				F5CD4B2D9081281EF7F9F713 /* DoppikoWatch.app in Embed Dependencies */,
+			);
+			name = "Embed Dependencies";
 			runOnlyForDeploymentPostprocessing = 0;
 		};
 /* End PBXCopyFilesBuildPhase section */
@@ -45,52 +71,43 @@
 		27BED9AB8527DC221CF5CF23 /* DoppikoPhoneApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DoppikoPhoneApp.swift; sourceTree = "<group>"; };
 		2D6F4FA0711063CDF0ED41BF /* DoppikoPhone.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = DoppikoPhone.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		351425F45EDD9546F7EDD309 /* PhoneLink.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhoneLink.swift; sourceTree = "<group>"; };
+		47FC2F0325FD137472133A1D /* ru */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = ru; path = ru.lproj/InfoPlist.strings; sourceTree = "<group>"; };
+		4FA787FF836BAF3DBF47D524 /* MacTaskActivity.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MacTaskActivity.swift; sourceTree = "<group>"; };
+		5AEF5533FD2EA27BF468CEE7 /* ChatModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatModel.swift; sourceTree = "<group>"; };
 		655F696D2E3C32D3F9065E92 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
-		6E28CA1A5C67B7CBAF9B7431 /* en */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = en; path = en.lproj/InfoPlist.strings; sourceTree = "<group>"; };
-		9A881D21DF804CB08B2AA793 /* ru */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = ru; path = ru.lproj/InfoPlist.strings; sourceTree = "<group>"; };
-		46029E82A2C067AF1AD57DA8 /* InfoPlist.strings */ = {
-			isa = PBXVariantGroup;
-			children = (
-				6E28CA1A5C67B7CBAF9B7431 /* en */,
-				9A881D21DF804CB08B2AA793 /* ru */,
-			);
-			name = InfoPlist.strings;
-			sourceTree = "<group>";
-		};
-		D0BB14000000000000000002 /* MacTaskActivity.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = MacTaskActivity.swift; path = Shared/MacTaskActivity.swift; sourceTree = "<group>"; };
-		D0BB14000000000000000005 /* DoppikoWidgets.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = DoppikoWidgets.swift; path = Sources/DoppikoPhoneWidgets/DoppikoWidgets.swift; sourceTree = "<group>"; };
-		D0BB14000000000000000007 /* DoppikoPhoneWidgets.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = DoppikoPhoneWidgets.appex; sourceTree = BUILT_PRODUCTS_DIR; };
-		D0BB15000000000000000002 /* ChatPresentation.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = ChatPresentation.swift; path = ../Sources/Doppiko/ChatPresentation.swift; sourceTree = SOURCE_ROOT; };
+		952D40A0E77E20121C1CCA26 /* WristRemote.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WristRemote.swift; sourceTree = "<group>"; };
+		9FAB9BF26BDFA156FB1EC1C8 /* ChatPresentation.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatPresentation.swift; sourceTree = "<group>"; };
+		9FE3535A7BDBA25863261ADC /* en */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = en; path = en.lproj/InfoPlist.strings; sourceTree = "<group>"; };
+		B0F77FDF6557554441B7A05C /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
+		B81E15C11B775E53D58B3954 /* DoppikoWatch.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DoppikoWatch.swift; sourceTree = "<group>"; };
+		BDD5E814F8934FCB96F220AD /* DoppikoPhoneWidgets.appex */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = "wrapper.app-extension"; path = DoppikoPhoneWidgets.appex; sourceTree = BUILT_PRODUCTS_DIR; };
+		E8E285E35FD730FD29B5F9C6 /* DoppikoWatch.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = DoppikoWatch.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		EEFD6079E5E5DA45099A7416 /* DoppikoWidgets.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DoppikoWidgets.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXGroup section */
 		05F650F4D79407DA80270E92 /* DoppikoPhone */ = {
 			isa = PBXGroup;
 			children = (
+				5AEF5533FD2EA27BF468CEE7 /* ChatModel.swift */,
 				27BED9AB8527DC221CF5CF23 /* DoppikoPhoneApp.swift */,
-				D0BB15000000000000000002 /* ChatPresentation.swift */,
-				D0BB14000000000000000002 /* MacTaskActivity.swift */,
 				351425F45EDD9546F7EDD309 /* PhoneLink.swift */,
+				952D40A0E77E20121C1CCA26 /* WristRemote.swift */,
+				746292FB3A00C2A2F05BC828 /* Shared */,
 			);
 			name = DoppikoPhone;
 			path = Sources/DoppikoPhone;
-			sourceTree = "<group>";
-		};
-		0D30E6AFD1D3D81E189A3E05 /* Resources */ = {
-			isa = PBXGroup;
-			children = (
-				46029E82A2C067AF1AD57DA8 /* InfoPlist.strings */,
-			);
-			path = Resources;
 			sourceTree = "<group>";
 		};
 		140A02C8FCFBA3D7E6D7A38C = {
 			isa = PBXGroup;
 			children = (
 				655F696D2E3C32D3F9065E92 /* Assets.xcassets */,
+				B1764BFC533ACC175EA019D5 /* Doppiko */,
 				05F650F4D79407DA80270E92 /* DoppikoPhone */,
-				0D30E6AFD1D3D81E189A3E05 /* Resources */,
-				D0BB14000000000000000005 /* DoppikoWidgets.swift */,
+				CCBDC88F2F4C6EA289CEBCA4 /* DoppikoPhoneWidgets */,
+				A649B182899C242A136C075B /* Resources */,
+				7DEBDE3EB280A47BE3E72DEB /* Watch */,
 				57C0B9BD6BB7001CFD1CABEB /* Products */,
 			);
 			sourceTree = "<group>";
@@ -98,43 +115,110 @@
 		57C0B9BD6BB7001CFD1CABEB /* Products */ = {
 			isa = PBXGroup;
 			children = (
-				D0BB14000000000000000007 /* DoppikoPhoneWidgets.appex */,
 				2D6F4FA0711063CDF0ED41BF /* DoppikoPhone.app */,
+				BDD5E814F8934FCB96F220AD /* DoppikoPhoneWidgets.appex */,
+				E8E285E35FD730FD29B5F9C6 /* DoppikoWatch.app */,
 			);
 			name = Products;
+			sourceTree = "<group>";
+		};
+		746292FB3A00C2A2F05BC828 /* Shared */ = {
+			isa = PBXGroup;
+			children = (
+				4FA787FF836BAF3DBF47D524 /* MacTaskActivity.swift */,
+			);
+			path = Shared;
+			sourceTree = "<group>";
+		};
+		7DEBDE3EB280A47BE3E72DEB /* Watch */ = {
+			isa = PBXGroup;
+			children = (
+				B0F77FDF6557554441B7A05C /* Assets.xcassets */,
+				B81E15C11B775E53D58B3954 /* DoppikoWatch.swift */,
+			);
+			path = Watch;
+			sourceTree = "<group>";
+		};
+		A649B182899C242A136C075B /* Resources */ = {
+			isa = PBXGroup;
+			children = (
+				FC52A8AEDCD75F689C5BD408 /* InfoPlist.strings */,
+			);
+			path = Resources;
+			sourceTree = "<group>";
+		};
+		B1764BFC533ACC175EA019D5 /* Doppiko */ = {
+			isa = PBXGroup;
+			children = (
+				9FAB9BF26BDFA156FB1EC1C8 /* ChatPresentation.swift */,
+			);
+			name = Doppiko;
+			path = ../Sources/Doppiko;
+			sourceTree = "<group>";
+		};
+		CCBDC88F2F4C6EA289CEBCA4 /* DoppikoPhoneWidgets */ = {
+			isa = PBXGroup;
+			children = (
+				EEFD6079E5E5DA45099A7416 /* DoppikoWidgets.swift */,
+			);
+			name = DoppikoPhoneWidgets;
+			path = Sources/DoppikoPhoneWidgets;
 			sourceTree = "<group>";
 		};
 /* End PBXGroup section */
 
 /* Begin PBXNativeTarget section */
+		4BC828F7F15A54C7B355519C /* DoppikoPhoneWidgets */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 33E6D9FDAC021F4526CF6964 /* Build configuration list for PBXNativeTarget "DoppikoPhoneWidgets" */;
+			buildPhases = (
+				DF2AB6A0A898278B78118438 /* Sources */,
+				B02265A9DE0D1E3EEE7BFD17 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = DoppikoPhoneWidgets;
+			productName = DoppikoPhoneWidgets;
+			productReference = BDD5E814F8934FCB96F220AD /* DoppikoPhoneWidgets.appex */;
+			productType = "com.apple.product-type.app-extension";
+		};
 		88E52176D305264473C698D1 /* DoppikoPhone */ = {
 			isa = PBXNativeTarget;
 			buildConfigurationList = 8F04B843E84CE8B9F28611B2 /* Build configuration list for PBXNativeTarget "DoppikoPhone" */;
 			buildPhases = (
 				9CCC58A4FE223B2726FF2DFF /* Sources */,
-				D0BB1400000000000000000A /* Embed App Extensions */,
 				60B9AEA9F6884671B5ED37DE /* Resources */,
+				5F9A554A53D75DA7677E8DBA /* Embed Foundation Extensions */,
+				B41650247475E40F06AEFD41 /* Embed Dependencies */,
 			);
 			buildRules = (
 			);
 			dependencies = (
-				D0BB1400000000000000000B /* PBXTargetDependency */,
+				B5069A77953D74EEAA2DBBD1 /* PBXTargetDependency */,
+				1892C5458D89BA8CAC45870C /* PBXTargetDependency */,
 			);
 			name = DoppikoPhone;
 			productName = DoppikoPhone;
 			productReference = 2D6F4FA0711063CDF0ED41BF /* DoppikoPhone.app */;
 			productType = "com.apple.product-type.application";
 		};
-		D0BB14000000000000000009 /* DoppikoPhoneWidgets */ = {
+		B57A07F468F696A6BDDAAB0B /* DoppikoWatch */ = {
 			isa = PBXNativeTarget;
-			buildConfigurationList = D0BB1400000000000000000C /* Build configuration list for DoppikoPhoneWidgets */;
-			buildPhases = (D0BB1400000000000000000D /* Sources */, D0BB15000000000000000004 /* Resources */, );
-			buildRules = ();
-			dependencies = ();
-			name = DoppikoPhoneWidgets;
-			productName = DoppikoPhoneWidgets;
-			productReference = D0BB14000000000000000007 /* DoppikoPhoneWidgets.appex */;
-			productType = "com.apple.product-type.app-extension";
+			buildConfigurationList = 78E271AF70132754E9E6CEC3 /* Build configuration list for PBXNativeTarget "DoppikoWatch" */;
+			buildPhases = (
+				45C86AA8242AA41C0D1F05EF /* Sources */,
+				AB44DCAF2BDD02ADC0CE780E /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = DoppikoWatch;
+			productName = DoppikoWatch;
+			productReference = E8E285E35FD730FD29B5F9C6 /* DoppikoWatch.app */;
+			productType = "com.apple.product-type.application";
 		};
 /* End PBXNativeTarget section */
 
@@ -145,9 +229,16 @@
 				BuildIndependentTargetsInParallel = YES;
 				LastUpgradeCheck = 2700;
 				TargetAttributes = {
+					4BC828F7F15A54C7B355519C = {
+						DevelopmentTeam = U8QHYG2G45;
+						ProvisioningStyle = Automatic;
+					};
 					88E52176D305264473C698D1 = {
 						DevelopmentTeam = U8QHYG2G45;
 						ProvisioningStyle = Automatic;
+					};
+					B57A07F468F696A6BDDAAB0B = {
+						DevelopmentTeam = U8QHYG2G45;
 					};
 				};
 			};
@@ -164,8 +255,9 @@
 			projectDirPath = "";
 			projectRoot = "";
 			targets = (
-				D0BB14000000000000000009 /* DoppikoPhoneWidgets */,
 				88E52176D305264473C698D1 /* DoppikoPhone */,
+				4BC828F7F15A54C7B355519C /* DoppikoPhoneWidgets */,
+				B57A07F468F696A6BDDAAB0B /* DoppikoWatch */,
 			);
 		};
 /* End PBXProject section */
@@ -176,57 +268,137 @@
 			buildActionMask = 2147483647;
 			files = (
 				17C66F2C061F39C8C1D20CA7 /* Assets.xcassets in Resources */,
-				52A1C7E904E51C2D833B6701 /* InfoPlist.strings in Resources */,
+				B76206A0B66A4CFCEFE33DD4 /* InfoPlist.strings in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
-		D0BB15000000000000000004 /* Resources */ = {
+		AB44DCAF2BDD02ADC0CE780E /* Resources */ = {
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
-			files = (D0BB15000000000000000003 /* Assets.xcassets in Resources */, );
+			files = (
+				2121122D55F46B124E3685DF /* Assets.xcassets in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		B02265A9DE0D1E3EEE7BFD17 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				477E8F7D8359ECDE0C47DDB8 /* Assets.xcassets in Resources */,
+			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
 /* End PBXResourcesBuildPhase section */
 
 /* Begin PBXSourcesBuildPhase section */
+		45C86AA8242AA41C0D1F05EF /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				93254BF0206392CC8F3F1A11 /* ChatModel.swift in Sources */,
+				90CF0DBFBB49B071FFD0DA40 /* DoppikoWatch.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 		9CCC58A4FE223B2726FF2DFF /* Sources */ = {
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
-				D0BB15000000000000000001 /* ChatPresentation.swift in Sources */,
-				D0BB14000000000000000001 /* MacTaskActivity.swift in Sources */,
+				4CF905F7788E4D8D3E2CE7E0 /* ChatModel.swift in Sources */,
+				063BA65AB71DBC55C9F933B7 /* ChatPresentation.swift in Sources */,
 				35431CE9E67FF2F0256637FE /* DoppikoPhoneApp.swift in Sources */,
+				D9389B2D51064E7A14D8C517 /* MacTaskActivity.swift in Sources */,
 				B7D3B0C06446235638F3DC27 /* PhoneLink.swift in Sources */,
+				9AABF3D080591FDA20EBE2BF /* WristRemote.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
-		D0BB1400000000000000000D /* Sources */ = {
+		DF2AB6A0A898278B78118438 /* Sources */ = {
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
-				D0BB14000000000000000004 /* DoppikoWidgets.swift in Sources */,
-				D0BB14000000000000000003 /* MacTaskActivity.swift in Sources */,
+				90055DB486A2D8D6777B3E7C /* DoppikoWidgets.swift in Sources */,
+				A6179664F2CB1090075C999D /* MacTaskActivity.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
 /* End PBXSourcesBuildPhase section */
 
 /* Begin PBXTargetDependency section */
-		D0BB1400000000000000000B /* PBXTargetDependency */ = {
+		1892C5458D89BA8CAC45870C /* PBXTargetDependency */ = {
 			isa = PBXTargetDependency;
-			target = D0BB14000000000000000009 /* DoppikoPhoneWidgets */;
-			targetProxy = D0BB14000000000000000008 /* PBXContainerItemProxy */;
+			target = 4BC828F7F15A54C7B355519C /* DoppikoPhoneWidgets */;
+			targetProxy = 9A7EC423A96BFFCEE55BEB06 /* PBXContainerItemProxy */;
+		};
+		B5069A77953D74EEAA2DBBD1 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = B57A07F468F696A6BDDAAB0B /* DoppikoWatch */;
+			targetProxy = 24543204D6BDEC12B5B865F1 /* PBXContainerItemProxy */;
 		};
 /* End PBXTargetDependency section */
 
+/* Begin PBXVariantGroup section */
+		FC52A8AEDCD75F689C5BD408 /* InfoPlist.strings */ = {
+			isa = PBXVariantGroup;
+			children = (
+				9FE3535A7BDBA25863261ADC /* en */,
+				47FC2F0325FD137472133A1D /* ru */,
+			);
+			name = InfoPlist.strings;
+			sourceTree = "<group>";
+		};
+/* End PBXVariantGroup section */
+
 /* Begin XCBuildConfiguration section */
+		0935CC31C8F05EBD985B6B52 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 17;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = WidgetInfo.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				MARKETING_VERSION = 0.1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = app.doppiko.phone.widgets;
+				SDKROOT = iphoneos;
+				SKIP_INSTALL = YES;
+				TARGETED_DEVICE_FAMILY = 1;
+			};
+			name = Debug;
+		};
+		22E9EA2E46DAE59DF91AEDFE /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 17;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = WidgetInfo.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				MARKETING_VERSION = 0.1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = app.doppiko.phone.widgets;
+				SDKROOT = iphoneos;
+				SKIP_INSTALL = YES;
+				TARGETED_DEVICE_FAMILY = 1;
+			};
+			name = Release;
+		};
 		2C2CDDC1B174DF6A324205D3 /* Release */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_IDENTITY = "iPhone Developer";
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 16;
+				CURRENT_PROJECT_VERSION = 17;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = Info.plist;
 				LD_RUNPATH_SEARCH_PATHS = (
@@ -237,6 +409,25 @@
 				PRODUCT_BUNDLE_IDENTIFIER = app.doppiko.phone;
 				SDKROOT = iphoneos;
 				TARGETED_DEVICE_FAMILY = 1;
+			};
+			name = Release;
+		};
+		346357CD3B5DB84D5505C436 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CURRENT_PROJECT_VERSION = 17;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_KEY_CFBundleDisplayName = Doppiko;
+				INFOPLIST_KEY_NSMicrophoneUsageDescription = "Record a question for Doppiko on your iPhone";
+				INFOPLIST_KEY_WKApplication = YES;
+				INFOPLIST_KEY_WKCompanionAppBundleIdentifier = app.doppiko.phone;
+				MARKETING_VERSION = 0.1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = app.doppiko.phone.watchkitapp;
+				SDKROOT = watchos;
+				SKIP_INSTALL = YES;
+				TARGETED_DEVICE_FAMILY = 4;
+				WATCHOS_DEPLOYMENT_TARGET = 9.0;
 			};
 			name = Release;
 		};
@@ -290,12 +481,30 @@
 				MTL_ENABLE_DEBUG_INFO = NO;
 				MTL_FAST_MATH = YES;
 				PRODUCT_NAME = "$(TARGET_NAME)";
-				SDKROOT = iphoneos;
 				SWIFT_COMPILATION_MODE = wholemodule;
 				SWIFT_OPTIMIZATION_LEVEL = "-O";
 				SWIFT_VERSION = 5.0;
 			};
 			name = Release;
+		};
+		5E0DAC1582FC01B54C6F0327 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CURRENT_PROJECT_VERSION = 17;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_KEY_CFBundleDisplayName = Doppiko;
+				INFOPLIST_KEY_NSMicrophoneUsageDescription = "Record a question for Doppiko on your iPhone";
+				INFOPLIST_KEY_WKApplication = YES;
+				INFOPLIST_KEY_WKCompanionAppBundleIdentifier = app.doppiko.phone;
+				MARKETING_VERSION = 0.1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = app.doppiko.phone.watchkitapp;
+				SDKROOT = watchos;
+				SKIP_INSTALL = YES;
+				TARGETED_DEVICE_FAMILY = 4;
+				WATCHOS_DEPLOYMENT_TARGET = 9.0;
+			};
+			name = Debug;
 		};
 		8B8F081BEA5FEC2F35B254C3 /* Debug */ = {
 			isa = XCBuildConfiguration;
@@ -354,7 +563,6 @@
 				MTL_FAST_MATH = YES;
 				ONLY_ACTIVE_ARCH = YES;
 				PRODUCT_NAME = "$(TARGET_NAME)";
-				SDKROOT = iphoneos;
 				SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG;
 				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
 				SWIFT_VERSION = 5.0;
@@ -367,7 +575,7 @@
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_IDENTITY = "iPhone Developer";
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 16;
+				CURRENT_PROJECT_VERSION = 17;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = Info.plist;
 				LD_RUNPATH_SEARCH_PATHS = (
@@ -381,44 +589,6 @@
 			};
 			name = Debug;
 		};
-		D0BB1400000000000000000E /* Debug */ = {
-			isa = XCBuildConfiguration;
-			buildSettings = {
-				APPLICATION_EXTENSION_API_ONLY = YES;
-				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 16;
-				DEVELOPMENT_TEAM = U8QHYG2G45;
-				GENERATE_INFOPLIST_FILE = YES;
-				INFOPLIST_FILE = WidgetInfo.plist;
-				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
-				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks @executable_path/../../Frameworks";
-				MARKETING_VERSION = 0.1.0;
-				PRODUCT_BUNDLE_IDENTIFIER = app.doppiko.phone.widgets;
-				PRODUCT_NAME = "$(TARGET_NAME)";
-				SKIP_INSTALL = YES;
-				TARGETED_DEVICE_FAMILY = 1;
-			};
-			name = Debug;
-		};
-		D0BB1400000000000000000F /* Release */ = {
-			isa = XCBuildConfiguration;
-			buildSettings = {
-				APPLICATION_EXTENSION_API_ONLY = YES;
-				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 16;
-				DEVELOPMENT_TEAM = U8QHYG2G45;
-				GENERATE_INFOPLIST_FILE = YES;
-				INFOPLIST_FILE = WidgetInfo.plist;
-				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
-				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks @executable_path/../../Frameworks";
-				MARKETING_VERSION = 0.1.0;
-				PRODUCT_BUNDLE_IDENTIFIER = app.doppiko.phone.widgets;
-				PRODUCT_NAME = "$(TARGET_NAME)";
-				SKIP_INSTALL = YES;
-				TARGETED_DEVICE_FAMILY = 1;
-			};
-			name = Release;
-		};
 /* End XCBuildConfiguration section */
 
 /* Begin XCConfigurationList section */
@@ -431,6 +601,24 @@
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Debug;
 		};
+		33E6D9FDAC021F4526CF6964 /* Build configuration list for PBXNativeTarget "DoppikoPhoneWidgets" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				0935CC31C8F05EBD985B6B52 /* Debug */,
+				22E9EA2E46DAE59DF91AEDFE /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+		78E271AF70132754E9E6CEC3 /* Build configuration list for PBXNativeTarget "DoppikoWatch" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				5E0DAC1582FC01B54C6F0327 /* Debug */,
+				346357CD3B5DB84D5505C436 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
 		8F04B843E84CE8B9F28611B2 /* Build configuration list for PBXNativeTarget "DoppikoPhone" */ = {
 			isa = XCConfigurationList;
 			buildConfigurations = (
@@ -439,15 +627,6 @@
 			);
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Debug;
-		};
-		D0BB1400000000000000000C /* Build configuration list for DoppikoPhoneWidgets */ = {
-			isa = XCConfigurationList;
-			buildConfigurations = (
-				D0BB1400000000000000000E /* Debug */,
-				D0BB1400000000000000000F /* Release */,
-			);
-			defaultConfigurationIsVisible = 0;
-			defaultConfigurationName = Release;
 		};
 /* End XCConfigurationList section */
 	};

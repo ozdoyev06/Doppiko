@@ -22,6 +22,7 @@ struct DoppikoPhoneApp: App {
     @State private var phoneDraft = ""
     @State private var keyDraft = ""
     @State private var showsKeyEditor = false
+    @StateObject private var remote = WristRemote()
     @StateObject private var phoneChat = StandalonePhoneChat()
     @StateObject private var speech = PhoneSpeech()
     @FocusState private var phoneFocused: Bool
@@ -139,6 +140,7 @@ struct DoppikoPhoneApp: App {
                                     Button { showsKeyEditor = true } label: {
                                         Label(PhoneCopy.text("OpenAI key on iPhone", "Ключ OpenAI на iPhone"), systemImage: "key")
                                     }
+                                    ModelMenu()
                                     if phoneChat.hasKey {
                                         Button(PhoneCopy.text("Remove iPhone key", "Удалить ключ с iPhone"), role: .destructive) {
                                             speech.stop()
@@ -156,6 +158,14 @@ struct DoppikoPhoneApp: App {
                         }
                         .tabItem { Label(PhoneCopy.text("Settings", "Настройки"), systemImage: "slider.horizontal.3") }.tag(SectionTab.settings)
                     }
+                    .onAppear { remote.start(phoneChat) }
+                    .onChange(of: remote.camera) { _, opened in
+                        if opened { section = .chat; useMacChat = false; phoneFocused = false }
+                    }
+                    .fullScreenCover(isPresented: $remote.camera) {
+                        CameraView(remote: remote).ignoresSafeArea()
+                    }
+
                     .tint(PhoneTheme.ink)
                 } else {
                     introduction
@@ -509,6 +519,17 @@ struct DoppikoPhoneApp: App {
 
     private var standaloneChat: some View {
         VStack(spacing: 0) {
+            HStack {
+                ModelMenu().disabled(phoneChat.busy)
+                Spacer()
+                if let photo = phoneChat.photo {
+                    Image(uiImage: photo).resizable().scaledToFill().frame(width: 46, height: 46).clipShape(RoundedRectangle(cornerRadius: 10))
+                    Button { phoneChat.photo = nil } label: { Image(systemName: "xmark.circle.fill") }
+                        .accessibilityLabel("Удалить фото").disabled(phoneChat.busy)
+                }
+                Button { remote.openCamera() } label: { Image(systemName: "camera").frame(width: 44, height: 44) }
+                    .disabled(phoneChat.busy || link.listening)
+            }.padding(.horizontal, 16)
             ScrollViewReader { proxy in
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 12) {
@@ -550,7 +571,8 @@ struct DoppikoPhoneApp: App {
                     if !value.isEmpty && !phoneFocused { proxy.scrollTo("phone-thinking", anchor: .bottom) }
                 }
             }
-            let text = phoneDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+            let draft = phoneDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+            let text = draft.isEmpty && phoneChat.photo != nil ? PhoneCopy.text("Describe this photo", "Опиши это фото") : draft
             let symbol = link.listening ? "stop.fill" : text.isEmpty ? "mic" : "arrow.up"
             composerShell(focused: phoneFocused || link.listening) {
                 HStack(spacing: 6) {
@@ -1031,11 +1053,15 @@ private struct AdaptiveGlassSurface<S: Shape>: ViewModifier {
 
     @ViewBuilder
     func body(content: Content) -> some View {
+        #if compiler(>=6.2)
         if #available(iOS 26, *) {
             content.glassEffect(.regular.interactive(), in: shape)
         } else {
             content.background(.white.opacity(0.065), in: shape)
         }
+        #else
+            content.background(.white.opacity(0.065), in: shape)
+        #endif
     }
 }
 
@@ -1099,12 +1125,17 @@ private struct ElasticGlassButton: View {
     }
 
     @ViewBuilder private var surface: some View {
+        #if compiler(>=6.2)
         if #available(iOS 26, *) {
             configuration.label.glassEffect(.regular.interactive(), in: Capsule())
         } else {
             configuration.label.background(.thinMaterial, in: Capsule())
                 .opacity(configuration.isPressed ? 0.76 : 1)
         }
+        #else
+            configuration.label.background(.thinMaterial, in: Capsule())
+                .opacity(configuration.isPressed ? 0.76 : 1)
+        #endif
     }
 
     private func resisted(_ amount: CGFloat) -> CGFloat {
@@ -1272,7 +1303,7 @@ private struct PhoneScreenViewport: UIViewRepresentable {
 }
 
 @MainActor
-private final class StandalonePhoneChat: ObservableObject {
+final class StandalonePhoneChat: ObservableObject {
     struct Entry: Identifiable, Codable {
         let id: UUID
         let role: String
@@ -1305,7 +1336,7 @@ private final class StandalonePhoneChat: ObservableObject {
         hasKey = Self.apiKey() != nil
     }
 
-    fileprivate static func apiKey() -> String? {
+    static func apiKey() -> String? {
         var query = keyQuery
         query[kSecReturnData as String] = true
         query[kSecMatchLimit as String] = kSecMatchLimitOne
@@ -1335,10 +1366,15 @@ private final class StandalonePhoneChat: ObservableObject {
         hasKey = Self.apiKey() != nil
     }
 
+    @Published var photo: UIImage?
+    func showError(_ message: String) { error = message }
+
     func send(_ text: String) async -> Entry? { await submit(text: text) }
     func sendRecording(_ audio: Data) async -> Entry? { await submit(audio: audio) }
 
-    private func submit(text: String? = nil, audio: Data? = nil) async -> Entry? {
+    func submit(text: String? = nil, audio: Data? = nil, wrist: ChatModel? = nil, includePhoto: Bool = true) async -> Entry? {
+        let model = wrist ?? UserDefaults.standard.string(forKey: "chat.model").flatMap(ChatModel.init) ?? .terra
+        let attachment = includePhoto ? photo : nil
         guard !busy, let key = Self.apiKey() else { return nil }
         busy = true
         error = nil
@@ -1357,14 +1393,18 @@ private final class StandalonePhoneChat: ObservableObject {
             request.httpMethod = "POST"
             request.setValue("Bearer " + key, forHTTPHeaderField: "Authorization")
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-            request.httpBody = try JSONSerialization.data(withJSONObject: [
-                "model": "gpt-5-mini",
-                "store": false,
-                "stream": true,
-                "reasoning": ["effort": "minimal"],
-                "max_output_tokens": 1_000,
-                "input": messages.suffix(20).map { ["role": $0.role, "content": $0.text] }
-            ])
+            var input: [[String:Any]] = messages.suffix(20).map { ["role": $0.role, "content": $0.text] }
+            if let attachment {
+                guard let jpeg = attachment.jpegData(compressionQuality: 0.84) else { throw RequestFailure(message: "JPEG error") }
+                input[input.count - 1]["content"] = [
+                    ["type":"input_text","text":prompt],
+                    ["type":"input_image","image_url":"data:image/jpeg;base64," + jpeg.base64EncodedString()]
+                ]
+            }
+            var body: [String:Any] = ["model":model.rawValue, "store":false, "stream":true,
+                                      "max_output_tokens":3000, "input":input]
+            if model != .compact { body["reasoning"] = ["effort":"low"] }
+            request.httpBody = try JSONSerialization.data(withJSONObject: body)
             let answer = try await performStream(request) { type, event in
                 switch type {
                 case "response.output_text.delta", "response.refusal.delta":
@@ -1385,6 +1425,7 @@ private final class StandalonePhoneChat: ObservableObject {
                 return nil
             }
             let reply = Entry(role: "assistant", text: answer)
+            if attachment != nil && photo === attachment { photo = nil }
             messages.append(reply)
             saveHistory()
             return reply
@@ -1396,7 +1437,7 @@ private final class StandalonePhoneChat: ObservableObject {
 
     private func transcribe(_ audio: Data, key: String) async throws -> String {
         let boundary = UUID().uuidString
-        let prefix = "--\(boundary)\r\nContent-Disposition: form-data; name=\"model\"\r\n\r\ngpt-transcribe\r\n"
+        let prefix = "--\(boundary)\r\nContent-Disposition: form-data; name=\"model\"\r\n\r\ngpt-4o-mini-transcribe\r\n"
             + "--\(boundary)\r\nContent-Disposition: form-data; name=\"file\"; filename=\"request.m4a\"\r\nContent-Type: audio/mp4\r\n\r\n"
         let streamField = "--\(boundary)\r\nContent-Disposition: form-data; name=\"stream\"\r\n\r\ntrue\r\n"
         var body = Data((streamField + prefix).utf8)
@@ -1426,7 +1467,19 @@ private final class StandalonePhoneChat: ObservableObject {
         let (bytes, response) = try await URLSession.shared.bytes(for: request)
         guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode) else {
             let status = (response as? HTTPURLResponse)?.statusCode ?? 0
-            throw RequestFailure(message: PhoneCopy.text("OpenAI request failed", "Ошибка запроса OpenAI") + " (\(status))")
+            var data = Data()
+            for try await byte in bytes.prefix(8192) { data.append(byte) }
+            let root = try? JSONSerialization.jsonObject(with: data) as? [String:Any]
+            let issue = root?["error"] as? [String:Any]
+            let code = issue?["code"] as? String ?? issue?["type"] as? String ?? "request_error"
+            let guidance: String
+            switch status {
+            case 401: guidance = PhoneCopy.text("Check the iPhone API key", "Проверьте ключ на iPhone")
+            case 403,404: guidance = PhoneCopy.text("Check model access", "Проверьте доступ к модели")
+            case 429: guidance = code == "insufficient_quota" ? "OpenAI API · проверьте баланс" : "Повторите позже"
+            default: guidance = issue?["param"] as? String ?? "OpenAI"
+            }
+            throw RequestFailure(message: "\(guidance) · HTTP \(status) · \(code)")
         }
         for try await line in bytes.lines {
             try Task.checkCancellation()
