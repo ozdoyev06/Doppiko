@@ -1,2 +1,3 @@
 "NSLocalNetworkUsageDescription" = "Doppiko discovers and connects to your Mac on the same local network.";
-"NSMicrophoneUsageDescription" = "Doppiko records while you use the voice button and sends the recording over your local network to your paired Mac. Your Mac transcribes it using the OpenAI account you configured.";
+"NSMicrophoneUsageDescription" = "Doppiko records your voice when you tap the microphone. Your iPhone or paired Mac sends the recording to OpenAI for transcription.";
+"NSCameraUsageDescription" = "Take a photo from your iPhone or Apple Watch to attach it to a chat. Sending the message shares the photo with OpenAI.";

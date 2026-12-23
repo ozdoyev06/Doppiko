@@ -36,11 +36,11 @@
 		<string>_doppiko._tcp</string>
 	</array>
 	<key>NSCameraUsageDescription</key>
-	<string>Снимок для чата Doppiko по команде с Apple Watch или iPhone</string>
+	<string>Take a photo from your iPhone or Apple Watch to attach it to a chat. Sending the message shares the photo with OpenAI.</string>
 	<key>NSLocalNetworkUsageDescription</key>
-	<string>NSLocalNetworkUsageDescription</string>
+	<string>Doppiko discovers and connects to your Mac on the same local network.</string>
 	<key>NSMicrophoneUsageDescription</key>
-	<string>NSMicrophoneUsageDescription</string>
+	<string>Doppiko records your voice when you tap the microphone. Your iPhone or paired Mac sends the recording to OpenAI for transcription.</string>
 	<key>NSSupportsLiveActivities</key>
 	<true/>
 	<key>UIDeviceFamily</key>
