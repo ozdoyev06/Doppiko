@@ -34,8 +34,23 @@ final class WristRemote: NSObject, ObservableObject, WCSessionDelegate {
                              replyHandler: @escaping ([String:Any]) -> Void) {
         Task { @MainActor in
             func fail(_ text: String) { replyHandler(["error":text]) }
-            guard let chat, !chat.busy else { return fail("iPhone занят") }
             let action = message["action"] as? String
+            // Quiet Watch voice: synthesize only the words the Watch asks for,
+            // using the OpenAI key that stays on the iPhone.
+            if action == "speak" {
+                guard let text = message["text"] as? String, let key = StandalonePhoneChat.apiKey() else {
+                    return fail("Проверьте ключ OpenAI на iPhone")
+                }
+                let voice = message["voice"] as? String ?? "marin"
+                do {
+                    let audio = try await Self.synthesizeSpeech(text, voice: voice, key: key)
+                    replyHandler(["audio": audio])
+                } catch {
+                    fail(error.localizedDescription)
+                }
+                return
+            }
+            guard let chat, !chat.busy else { return fail("iPhone занят") }
             if action == "camera" || action == "snap" {
                 guard UIApplication.shared.applicationState == .active else { return fail("Откройте Doppiko на iPhone") }
                 if action == "camera" {
@@ -80,6 +95,55 @@ final class WristRemote: NSObject, ObservableObject, WCSessionDelegate {
         }
     }
     private static var hasKey: Bool { StandalonePhoneChat.apiKey() != nil }
+
+    /// One short OpenAI TTS request for a Watch phrase (usually 2 words).
+    /// Returns compressed MP3 so the whole phrase fits in one WatchConnectivity
+    /// reply message.
+    nonisolated private static func synthesizeSpeech(_ text: String, voice: String, key: String) async throws -> Data {
+        let input = String(text.trimmingCharacters(in: .whitespacesAndNewlines).prefix(120))
+        guard !input.isEmpty else { throw SpeechFailure.empty }
+        let supported = ["marin", "cedar", "coral", "ash", "alloy", "sage", "shimmer", "verse", "ballad", "echo"]
+        let selected = supported.contains(voice.lowercased()) ? voice.lowercased() : "marin"
+        var request = URLRequest(url: URL(string: "https://api.openai.com/v1/audio/speech")!, timeoutInterval: 30)
+        request.httpMethod = "POST"
+        request.setValue("Bearer " + key, forHTTPHeaderField: "Authorization")
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        let body: [String: Any] = [
+            "model": "gpt-4o-mini-tts-2025-12-15",
+            "input": input,
+            "voice": selected,
+            "instructions": "Read the input verbatim in its original language, quietly and evenly. Read only the supplied text.",
+            "response_format": "mp3"
+        ]
+        request.httpBody = try JSONSerialization.data(withJSONObject: body)
+        let (data, response) = try await URLSession.shared.data(for: request)
+        guard let http = response as? HTTPURLResponse else { throw SpeechFailure.unavailable }
+        guard (200...299).contains(http.statusCode) else {
+            switch http.statusCode {
+            case 401: throw SpeechFailure.message("Проверьте ключ OpenAI на iPhone")
+            case 429: throw SpeechFailure.message("OpenAI: лимит или баланс")
+            case 403, 404: throw SpeechFailure.message("Нет доступа к озвучке OpenAI")
+            default: throw SpeechFailure.message("Озвучка OpenAI · HTTP \(http.statusCode)")
+            }
+        }
+        guard !data.isEmpty else { throw SpeechFailure.unavailable }
+        guard data.count <= 48_000 else { throw SpeechFailure.message("Фраза слишком длинная для часов") }
+        return data
+    }
+
+    private enum SpeechFailure: LocalizedError {
+        case empty
+        case unavailable
+        case message(String)
+        var errorDescription: String? {
+            switch self {
+            case .empty: return "Пустая фраза"
+            case .unavailable: return "Озвучка OpenAI недоступна"
+            case .message(let text): return text
+            }
+        }
+    }
+
     private var timeout: Task<Void,Never>?
     func finish(_ error: String) {
         timeout?.cancel()

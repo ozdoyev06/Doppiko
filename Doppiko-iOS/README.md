@@ -15,6 +15,21 @@ Enable an authenticated private VPN on both devices. For personal use, [Tailscal
 This connection requires no Doppiko relay or subscription. Keep the private VPN active on both devices. The bridge carries screen and input data through that tunnel. Do not forward TCP 47629 from your router to the public internet.
 
 
+## Apple Watch
+
+The `DoppikoWatch` target is a watchOS 9+ companion app. Tap the microphone button to start recording and tap again to stop and send (an accidental sub-second tap cancels the clip). On watchOS 11+ supported watches, the hardware Double Tap gesture triggers the same primary microphone button. The answer is shown in full in the Watch app.
+
+OpenAI speech is synthesized on the paired iPhone (the API key never leaves the iPhone) and played in short phrases. In **Settings** on the Watch you can change:
+
+- **Auto-speak** (default on);
+- **Volume** 0–30 %, default 4 % for very quiet ear-level listening;
+- **Words per phrase** 1–6, default 2;
+- **Pause** 1–15 s (default 5 s), measured from the start of one phrase to the next;
+- OpenAI voice (default `marin`).
+
+The Watch UI uses pure black and muted greys to minimise emitted light; watchOS does not allow third-party apps to change the system display brightness. Camera capture still requires Doppiko open on the unlocked iPhone.
+
+
 ## Build
 
 The Xcode project is generated from `project.yml` with XcodeGen 2.42.0. It targets iOS 17 as a minimum and builds against the installed iOS SDK; the iOS 26+ interface uses SwiftUI Liquid Glass where available. The shared scheme is `DoppikoPhone`. The current bundle identifier in the project is `app.doppiko.phone`; it must be registered to the Doppiko Apple Developer team before signing or TestFlight upload.
