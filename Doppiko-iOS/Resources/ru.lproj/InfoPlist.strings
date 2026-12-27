@@ -1,2 +1,2 @@
 "NSLocalNetworkUsageDescription" = "Doppiko находит ваш Mac и подключается к нему в локальной сети.";
-"NSMicrophoneUsageDescription" = "Doppiko записывает голос, пока вы используете кнопку записи, и отправляет его по локальной сети на сопряжённый Mac. Mac распознаёт запись с помощью настроенного вами аккаунта OpenAI.";
+"NSMicrophoneUsageDescription" = "Doppiko записывает голос по нажатию кнопки. В режиме iPhone запись отправляется в OpenAI для расшифровки, в режиме Mac — на сопряжённый Mac.";
