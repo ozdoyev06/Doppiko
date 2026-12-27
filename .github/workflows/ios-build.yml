@@ -78,15 +78,17 @@ jobs:
           APP="$RUNNER_TEMP/doppiko-ios-simulator-derived/Build/Products/Debug-iphonesimulator/DoppikoPhone.app"
           test -d "$APP"
           xcrun simctl install "$DEVICE_ID" "$APP"
-          xcrun simctl launch "$DEVICE_ID" app.doppiko.phone
-          sleep 3
-          xcrun simctl terminate "$DEVICE_ID" app.doppiko.phone
-          xcrun simctl launch "$DEVICE_ID" app.doppiko.phone -doppiko.phone.introduction.v1 YES -AppleLanguages '(ru)'
-          sleep 3
-          xcrun simctl io "$DEVICE_ID" screenshot "$RUNNER_TEMP/DoppikoPhone-simulator.png"
+          mkdir -p "$RUNNER_TEMP/screens"
+          for state in home menu example tools voice settings dark; do
+            args=("-$state")
+            if [ "$state" = voice ] || [ "$state" = dark ]; then args+=("-example"); fi
+            xcrun simctl launch --terminate-running-process "$DEVICE_ID" app.doppiko.phone "${args[@]}" -AppleLanguages '(ru)'
+            sleep 3
+            xcrun simctl io "$DEVICE_ID" screenshot "$RUNNER_TEMP/screens/$state.png"
+          done
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: DoppikoPhone-simulator-smoke
-          path: ${{ runner.temp }}/DoppikoPhone-simulator.png
+          path: ${{ runner.temp }}/screens
           if-no-files-found: error

@@ -1,2 +1,1 @@
-"NSLocalNetworkUsageDescription" = "Doppiko discovers and connects to your Mac on the same local network.";
-"NSMicrophoneUsageDescription" = "Doppiko records when you tap the voice button. Audio goes to OpenAI for transcription in iPhone mode, or to your paired Mac in Mac mode.";
+"CFBundleDisplayName" = "Doppiko";
