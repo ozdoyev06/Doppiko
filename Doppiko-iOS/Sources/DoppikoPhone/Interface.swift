@@ -114,7 +114,7 @@ struct SidebarGlyph: View {
             if let img=Art.frame(page.key,index) {
                 Image(uiImage:img).renderingMode(.template).resizable().scaledToFit()
             } else { Image(systemName:page.symbol).font(.system(size:20)) }
-        }.frame(width:24,height:24).task(id:active) {
+        }.frame(width:24,height:24).task(id:active && !reduced) {
             index=39
             guard active && !reduced else {return}
             try? await Task.sleep(for:.milliseconds(delay))
@@ -148,7 +148,7 @@ struct Touch:ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         configuration.label.contentShape(Rectangle())
             .scaleEffect(configuration.isPressed && !reduce ? 0.95 : 1)
-            .opacity(configuration.isPressed ? 0.58 : 1)
+            .opacity(configuration.isPressed ? 0.74 : 1)
             .animation(reduce ? nil : .timingCurve(0.25,0.1,0.25,1,duration:0.24),value:configuration.isPressed)
     }
 }
@@ -223,10 +223,10 @@ extension Studio {
         .navigationTitle(p.rawValue).navigationBarTitleDisplayMode(.inline)
     }
     func attach(_ n:Int){
-        photo=n;galleryIndex=nil;page=nil;slide(false);focused=true
+        photo=n;galleryIndex=nil;slide(false);focusAfterSheetDismissal=true;page=nil
     }
     func setTool(_ name:String) {
-        slide(false);page=nil;tool=name;focused=true
+        slide(false);tool=name;focusAfterSheetDismissal=true;page=nil
     }
     var toolsPage:some View {
         ScrollView {
@@ -360,7 +360,10 @@ extension Studio {
                         List {
                             Text(codeTasks[i]).font(.headline)
                             Label("Черновик",systemImage:"circle.dashed")
-                            Button("Открыть в чате"){let text=codeTasks[i];fresh();draft=text;focused=true}
+                            Button("Открыть в чате"){
+                                let text=codeTasks[i]
+                                fresh();draft=text;focusAfterSheetDismissal=true
+                            }
                         }.navigationTitle("Задача")
                     } label: {Label(codeTasks[i],systemImage:"chevron.left.forwardslash.chevron.right")}
                 }
@@ -405,7 +408,7 @@ extension Studio {
             Section {
                 ForEach(["Авто","Быстрый","Размышление","Pro"],id:\.self){value in
                     Button {mode=value;page=nil} label:{
-                        HStack {Text(value); Spacer();if mode==value {Image(systemName:"checkmark").foregroundStyle(accentColor)}}.frame(minHeight:36)
+                        HStack {Text(value); Spacer();if mode==value {Image(systemName:"checkmark").foregroundStyle(accentColor)}}.frame(minHeight:44)
                     }
                 }
             } footer:{Text("В демоверсии ответы подготовлены заранее.")}
@@ -427,7 +430,7 @@ extension Studio {
                     Glyph("person","person",26).frame(width:44,height:44).background(.quaternary,in:Circle())
                     TextField("Профиль",text:$nickname)
                 }
-            } footer:{Text("Doppiko 0.1.0 (21) · Демо интерфейса. Изменения сбрасываются при перезапуске.")}
+            } footer:{Text(versionCaption)}
             Section("Оформление"){
                 Picker("Тема",selection:$theme){ForEach(["Системная","Светлая","Тёмная"],id:\.self){Text($0)}}
                 Picker("Акцент",selection:$accent){ForEach(["Синий","Зелёный","Фиолетовый","Розовый","Оранжевый"],id:\.self){Text($0)}}
@@ -443,11 +446,13 @@ extension Studio {
         }
     }
     var sharePage:some View {
-        VStack(spacing:20){
+        let message=active?.lines.map{$0.text}.filter{ !$0.isEmpty }.joined(separator:"\n\n") ?? ""
+        return VStack(spacing:20){
             Glyph("arrow-up-open-base","square.and.arrow.up",40)
             Text(active?.name ?? "Новый чат").font(.title2.bold())
-            Text("Предпросмотр. Публичная ссылка не создаётся.").foregroundStyle(.secondary).multilineTextAlignment(.center)
-            Button("Скопировать текст чата"){copy(active?.lines.map{$0.text}.joined(separator:"\n\n") ?? "");page=nil}
+            Text(message.isEmpty ? "В этом чате пока нет сообщений.":"Предпросмотр. Публичная ссылка не создаётся.")
+                .foregroundStyle(.secondary).multilineTextAlignment(.center)
+            Button("Скопировать текст чата"){copy(message);page=nil}.disabled(message.isEmpty)
                 .buttonStyle(.borderedProminent).tint(accentColor)
         }.padding(24)
     }

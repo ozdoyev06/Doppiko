@@ -79,12 +79,33 @@ jobs:
           test -d "$APP"
           xcrun simctl install "$DEVICE_ID" "$APP"
           mkdir -p "$RUNNER_TEMP/screens"
+          SCREEN_CHECKER="$RUNNER_TEMP/check-screen"
+          swiftc .github/scripts/check-screen.swift -o "$SCREEN_CHECKER"
           for state in home menu example tools voice settings dark; do
             args=("-$state")
             if [ "$state" = voice ] || [ "$state" = dark ]; then args+=("-example"); fi
             xcrun simctl launch --terminate-running-process "$DEVICE_ID" app.doppiko.phone "${args[@]}" -AppleLanguages '(ru)'
-            sleep 3
-            xcrun simctl io "$DEVICE_ID" screenshot "$RUNNER_TEMP/screens/$state.png"
+            case "$state" in
+              home) expected="Чем могу помочь?" ;;
+              menu) expected="История Парижа" ;;
+              example|voice|dark) expected="Кто основал Париж?" ;;
+              tools) expected="Инструменты" ;;
+              settings) expected="Оформление" ;;
+            esac
+            screenshot="$RUNNER_TEMP/screens/$state.png"
+            visible=false
+            for attempt in {1..15}; do
+              xcrun simctl io "$DEVICE_ID" screenshot "$screenshot" >/dev/null
+              if "$SCREEN_CHECKER" "$screenshot" "$expected"; then
+                visible=true
+                break
+              fi
+              sleep 1
+            done
+            if [ "$visible" != true ]; then
+              xcrun simctl spawn "$DEVICE_ID" log show --last 2m --style compact --predicate 'process == "DoppikoPhone"' | tail -60
+              exit 1
+            fi
           done
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

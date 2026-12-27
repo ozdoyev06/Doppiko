@@ -18,6 +18,7 @@ struct Studio: View {
     @State var ephemeral = false
     @State var page: Page?
     @State var sheetPath = NavigationPath()
+    @State var focusAfterSheetDismissal = false
     @State var mode = "Авто"
     @State var theme = "Системная"
     @State var accent = "Синий"
@@ -61,17 +62,38 @@ struct Studio: View {
     var surface:Color {scheme == .dark ? Color(white:0.105) : Color(white:0.975)}
     var spring: Animation? { reduced ? nil : .interpolatingSpring(stiffness:460,damping:38) }
     var ease: Animation? { reduced ? nil : .timingCurve(0.25,0.1,0.25,1,duration:0.24) }
+    var versionCaption: String {
+        let version=Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? "0.1.0"
+        let build=Bundle.main.object(forInfoDictionaryKey:"CFBundleVersion") as? String ?? "—"
+        return "Doppiko \(version) (\(build)) · Демо интерфейса. Изменения сбрасываются при перезапуске."
+    }
+    init() {
+        #if DEBUG
+        let arguments = ProcessInfo.processInfo.arguments
+        _selected = State(initialValue: arguments.contains("-example") ? Conversation.samples.first?.id : nil)
+        _drawer = State(initialValue: arguments.contains("-menu"))
+        _page = State(initialValue: arguments.contains("-tools") ? .tools : arguments.contains("-settings") ? .settings : nil)
+        _voice = State(initialValue: arguments.contains("-voice"))
+        _theme = State(initialValue: arguments.contains("-dark") ? "Тёмная" : "Системная")
+        #endif
+    }
     var body: some View {
         stage
             .tint(.primary)
             .preferredColorScheme(theme=="Системная" ? nil : theme=="Тёмная" ? .dark : .light)
-            .sheet(item:$page,onDismiss:{sheetPath=NavigationPath()}) { p in
+            .sheet(item:$page,onDismiss:{
+                sheetPath=NavigationPath()
+                if focusAfterSheetDismissal {
+                    focusAfterSheetDismissal=false
+                    focused=true
+                }
+            }) { p in
                 NavigationStack(path:$sheetPath) {
                     panelPage(p)
                         .navigationDestination(for:Page.self) { panelPage($0) }
                         .toolbar {
                             ToolbarItem(placement:.topBarTrailing) {
-                                Button {page=nil} label:{Image(systemName:"xmark").font(.body.weight(.medium))}.accessibilityLabel("Закрыть")
+                                Button {page=nil} label:{Image(systemName:"xmark").font(.body.weight(.medium)).frame(width:44,height:44)}.accessibilityLabel("Закрыть")
                             }
                         }
                 }
@@ -85,7 +107,7 @@ struct Studio: View {
                 Button("Сохранить") {
                     let value=newTitle.trimmingCharacters(in:.whitespacesAndNewlines)
                     if let i=chats.firstIndex(where:{$0.id==rename}), !value.isEmpty {chats[i].name=value}
-                }
+                }.disabled(newTitle.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)
                 Button("Отмена",role:.cancel) {}
             }
             .confirmationDialog("Удалить чат из демоверсии?",isPresented:Binding(get:{pendingDelete != nil},set:{if !$0 {pendingDelete=nil}}),titleVisibility:.visible) {
@@ -94,17 +116,6 @@ struct Studio: View {
                     if id==selected {fresh()}
                     chats.removeAll{$0.id==id}
                 }
-            }
-            .onAppear {
-                #if DEBUG
-                let args=ProcessInfo.processInfo.arguments
-                if args.contains("-example"){selected=chats.first?.id}
-                if args.contains("-menu"){drawer=true}
-                if args.contains("-tools"){page = .tools}
-                if args.contains("-voice"){voice=true}
-                if args.contains("-settings"){page = .settings}
-                if args.contains("-dark"){theme = "Тёмная"}
-                #endif
             }
     }
     func shortSheet(_ p:Page)->Bool { [.more,.model,.share,.audio,.tools].contains(p) }
@@ -154,7 +165,8 @@ struct Studio: View {
         withAnimation(spring){drawer=show}
     }
     func showPage(_ p:Page) {
-        if haptics { UIImpactFeedbackGenerator(style:.soft).impactOccurred() }
+        if drawer { slide(false) }
+        else if haptics { UIImpactFeedbackGenerator(style:.soft).impactOccurred() }
         focused=false;searching=false;sheetPath=NavigationPath();page=p
     }
     func notify(_ value:String){
@@ -217,8 +229,12 @@ struct Studio: View {
             HStack(spacing:10){
                 Glyph("magnifying-glass-lg","magnifyingglass",19).foregroundStyle(.secondary)
                 TextField("Поиск чатов",text:$query).focused($searching).submitLabel(.search)
-                if !query.isEmpty {Button {query=""} label:{Image(systemName:"xmark.circle.fill").foregroundStyle(.secondary)}}
-            }.padding(.horizontal,13).frame(minHeight:40).background(.primary.opacity(0.055),in:Capsule())
+                    .accessibilityLabel("Поиск чатов")
+                if !query.isEmpty {
+                    Button {query=""} label:{Image(systemName:"xmark.circle.fill").foregroundStyle(.secondary).frame(width:44,height:44)}
+                        .accessibilityLabel("Очистить поиск")
+                }
+            }.padding(.horizontal,13).frame(minHeight:44).background(.primary.opacity(0.055),in:Capsule())
              .padding(.horizontal,14).padding(.top,5).padding(.bottom,13)
             ScrollView {
                 LazyVStack(alignment:.leading,spacing:0) {
@@ -238,7 +254,7 @@ struct Studio: View {
                         }
                         Divider().padding(.horizontal,20).padding(.vertical,13)
                     }
-                    Text(query.isEmpty ? "Чаты":"Результаты").font(.system(size:14,weight:.medium)).foregroundStyle(.secondary)
+                    Text(query.isEmpty ? "Чаты":"Результаты").font(.subheadline.weight(.medium)).foregroundStyle(.secondary)
                         .padding(.horizontal,21).padding(.bottom,8)
                     if visible.isEmpty {Text("Чаты не найдены").foregroundStyle(.secondary).padding(.horizontal,21)}
                     ForEach(visible){ chat in
@@ -246,7 +262,7 @@ struct Studio: View {
                             HStack {
                                 Text(chat.name).lineLimit(1);Spacer()
                                 if chat.pinned {Glyph("pin-fill","pin.fill",15).foregroundStyle(.secondary)}
-                            }.padding(.horizontal,11).frame(minHeight:42)
+                            }.padding(.horizontal,11).frame(minHeight:44)
                             .background(.primary.opacity(chat.id==selected ? 0.065:0),in:RoundedRectangle(cornerRadius:13))
                         }.contextMenu {editMenu(chat)}.padding(.horizontal,10)
                     }
@@ -289,7 +305,7 @@ struct Studio: View {
                 if active==nil && !voice && !focused {
                     VStack(spacing:13){
                         if ephemeral {Glyph("chat-bubble-dashed","bubble.left",36)}
-                        Text(ephemeral ? "Временный чат":"Чем могу помочь?").font(.system(size:25,weight:.semibold)).tracking(-0.7)
+                        Text(ephemeral ? "Временный чат":"Чем могу помочь?").font(.title2.weight(.semibold)).tracking(-0.7)
                         if ephemeral {Text("Чат исчезнет, когда вы его закроете.").font(.subheadline).foregroundStyle(.secondary)}
                     }.multilineTextAlignment(.center).padding(18).transition(.opacity)
                 }
@@ -316,7 +332,7 @@ struct Studio: View {
                     .contextMenu {
                         Button {copy(previewText(line))} label:{Label("Копировать",systemImage:"doc.on.doc")}
                         if line.mine {
-                            Button {draft=line.text;photo=line.photo;focused=true} label:{Label("Изменить",systemImage:"pencil")}
+                            Button {edit(line)} label:{Label("Изменить",systemImage:"pencil")}
                         }
                         if !ephemeral {
                             Button { if saved.contains(line.id){saved.remove(line.id)} else {saved.insert(line.id)} }
@@ -336,8 +352,20 @@ struct Studio: View {
         return scheme == .dark ? Color(red:0.80,green:0.87,blue:1):Color(red:0.105,green:0.33,blue:0.68)
     }
     func copy(_ value:String){UIPasteboard.general.string=value;notify("Скопировано")}
+    func edit(_ line:Line) {
+        guard line.mine, let i=chats.firstIndex(where:{$0.id==selected}),
+              let j=chats[i].lines.firstIndex(where:{$0.id==line.id}) else { return }
+        stop()
+        let removed=chats[i].lines[j...]
+        for item in removed {
+            alternative.remove(item.id)
+            saved.remove(item.id)
+        }
+        chats[i].lines.removeSubrange(j...)
+        draft=line.text;photo=line.photo;tool="";focused=true
+    }
     func action(_ name:String,_ sf:String,_ title:String,_ tap:@escaping ()->Void)->some View {
-        Button(action:tap){Glyph(name,sf,18).frame(width:31,height:38)}.accessibilityLabel(title)
+        Button(action:tap){Glyph(name,sf,18).frame(width:44,height:44)}.accessibilityLabel(title)
     }
     func previewText(_ line:Line) -> String {
         guard alternative.contains(line.id) else {return line.text}
@@ -404,7 +432,7 @@ struct Studio: View {
                             if let n=photo {Illustration(index:n).frame(width:54,height:60)}
                             Text(tool).lineLimit(1).font(.subheadline).foregroundStyle(accentColor)
                             Spacer()
-                            Button {photo=nil;tool=""} label:{Glyph("xmark-circle","xmark.circle",20).frame(width:36,height:36)}
+                            Button {photo=nil;tool=""} label:{Glyph("xmark-circle","xmark.circle",20).frame(width:44,height:44)}
                                 .accessibilityLabel("Убрать вложения")
                         }.padding(.horizontal,12).padding(.top,8)
                     }
@@ -426,13 +454,13 @@ struct Studio: View {
     }
     var input:some View {
         HStack(alignment:.bottom,spacing:0){
-            Button {showPage(.tools)} label:{Glyph("plus-lg","plus",25).frame(width:43,height:44)}.accessibilityLabel("Инструменты")
+            Button {showPage(.tools)} label:{Glyph("plus-lg","plus",25).frame(width:44,height:44)}.accessibilityLabel("Инструменты")
             TextField("Спросите Doppiko",text:$draft,axis:.vertical)
                 .focused($focused).lineLimit(1...6).padding(.vertical,11).frame(minHeight:44)
                 .onChange(of:focused){_,v in if v {voice=false}}
             if !voice {
                 if text.isEmpty && !thinking && photo==nil {
-                    Button {focused=false;dictating=true;start=Date()} label:{Glyph("microphone","mic",24).frame(width:40,height:44)}
+                    Button {focused=false;dictating=true;start=Date()} label:{Glyph("microphone","mic",24).frame(width:44,height:44)}
                     .accessibilityLabel("Демонстрация диктовки")
                 }
                 let canSend = !text.isEmpty || photo != nil
@@ -445,7 +473,7 @@ struct Studio: View {
                         Circle().fill(accentColor)
                         if thinking {RoundedRectangle(cornerRadius:3).fill(.white).frame(width:13,height:13)}
                         else {Glyph(canSend ? "arrow-up-lg":"voice",canSend ? "arrow.up":"waveform",22).foregroundStyle(.white).id(canSend).transition(.scale.combined(with:.opacity))}
-                    }.frame(width:32,height:32).frame(width:38,height:44)
+                    }.frame(width:32,height:32).frame(width:44,height:44)
                 }.accessibilityLabel(thinking ? "Остановить":canSend ? "Отправить":"Голосовой режим")
                  .animation(ease,value:canSend)
             }
@@ -453,7 +481,7 @@ struct Studio: View {
     }
     var waveform:some View {
         HStack(spacing:5){
-            Button {dictating=false} label:{Glyph("xmark-lg","xmark").frame(width:40,height:44)}.accessibilityLabel("Отменить")
+            Button {dictating=false} label:{Glyph("xmark-lg","xmark").frame(width:44,height:44)}.accessibilityLabel("Отменить")
             TimelineView(.animation(minimumInterval:1/30,paused:reduced)) { tick in
                 Canvas { context,size in
                     let time=tick.date.timeIntervalSince(start)
@@ -464,16 +492,19 @@ struct Studio: View {
                 }
             }.frame(height:32)
             Button {dictating=false;draft="Кто основал Париж?";focused=true} label:{
-                Glyph("checkmark-lg","checkmark",20).foregroundStyle(.white).frame(width:32,height:32).background(accentColor,in:Circle())
+                Glyph("checkmark-lg","checkmark",20).foregroundStyle(.white).frame(width:32,height:32).frame(width:44,height:44).background(accentColor,in:Circle())
             }.accessibilityLabel("Вставить пример")
         }.frame(height:44)
     }
 }
 struct Pulse:View {
     @Environment(\.accessibilityReduceMotion) var reduced
-    @State var on=false
+    @State private var startedAt=Date()
     var body:some View {
-        Circle().fill(.primary).frame(width:13,height:13).scaleEffect(on ? 0.64:1)
-            .onAppear { if !reduced {withAnimation(.easeInOut(duration:0.48).repeatForever()){on=true}} }
+        TimelineView(.animation(minimumInterval:1/30,paused:reduced)) { tick in
+            let phase=reduced ? 0 : tick.date.timeIntervalSince(startedAt)*Double.pi*2
+            Circle().fill(.primary).frame(width:13,height:13)
+                .scaleEffect(reduced ? 1 : 0.76+0.24*(0.5+0.5*sin(phase)))
+        }.accessibilityLabel("Doppiko готовит ответ")
     }
 }
