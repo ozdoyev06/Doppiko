@@ -48,6 +48,8 @@ jobs:
           test -d "$APP"
           /usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$APP/Info.plist"
           /usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP/Info.plist"
+          BUILD_NUMBER="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$APP/Info.plist")"
+          test "$BUILD_NUMBER" = "22"
           SDK_NAME="$(/usr/libexec/PlistBuddy -c 'Print :DTSDKName' "$APP/Info.plist")"
           SDK_MAJOR="${SDK_NAME#iphoneos}"
           SDK_MAJOR="${SDK_MAJOR%%.*}"
